@@ -323,14 +323,36 @@ def validate(files, gamma):
                 )
 
 
+def release_version(tag):
+    """Keep the original Git tag for links, but avoid a doubled v in the ZIP and log."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", tag):
+        raise ValueError("Start the release tag with a letter or digit. Use letters, digits, dots, underscores or hyphens.")
+    return re.sub(r"^[vV](?=\d)", "", tag)
+
+
+def archive_name(version):
+    return f"Inventory-Tetris-v{version}.zip"
+
+
+def prepare_version(files, release):
+    main = SCRIPTS + ".script"
+    marker = re.search(rb'^local VERSION\s*=\s*"([^"\r\n]+)"', files[main], re.M)
+    if not marker:
+        raise ValueError(f"Missing VERSION declaration in {main}")
+    if release is None:
+        return release_version(marker[1].decode())
+
+    # Stamp only the in-memory files that are compiled and written to the archive.
+    version = release_version(release)
+    start, end = marker.span(1)
+    files[main] = files[main][:start] + version.encode() + files[main][end:]
+    files["README.md"] = files["README.md"].replace(b"Inventory-Tetris-vX.Y.Z.zip", archive_name(version).encode())
+    return version
+
+
 def build(gamma, *, check=False, release=None):
     files = {name: (ROOT / name).read_bytes() for name in FILES}
-    marker = re.search(rb'^local VERSION\s*=\s*"([0-9.a-z-]+)"', files[SCRIPTS + ".script"], re.M)
-    if not marker:
-        raise ValueError("Missing release version")
-    version = marker.group(1).decode()
-    if release is not None and release not in (version, f"v{version}"):
-        raise ValueError(f"Release tag {release!r} does not match script VERSION {version}")
+    version = prepare_version(files, release)
     validate(files, gamma)
     stream = BytesIO()
     with ZipFile(stream, "w") as archive:
@@ -349,12 +371,12 @@ def build(gamma, *, check=False, release=None):
         return
     out = ROOT / "dist" if release is not None else ROOT.parent / "10_Artifacts"
     out.mkdir(exist_ok=True)
-    target = out / f"Inventory-Tetris-v{version}.zip"
+    target = out / archive_name(version)
     if not target.exists():
         with target.open("xb") as output:
             output.write(payload)
     if target.read_bytes() != payload:
-        raise FileExistsError(f"Different content at {target}. Bump VERSION for a new build.")
+        raise FileExistsError(f"Different content at {target}. Choose a new tag with --release TAG.")
     print(target)
     print("SHA256", hashlib.sha256(payload).hexdigest())
 
@@ -364,6 +386,6 @@ if __name__ == "__main__":
     parser.add_argument("--gamma", type=Path, help="GAMMA directory containing mods/")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="test and verify the ZIP in memory only")
-    mode.add_argument("--release", metavar="TAG", help="require a tag matching VERSION and write the ZIP to dist/")
+    mode.add_argument("--release", metavar="TAG", help="stamp the GitHub tag into a release ZIP under dist/")
     args = parser.parse_args()
     build(args.gamma, check=args.check, release=args.release)

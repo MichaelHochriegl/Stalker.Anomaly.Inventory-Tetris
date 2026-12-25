@@ -6,6 +6,11 @@ import shutil
 from html.parser import HTMLParser
 from pathlib import Path
 
+if __package__:
+    from .package import archive_name, release_version
+else:
+    from package import archive_name, release_version
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -42,17 +47,14 @@ def build(repository, tag):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
         raise ValueError("Expected owner/repository")
     html = (DOCS / "index.html").read_text(encoding="utf-8")
-    marker = re.search(r"<dt>Development build</dt><dd>([0-9.a-z-]+)</dd>", html)
+    marker = re.search(r"<div data-release-version>.*?</div>", html)
     if not marker:
-        raise ValueError("Missing development build in docs/index.html")
-    version = marker[1]
-    if not tag:
-        tag = f"v{version}"  # Preview on pushes and pull requests.
-    if tag not in (version, f"v{version}"):
-        raise ValueError(f"Field Guide build {version} does not match release tag {tag}")
+        raise ValueError("Missing release version slot in docs/index.html")
+    tag = tag or "preview"
+    version = release_version(tag)
 
     repo = f"https://github.com/{repository}"
-    archive = f"Inventory-Tetris-v{version}.zip"
+    archive = archive_name(version)
     links = {
         "download": f"{repo}/releases/download/{tag}/{archive}",
         "notes": f"{repo}/releases/tag/{tag}",
@@ -67,7 +69,7 @@ def build(repository, tag):
     if 'data-release-links hidden' not in html:
         raise ValueError("Missing release links panel")
     html = html.replace(' data-release-links hidden', '')
-    html = html.replace(marker[0], f'<dt>Release</dt><dd><a href="{links["notes"]}">{version} ↗</a></dd>')
+    html = html.replace(marker[0], f'<div><dt>Release</dt><dd><a href="{links["notes"]}">{version} ↗</a></dd></div>')
     html = html.replace("Inventory-Tetris-vX.Y.Z.zip", archive)
 
     checks = SiteChecks()
