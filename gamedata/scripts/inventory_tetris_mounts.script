@@ -1,0 +1,525 @@
+-- A mounted shell and the items in its lane share the rig's owner.
+-- A loose pouch owns a private locker. Plan the complete exchange before
+-- issuing any transfers, including the return leg of an occupied mount.
+local gear,layout,profiles=inventory_tetris_equipment,inventory_tetris_layout,inventory_tetris_profiles
+local bag,access,remote=inventory_tetris_inventory,inventory_tetris_access,inventory_tetris_external
+local store,tx,browser=inventory_tetris_storage,inventory_tetris_transfer,inventory_tetris_containers
+local places,rebind,carry
+local ACTOR,PUBLIC=0,-1
+local function check(ok,why)
+    if not ok then error(why or "Inventory changed. Try again.",0) end
+    return ok
+end
+
+local function binding(r,depth)
+    return {id=r.id,sec=r.sec,key=r.key,box=r.box,kind=r.kind,depth=depth}
+end
+
+local function bound(link)
+    local r=store.record(link.id)
+    if r and r.box==link.box and r.key==link.key and r.sec==link.sec
+        and r.kind==link.kind and store.valid(r) and not r.stationary then return r end
+end
+
+local function clean(r)
+    return r and not (r.arrivals or r.forward or r.awaiting) and store.intact(r)
+end
+
+local function source(ctx,src)
+    if not src then return end
+    check(profiles.expansion_config().allow_external_mounts,"Loot attachments disabled.")
+    if not ctx.source then ctx.source=check(store.public_ref(src)) end
+    check(src.id==ctx.source.id and src.kind==ctx.source.kind and src.key==ctx.source.key)
+end
+
+-- Endpoint specs contain a view for private storage, a source for public
+-- loose loot, or neither for the actor. A side denotes a physical mount.
+local function endpoint(ctx,s,spec,items)
+    local cfg=profiles.expansion_config()
+    local e={side=spec.side,id=spec.id,x=spec.x,y=spec.y,rotated=spec.rotated,owner=ACTOR,
+        items=items,board=s.board}
+    if spec.view then
+        local node,path=browser.mount_node(spec.view,items)
+        check(node,"Wait for the container to refresh.")
+        local leaf=path[#path]
+        check(leaf.kind==(e.side and "rig" or "pack"),"Choose a rig mount or backpack.")
+        check(not e.side or cfg.allow_stowed_mounts,"Stored mounts disabled.")
+        check(#path==1 or cfg.allow_nested_mounts,"Nested mounts disabled.")
+        source(ctx,path[1].source)
+        check(remote.rearrange(path))
+        e.path,e.view,e.host,e.owner,e.items,e.board=path,spec.view,node.obj,leaf.id,node.items,spec.view.board
+        for _,link in ipairs(path) do
+            if link.box then check(clean(store.record(link.id)),"Storage is still settling.") end
+        end
+        if e.side then
+            e.sec,e.profile=leaf.sec,e.board.profile
+            e.mounts=check(inventory_tetris_pouches.mounts(node.r and node.r.items))
+        end
+    elseif spec.public then
+        check(not e.side)
+        source(ctx,spec.public)
+        local owner,list=remote.public_inventory(ctx.source)
+        check(owner)
+        e.owner,e.items,e.board=PUBLIC,list,nil
+        ctx.public=true
+    elseif e.side then
+        local worn=check(gear.saved(),"No rig equipped.")
+        check(s.board.rig.profile==select(4,gear.current()))
+        e.mounts,e.sec,e.profile=worn.mounts,worn.sec,s.board.rig.profile
+        ctx.rig,ctx.sec,ctx.before,ctx.after=worn.id,worn.sec,worn.mounts,gear.saved().mounts
+    end
+    if e.side then
+        check(e.mounts[e.side] or profiles.mount_allowed(e.sec,e.side),"Mount unavailable.")
+        e.offset=check(e.profile.mounts[e.side]).offset
+        local ref=e.mounts[e.side]
+        check(not e.id or (ref and ref.id==e.id),"Pouch changed.")
+        e.id=ref and ref.id
+    end
+    return e
+end
+
+local function pouch(e)
+    local obj=check(e.items[e.id])
+    local sec=obj:section()
+    local policy=check(profiles.pouch(sec),"Choose an expansion pouch.")
+    check(not browser.locked(e.id),"Close the pouch first.")
+    local cfg=profiles.expansion_config()
+    local r=store.record(e.id)
+    local group={shell=obj,sec=sec,ids={e.id},objects={[e.id]=obj},cargo={},kg=store.item_weight(obj)}
+    if e.side then
+        local ref=e.mounts[e.side]
+        check(not r and ref.sec==sec and store.mount_matches(e.id,sec,ref.key))
+        group.key=ref.key
+        for _,it in ipairs(e.board.items) do
+            if (e.path or it.rig) and layout.in_mount(e.profile,it)==e.side then
+                check(not it.excess and policy.accepts(it.sec) and not it.container)
+                layout.remember(group.cargo,it)
+                for _,id in ipairs(it.ids) do
+                    local child=check(e.items[id])
+                    group.kg=group.kg+store.item_weight(child)
+                    group.objects[id]=child
+                end
+            end
+        end
+        group.cargo=layout.snapshot(group.cargo)
+        for _,p in pairs(group.cargo) do p.x,p.rig=p.x-e.offset,false end
+        check(cfg.allow_loaded_removal or not next(group.cargo),"Empty the pouch first.")
+    else
+        check(not gear.equipped(e.id))
+        if e.board then
+            for _,it in ipairs(e.board.items) do
+                if it.ids[1]==e.id and not it.excess and not layout.location(it) then e.item=it break end
+            end
+            check(e.item,"Use a pouch in backpack space.")
+        end
+        if r then
+            check(r.kind=="case" and clean(r),"Pouch storage is still settling.")
+            group.cargo=layout.snapshot(r.items)
+            for id in pairs(r.items) do check(group.cargo[id],"Open the pouch to verify its layout.") end
+        end
+    end
+    inventory_tetris_pouches.validate_layout(policy,group.cargo)
+    for id,p in pairs(group.cargo) do
+        check(access.bound(id,p.sec),"Magazine data unavailable.")
+        if e.side then group.ids[#group.ids+1]=id end
+    end
+    return group
+end
+
+local function loose(e,g)
+    if e.owner==PUBLIC then return {sec=g.sec} end
+    local w,h=bag.footprint(g.sec)
+    local it={sec=g.sec,w=w,h=h,ids={g.shell:id()},container=true}
+    local x,y,turn=e.x,e.y,e.rotated==true
+    if e.item then
+        -- Only the returning shell can reuse cells released by this swap.
+        x,y,turn=e.item.x,e.item.y,e.item.rotated
+        local board=setmetatable({cells={}},{__index=e.board})
+        for row,cells in pairs(e.board.cells) do
+            board.cells[row]={}
+            for col,other in pairs(cells) do
+                if other~=e.item then board.cells[row][col]=other end
+            end
+        end
+        if not layout.fits(board,it,x,y,turn,false) then x,y,turn=inventory_tetris_shortcuts.vacancy(board,it,false) end
+    elseif x then
+        check(layout.fits(e.board,it,x,y,turn,false),"Choose free backpack space.")
+    else
+        x,y,turn=inventory_tetris_shortcuts.vacancy(e.board,it,false)
+    end
+    check(x,"Make room for the returning pouch.")
+    return {sec=g.sec,w=w,h=h,x=x,y=y,rotated=turn,manual=true}
+end
+
+local function route(ctx,a,b,g)
+    local cfg=profiles.expansion_config()
+    if b.side then
+        check(profiles.mount_allowed(b.sec,b.side,g.sec),"Pouch incompatible with this mount.")
+        check(cfg.allow_loaded_attachment or not next(g.cargo),"Empty the pouch first.")
+    else g.destination=loose(b,g) end
+    local from,to=a.path,b.path
+    local batch={}
+    for _,id in ipairs(g.ids) do batch[id]={sec=g.objects[id]:section()} end
+    local rule={from=from,to=to,ids=g.ids,owner=a.owner,kg=g.kg}
+    ctx.rules[#ctx.rules+1]=rule
+    -- Same-source exchanges never pass through the actor's ruck, including
+    -- a corpse or Quick Release marker that refuses player deposits.
+    if a.owner==PUBLIC or b.owner==PUBLIC then
+        local path=from or to
+        check(path and path[1].source,"Use a rig in this loot source.")
+        rule.local_path,rule.deposit=path,a.owner==PUBLIC
+        check(not rule.deposit or profiles.same_source_config().open_containers,"Open loot targets disabled.")
+        check(remote.local_check(path,rule.deposit,g.ids,g.objects))
+        check(remote.permit(path,nil,batch))
+    elseif from and to and from[1].source and to[1].source then
+        rule.internal=true
+        if a.owner~=b.owner then
+            check(profiles.external_config().allow_direct_transfers,"Direct loot transfers disabled.")
+            check(remote.local_allowed(from,false))
+            check(remote.local_allowed(to,true))
+        end
+    else
+        check(remote.check(from,to,g.ids,g.objects))
+        check(remote.permit(from,to,batch,a.owner==ACTOR and a.side))
+    end
+    for _,id in ipairs(g.ids) do
+        local obj=g.objects[id]
+        check(not inventory_tetris_ground.protected(obj:section()),"Remove protected items first.")
+        if a.owner==ACTOR then
+            local gui=ui_inventory.GUI
+            check(not gui.Cond_NotQuest or gui:Cond_NotQuest(obj,"actor_bag"),"Remove protected items first.")
+        end
+    end
+end
+
+local function limits(ctx,live)
+    local delta={}
+    for _,rule in ipairs(ctx.rules) do
+        local kg=rule.kg
+        if live then
+            kg=0
+            for _,id in ipairs(rule.ids) do kg=kg+store.item_weight(live[rule.owner].items[id]) end
+        end
+        check(kg>=0 and kg<math.huge,"Invalid pouch weight.")
+        for _,sign in ipairs({-1,1}) do
+            local path
+            if sign<0 then path=rule.from else path=rule.to end
+            for i,link in ipairs(path or {}) do
+                if i<#path and link.kind=="case" then
+                    delta[link.id]=(delta[link.id] or 0)+sign*kg
+                end
+            end
+        end
+    end
+    for id,change in pairs(delta) do
+        local r=store.record(id)
+        local max=profiles.case(r.sec).max_weight
+        check(change<=0 or max<=0 or r.weight+change<=max+.0001,"Outer case weight limit exceeded.")
+    end
+end
+
+local function register_path(ctx,e)
+    if not e.path then return end
+    local leaf=e.path[#e.path]
+    local r=store.reference(leaf.kind,e.host,true)
+    leaf.key,leaf.box=r.key,r.box
+    local live=e.view.path[#e.path]
+    live.key,live.box=r.key,r.box
+    ctx.paths[#ctx.paths+1]=e.path
+    for i,link in ipairs(e.path) do ctx.owners[link.id]=binding(store.record(link.id),i) end
+end
+
+local function entry(ctx,id,src,dst,before,after)
+    check(not ctx.moves[id] and before.sec==after.sec)
+    if src>0 then
+        local original=check(store.record(src).items[id])
+        check(original.sec==before.sec and original.mount==before.mount)
+        before=original
+    end
+    if src==ACTOR then check(not access.consuming(id,after.sec),"Item in use.") end
+    ctx.moves[id]={sec=after.sec,src=src,dst=dst,before=before,after=after}
+end
+
+local function lane(p,e)
+    return {x=p.x+(e.offset or 0),y=p.y,w=p.w,h=p.h,rotated=p.rotated,sec=p.sec,
+        manual=true,rig=e.side~=nil,pocket=false}
+end
+
+local function record(ctx,a,b,g)
+    local id=a.id
+    local key=g.key or store.mark_mount(id)
+    local before=a.side and {sec=g.sec,mount=a.side,mount_key=key} or loose(a,g)
+    local after=b.side and {sec=g.sec,mount=b.side,mount_key=key} or g.destination
+    entry(ctx,id,a.owner,b.owner,before,after)
+    if b.side and b.owner==ACTOR then ctx.after[b.side]={id=id,sec=g.sec,key=key} end
+    if not (a.side and b.side) and (next(g.cargo) or store.record(id)) then
+        local r=store.reference("case",g.shell,true)
+        if r.box then ctx.owners[id]=binding(r,100) end
+    end
+    for child,p in pairs(g.cargo) do
+        entry(ctx,child,a.side and a.owner or id,b.side and b.owner or id,lane(p,a),lane(p,b))
+    end
+end
+
+local function plan(ctx,cc,s,from,to)
+    local cfg=profiles.expansion_config()
+    local items,stable=bag.snapshot()
+    check((cfg.enabled or (from.side and not to.side)) and (from.side or to.side) and from.id)
+    check(not tx.busy() and not inventory_tetris_distribution.pending() and not access.magazine_busy()
+        and not s.partial and not s.staged and not s.syncing and not cc.owner.update_info
+        and not cc.owner.tg_info and not cc.deferred and not cc.sorter and bag.current(s,items,stable),
+        "Wait for the inventory to refresh.")
+    local a,b=endpoint(ctx,s,from,items),endpoint(ctx,s,to,items)
+    check(a.id~=b.id,"Choose another mount.")
+    if a.path and b.path and a.owner~=b.owner then check(browser.windows_allowed(a.path,b.path)) end
+    check(not (a.side and b.side) or cfg.allow_mount_transfers,"Mount transfers disabled.")
+    check(not b.id or cfg.allow_mount_swaps,"Mount swaps disabled.")
+    local first,second=pouch(a),b.id and pouch(b)
+    route(ctx,a,b,first)
+    if second then route(ctx,b,a,second) end
+    limits(ctx)
+    ctx.hip_key=s.hip_key
+    ctx.actor,ctx.pack,ctx.worn,ctx.outfit,ctx.wrist_key=s.members,s.pack,s.worn,s.outfit,s.wrist_key
+    register_path(ctx,a)
+    register_path(ctx,b)
+    if a.side and a.owner==ACTOR then ctx.after[a.side]=nil end
+    record(ctx,a,b,first)
+    if second then record(ctx,b,a,second) end
+    check(tx.mount(ctx))
+end
+
+local function release(ctx,retire)
+    for _,link in pairs(ctx.owners) do
+        local r=bound(link)
+        if r then
+            if not browser.locked(r.id) then store.unpin(r) end
+            if retire and r.count==0 then store.retire(r) end
+        end
+    end
+    browser.mount_refresh()
+end
+
+function move(cc,s,from,to)
+    local ctx={owners={},paths={},moves={},rules={}}
+    local ok,reason=pcall(plan,ctx,cc,s,from,to)
+    if not ok then
+        if next(ctx.owners) then release(ctx,true) end
+        access.notice(tostring(reason))
+        return false,reason
+    end
+    s.review,s.syncing=nil,true
+    inventory_tetris_view.end_review(s)
+    return true
+end
+
+-- Read-only receipts. The saved manifests remain the complete *original*
+-- state until both sides (and their actual ALife parent IDs) agree.
+local function owners(j)
+    local ctx=j.context
+    local items,stable=bag.snapshot()
+    if not stable or j.invalid or (ctx.rig and (gear.rig_id()~=ctx.rig or not items[ctx.rig]
+        or items[ctx.rig]:section()~=ctx.sec)) then return end
+    local live={[ACTOR]={obj=db.actor,items=items}}
+    if ctx.source and not store.public_matches(ctx.source) then return end
+    if ctx.public then
+        local obj,list=remote.public_inventory(ctx.source)
+        if not obj then return end
+        live[PUBLIC]={obj=obj,items=list}
+    end
+    local nodes={}
+    for _,path in ipairs(ctx.paths) do
+        if not browser.mount_path(path,items,j.started,true,nodes) then return end
+    end
+    for id,link in pairs(ctx.owners) do
+        local r=bound(link)
+        local node=r and nodes[r]
+        local box=node and node.box or r and store.inventory(r,true)
+        if not box or not store.host(r) then return end
+        local list=node and node.items or store.children(box)
+        if not store.consistent(r.box,list) then return end
+        live[id]={obj=box,items=list,r=r}
+    end
+    for id,m in pairs(ctx.moves) do
+        local key=m.before.mount_key or m.after.mount_key
+        if key and not store.mount_matches(id,m.sec,key) then return end
+    end
+    return live
+end
+
+local function at(live,id,m,owner)
+    local other=m.src~=m.dst and live[owner==m.src and m.dst or m.src]
+    local o=live[owner]
+    return tx.delivered({[id]=m},o.items,o.obj,other and other.items)
+end
+
+local function complete(ctx,live,forward)
+    for id,m in pairs(ctx.moves) do
+        local owner=forward and m.dst or m.src
+        if not at(live,id,m,owner) then return false end
+        if not forward and not access.bound(id,m.sec) then return false end
+    end
+    -- An unrelated addition/removal must never be published as part of
+    -- this exchange. Check even unchanged siblings of the two branches.
+    for id in pairs(ctx.owners) do
+        local o=live[id]
+        for child,p in pairs(o.r.items) do
+            if not ctx.moves[child] and not at(live,child,{sec=p.sec,src=id,dst=id},id) then return false end
+        end
+        for child in pairs(o.items) do
+            local m=ctx.moves[child]
+            if m and (forward and m.dst or m.src)~=id or not m and not o.r.items[child] then return false end
+        end
+    end
+    return true
+end
+
+local function send(live,id,src,dst)
+    local from,to=live[src],live[dst]
+    from.obj:transfer_item(from.items[id],to.obj)
+end
+
+local function dispatch(j,live,phase)
+    local ctx=j.context
+    check(not access.magazine_busy() and bag.equipment_matches(ctx) and bag.same(ctx.actor,live[ACTOR].items))
+    for id in pairs(ctx.owners) do check(clean(live[id].r)) end
+    for _,rule in ipairs(ctx.rules) do
+        local items=live[rule.owner].items
+        if rule.local_path then
+            check(remote.local_check(rule.local_path,rule.deposit,rule.ids,items))
+        elseif not rule.internal then
+            check(remote.check(rule.from,rule.to,rule.ids,items))
+        end
+    end
+    for id,m in pairs(ctx.moves) do
+        if m.dst>0 then check(store.storable(live[m.src].items[id]),"Item cannot survive offline storage.") end
+        tx.watch_magazine(id,m.sec)
+        local mb=access.magazine(m.sec)
+        if mb then
+            m.carried=not not mb.is_carried_mag(id)
+            check(not m.carried or (m.src==ACTOR and m.before.rig),"Stored magazine marked as carried.")
+            if m.after.rig then m.after.ready=true end
+        end
+    end
+    limits(ctx,live)
+    ctx.actor,ctx.rules=nil,nil
+    j.started=true
+    phase("store")
+    for id,m in pairs(ctx.moves) do
+        if m.carried and m.dst~=ACTOR then check(carry(id,m,false),"Magazine busy.") end
+    end
+    for id,m in pairs(ctx.moves) do
+        if m.src~=m.dst then
+            m.issued=true
+            send(live,id,m.src,m.dst)
+        end
+    end
+end
+
+local function equip(ctx,forward)
+    if not ctx.rig then return end
+    check(gear.rig() and not access.magazine_busy())
+    check(gear.wear(gear.rig(),forward and ctx.after or ctx.before),"Rig unavailable.")
+    for id,m in pairs(ctx.moves) do
+        if m.carried~=nil then
+            local active=forward and m.dst==ACTOR and m.after.rig or not forward and m.carried
+            if (forward and m.dst or m.src)==ACTOR then
+                check(carry(id,m,not not active),"Magazine binding refused.")
+            end
+        end
+    end
+end
+
+local function write_manifests(ctx,live,forward)
+    -- Replace affected positions only. Recalculate from the innermost
+    -- locker up, exactly once for each shared ancestor.
+    local order={}
+    for _,link in pairs(ctx.owners) do order[#order+1]=link end
+    table.sort(order,function(a,b) return a.depth>b.depth end)
+    for _,link in ipairs(order) do
+        local o=live[link.id]
+        local next_items={}
+        for id,p in pairs(o.r.items) do if not ctx.moves[id] then next_items[id]=p end end
+        for id,m in pairs(ctx.moves) do
+            if (forward and m.dst or m.src)==link.id then next_items[id]=forward and m.after or m.before end
+        end
+        o.r.items=next_items
+        check(store.reconcile(o.r,o.items))
+    end
+end
+
+local function publish(ctx,live,forward)
+    equip(ctx,forward)
+    -- If a late native weight update fails on an ancestor, a save taken
+    -- during compensation must still contain one complete set of claims.
+    local previous={}
+    for id in pairs(ctx.owners) do
+        local r=live[id].r
+        previous[id]={items=r.items,count=r.count,weight=r.weight}
+    end
+    local ok,reason=pcall(write_manifests,ctx,live,forward)
+    if ok then return end
+    for id,prior in pairs(previous) do
+        local r=live[id].r
+        r.items,r.count,r.weight=prior.items,prior.count,prior.weight
+    end
+    error(reason,0)
+end
+
+local function compensate(j,live)
+    local ctx=j.context
+    local pending=false
+    for id,m in pairs(ctx.moves) do
+        if m.issued and not j.compensation[id] then
+            -- A restored save can show the old parent while the original
+            -- forward request is still in flight. Never reverse it twice.
+            if at(live,id,m,m.dst) then
+                if m.dst==ACTOR and access.magazine(m.sec) then check(carry(id,m,false)) end
+                j.compensation[id]=true
+                send(live,id,m.dst,m.src)
+            end
+            pending=true
+        end
+    end
+    if pending or not complete(ctx,live,false) then return end
+    publish(ctx,live,false)
+    return true
+end
+
+local function step(j,expired,phase,finish,rollback)
+    local live=owners(j)
+    if j.phase=="rollback" then
+        if live and compensate(j,live) then return finish("rollback") end
+        if expired then return finish("partial") end
+    elseif not j.started then
+        if expired or j.invalid or j.interrupted then return finish("rollback") end
+        if live and complete(j.context,live,false) then dispatch(j,live,phase) end
+    elseif j.invalid or j.interrupted then return rollback("pouch owner changed")
+    elseif live and complete(j.context,live,true) and tx.magazines_ready() then
+        publish(j.context,live,true)
+        return finish("commit")
+    elseif expired then return rollback("pouch receipt timeout") end
+end
+
+local function finish(j,outcome)
+    local ctx=j.context
+    if j.started and outcome~="partial" then
+        local forward=outcome=="commit"
+        local saved=places()
+        for id,m in pairs(ctx.moves) do
+            local p=forward and m.after or m.before
+            saved[id]=(forward and m.dst or m.src)==ACTOR and not p.mount and p or nil
+        end
+    end
+    if ctx.source then
+        local gui=ui_inventory.GUI
+        local panel=gui and gui.CC and gui.CC.npc_bag
+        if panel and gui.npc_id==ctx.source.id and panel.inv_sections then panel.inv_sections.dirty=true end
+    end
+    release(ctx,outcome~="partial")
+    rebind()
+end
+
+function start(get,bind,ready)
+    places,rebind,carry=get,bind,ready
+    tx.register("mount",{step=step,finish=finish})
+end

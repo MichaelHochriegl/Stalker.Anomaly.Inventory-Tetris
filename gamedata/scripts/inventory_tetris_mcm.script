@@ -1,0 +1,159 @@
+-- Only the option path changes with the native tree. Keep the original leaf
+-- names and translations, including the hints in MCM's global bindings list.
+local root="inventory_tetris"
+local pages={
+    {"kit","loadout","lines"},
+    {"items"},
+    {"windows","max_open","remember_positions","close_focused_on_escape","container_previews","delay_ms"},
+    {"loot","distribution","from_ground","fast_transfer","show_buttons","auto_rotate"},
+    {"access","medicine","wheel_provisions","wheel_indicators","quick_slots","backpack_retrieval",
+        "reloads","require_mag_space","strict_loose"},
+    {"menus"},
+    {"keys"},
+    {"support","enabled","logging"}
+}
+local headings={
+    loadout="inventory",storage_width="size",window_x="position",
+    overlay_mode="overlays",labels_enabled="identification",
+    max_open="windows",container_previews="previews",distribution="filing",show_buttons="sorting",
+    medicine="supplies",reloads="reloads",shortcut_button="menus",send_to="destinations",
+    key_actions="keys",key_label="optional",enabled="support",scan="inspect",refresh="repair",reconnect="confirm"
+}
+local lists={
+    overlay_mode={"it_overlay_auto","it_overlay_compact","it_overlay_original"},
+    text_size={"it_small","it_regular","it_large"},
+    label_palette={"it_field","it_vivid","it_contrast"},
+    close_focused_on_escape={"it_focused","it_all"}
+}
+
+-- The settings query also runs before the first inventory opens.
+local paths={}
+for _,page in ipairs(pages) do
+    for i=2,#page do paths[page[i]]=root.."/"..page[1].."/"..page[i] end
+end
+
+local function action(id)
+    return {function(menu)
+        local service=rawget(_G,"inventory_tetris_recovery")
+        local message=service and service.queue(id) or "Load a game first."
+        local cap=menu and menu._Cap and menu._Cap["inventory_tetris_support_"..id]
+        if cap then cap:TextControl():SetText(message) end
+    end}
+end
+
+local function stored(config,path,typ)
+    if not (config and config.r_value) then return end
+    local ok,v=pcall(config.r_value,config,"mcm",path,typ)
+    if ok then return v end
+end
+
+-- MCM indexes key bindings immediately after discovery, before any game
+-- callback. Seed missing paths in its in-memory config before that pass.
+-- Leave all old rows alone. Never save the file or call ui_mcm.get here.
+local function inherit(config,path,v,group)
+    if not (config and config.w_value) or stored(config,path,v.val)~=nil then return end
+    if group and stored(config,root.."/"..group.."_override",1)~=true then return end
+    local old=stored(config,root.."/"..v.id,v.val)
+    if type(old)~=type(v.def) then return end
+    if v.val==2 then
+        local lo,hi=v.min,v.max
+        if v.type=="key_bind" then lo,hi=-1,255 end
+        if not lo or old<lo or old>hi or old~=math.floor(old) or old==0 and v.type=="key_bind" then return end
+    end
+    config:w_value("mcm",path,old)
+end
+
+local function decorate(v)
+    v.hint=root.."_"..v.id
+    local choices=lists[v.id]
+    if choices then
+        v.type,v.content="list",{}
+        for i,name in ipairs(choices) do
+            local value=i
+            if v.val==1 then value=i==1 end
+            v.content[i]={value,name}
+        end
+    end
+    return v
+end
+
+function on_mcm_load()
+    local config=axr_main and axr_main.config
+    local menu={id=root,gr={}}
+    local groups={}
+    local function add(page,v,legacy)
+        local gr=groups[page]
+        local title=headings[v.id]
+        if title then gr[#gr+1]={id="title_"..title,type="title",text="ui_mcm_inventory_tetris_title_"..title} end
+        if v.val then
+            if legacy then inherit(config,root.."/"..page.."/"..v.id,v,legacy~="direct" and legacy or nil) end
+            decorate(v)
+        end
+        gr[#gr+1]=v
+    end
+    local defaults=inventory_tetris_profiles.preference_defaults()
+    for _,p in ipairs(pages) do
+        local page=p[1]
+        local group={id=page,text="ui_mcm_menu_inventory_tetris_"..page,sh=true,gr={}}
+        groups[page]=group.gr
+        menu.gr[#menu.gr+1]=group
+        local note=page=="keys" and "bind" or page=="support" and "safety" or "apply"
+        group.gr[1]={id="note_"..note,type="desc",text="ui_mcm_inventory_tetris_note_"..note}
+        for i=2,#p do
+            local id=p[i]
+            local c=defaults[id]
+            local v={id=id,def=c.def,type="check",val=1}
+            if c.min then v.type,v.val,v.min,v.max,v.step="track",2,c.min,c.max,1 end
+            add(page,v,c.legacy and "direct")
+        end
+    end
+    local fields,style=inventory_tetris_profiles.display_controls()
+    local coords={}
+    for _,c in ipairs(fields) do
+        local v={id=c.id,def=c.def,type="check",val=1}
+        if style then v.def=style[c.id] end
+        if c.min then v.type,v.val,v.min,v.max,v.step="track",2,c.min,c.max,1 end
+        local group=c.labels and "labels" or c.overlay and "overlays" or "layout"
+        if c.id=="window_x" or c.id=="window_y" then
+            coords[#coords+1]=v
+        else
+            add(group=="layout" and "kit" or "items",v,group)
+        end
+    end
+    -- Only expose the old origin sliders to players with a custom origin.
+    -- Keep both available after a reset so MCM can still cancel it.
+    for _,v in ipairs(coords) do
+        local old=stored(config,root.."/"..v.id,2)
+        if stored(config,root.."/kit/"..v.id,2)~=nil or
+            (old and old~=v.def and old>=v.min and old<=v.max and old==math.floor(old)
+                and stored(config,root.."/layout_override",1)==true) then
+            for _,axis in ipairs(coords) do add("kit",axis,"layout") end
+            break
+        end
+    end
+    local controls={}
+    inventory_tetris_controls.menu(controls)
+    for _,v in ipairs(controls) do add(v.type=="key_bind" and "keys" or "menus",v,"controls") end
+    for _,id in ipairs({"scan","status","refresh","release","reconnect"}) do
+        -- Register_Button derives the tooltip from the full caption path.
+        add("support",{id=id,type="button",functor_ui=action(id)})
+    end
+    return menu
+end
+
+function settings()
+    local m=rawget(_G,"ui_mcm")
+    local opt={}
+    for key,c in pairs(inventory_tetris_profiles.preference_defaults()) do
+        if c.legacy or c.source then
+            opt[key]=c.def
+            if m and m.get then
+                local ok,value=pcall(m.get,paths[key])
+                if ok and type(value)=="boolean" then opt[key]=value end
+            end
+        end
+    end
+    local kit=inventory_tetris_profiles.field()
+    opt.loadout=opt.loadout and kit and kit.equipment or false
+    return opt
+end

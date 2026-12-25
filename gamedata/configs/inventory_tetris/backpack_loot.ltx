@@ -1,0 +1,97 @@
+; Restart after editing. Only new private corpse loot and newly marked
+; random world stashes qualify. Set logging to true for X-Ray log details.
+; New Inventory Tetris models only. Leave native drops and stock keep rules alone.
+[settings]
+corpses = true
+marked_stashes = true
+logging = false
+; Ignore a backpack win if any equippable pack is already present.
+; The Quick Release tool and GAMMA hunting kit do not occupy that slot.
+skip_existing_backpack = true
+
+; One source roll out of 10000, then tier shares out of 100 given a hit.
+; The rig chance plus this chance must not exceed 10000 for the same source.
+;                 chance, field, basic, advanced, expert
+[rates]
+novice       =     1, 100,  0,  0,  0
+trainee      =     1, 100,  0,  0,  0
+experienced  =     2,  85, 15,  0,  0
+professional =     3,  65, 35,  0,  0
+veteran      =     4,  35, 60,  5,  0
+expert       =     5,  15, 70, 15,  0
+master       =     8,   5, 65, 25,  5
+legend       =    10,   0, 60, 25, 15
+stash_common =    15,  35, 60,  5,  0
+stash_rare   =    50,   0, 60, 25, 15
+
+[aliases]
+army_npc = army
+greh_npc = greh
+
+; Only it_pack_ sections with explicit backpack layouts and native slot 12.
+; Include new models in the death_generic keep list to prevent skill copies.
+; Relative weights in model order. Zero excludes the model.
+; A missing or empty pool forfeits the award. No repeat rolls.
+[field]
+models   = it_pack_runner, it_pack_forager
+stalker  = 35, 65
+bandit   = 70, 30
+renegade = 25, 75
+csky     = 25, 75
+ecolog   = 15, 85
+freedom  = 70, 30
+dolg     = 80, 20
+army     = 85, 15
+killer   = 90, 10
+monolith = 80, 20
+greh     = 10, 90
+isg      = 85, 15
+stash    = 50, 50
+
+[basic]
+models   = it_pack_courier, it_pack_trapper
+stalker  = 35, 65
+bandit   = 65, 35
+renegade = 20, 80
+csky     = 25, 75
+ecolog   = 30, 70
+freedom  = 65, 35
+dolg     = 70, 30
+army     = 75, 25
+killer   = 85, 15
+monolith = 70, 30
+greh     = 15, 85
+isg      = 80, 20
+stash    = 50, 50
+
+[advanced]
+models   = it_pack_orderly
+stalker  = 1
+bandit   = 1
+renegade = 1
+csky     = 1
+ecolog   = 1
+freedom  = 1
+dolg     = 1
+army     = 1
+killer   = 1
+monolith = 1
+greh     = 1
+isg      = 1
+stash    = 1
+
+[expert]
+models   = it_pack_freighter, it_pack_marksman
+stalker  = 70, 30
+bandit   = 65, 35
+renegade = 75, 25
+csky     = 65, 35
+ecolog   = 90, 10
+freedom  = 30, 70
+dolg     = 65, 35
+army     = 55, 45
+killer   = 20, 80
+monolith = 45, 55
+greh     = 80, 20
+isg      = 25, 75
+stash    = 50, 50

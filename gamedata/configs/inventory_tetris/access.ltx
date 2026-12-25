@@ -1,0 +1,53 @@
+; Inventory Tetris field access. Restart after editing. No save conversion.
+; Manual inventory use always keeps the item you chose.
+[quick_wheel]
+; Show READY / PACK on managed buttons and the source on hover.
+indicators = true
+; Follow the game's four quick-use bindings and current slot assignments.
+; Haru tab bindings take precedence. Both switches also have MCM toggles.
+quick_slots = true
+; prefer_ready = use ready copies first, then loose worn-backpack cargo
+; ready_only   = exclude backpack copies from counts, menus and clicks
+; native       = let Quick Action Wheel handle this category unchanged
+; prefer_ready uses the search below only for loose backpack supplies.
+food = prefer_ready
+drink = prefer_ready
+
+; List all four once. Pouches are the expansions on the equipped rig.
+; This also orders eligible replacement medicine and loose ammunition
+; searches. It never grants access to a magazine outside the worn rig.
+ready_order = pockets, hip, rig, pouches
+
+; Optional exact section overrides for consumables, including custom tabs.
+; Values use the same three modes. Medicine follows its own MCM switch.
+; Overrides do not add items to the wheel or open nested containers.
+[wheel_sections]
+; bread = ready_only
+; mineral_water = prefer_ready
+
+[backpack_retrieval]
+; Requires the Inventory Tetris MCM switch and FDDA Redone backpack animations.
+enabled = true
+; dynamic = base + extra cells + other stacks + fullness + depth.
+; fixed = base only. Both respect max_search_ms. Open/close use FDDA speed.
+timing = dynamic
+; Whole milliseconds, 0 to 10000. Stacked rounds count once per stack.
+base_ms = 1500
+extra_cell_ms = 200
+other_stack_ms = 30
+; Scaled by occupied cells / usable capacity. Include the requested item.
+full_pack_ms = 1000
+; Scaled from zero on the top row to this at the last possible start row.
+; Set any individual cost to zero to disable it.
+depth_ms = 800
+max_search_ms = 4500
+cancel_on_sprint = true
+; Pressing the bound fire action cancels a search before item use.
+; Inventory Tetris neither fires the weapon nor changes the game's key binding.
+cancel_on_fire = true
+; Safety timeout for freeing hands and playing both motions, excluding
+; the calculated hold. Whole milliseconds, 1000 to 60000.
+animation_timeout_ms = 15000
+; If animation support is missing before starting, use immediately or block.
+; A cancelled, busy or failed action never falls back to immediate use.
+unavailable = immediate

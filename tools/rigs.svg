@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="256">
+<defs>
+ <g id="straps" stroke="#181a17" stroke-width="2">
+  <path d="M16 74L22 15Q37 9 40 17L45 64H32L28 30L26 71 M84 74L78 15Q63 9 60 17L55 64H68L72 30L74 71"/>
+  <path d="M23 18L24 42M76 18L76 42" stroke="#ccb996" stroke-width="1"/>
+  <path d="M19 36L40 34L41 40L19 42Z M60 34L81 36L81 42L59 40Z" fill="#30312a"/>
+ </g>
+ <g id="pouch" stroke="#20201b" stroke-width="1.5">
+  <rect x="0" y="0" width="23" height="44" rx="4"/>
+  <path d="M3 4H20V36L17 40H5L3 36Z" fill="none" stroke="#ae9d78" stroke-width=".8"/>
+  <path d="M0 5H23L21 18L12 21L2 17Z"/>
+  <rect x="9" y="17" width="5" height="10" rx="1" fill="#393a32"/>
+ </g>
+ <g id="bib" stroke="#22221d" stroke-width="2">
+  <path d="M24 49H76L83 75L93 78L88 128L51 137L12 128L7 78L17 75Z"/>
+  <path d="M26 56H74M24 62H76M22 68H78M13 78H87M14 121H86" stroke="#34352c" stroke-width="4"/>
+  <path d="M26 54H74M24 60H76M22 66H78M13 76H87" stroke="#bcae91" stroke-width=".9"/>
+  <path d="M32 52V72M45 52V72M58 52V72M71 52V72" stroke="#1b1b16" stroke-width="1"/>
+ </g>
+ <g id="front"><use href="#pouch" x="14" y="80"/><use href="#pouch" x="38" y="83"/><use href="#pouch" x="62" y="80"/></g>
+</defs>
+<g fill="#79714c">
+ <use href="#straps" y="9"/>
+ <path d="M10 73L27 64H73L90 73V115L50 125L10 115Z" stroke="#23231f" stroke-width="2"/>
+ <use href="#front" y="-8"/>
+</g>
+<g transform="translate(100,0)" fill="#555d43">
+ <use href="#straps"/><use href="#bib"/><use href="#front"/>
+</g>
+<g transform="translate(200,0)" fill="#464b47">
+ <use href="#straps"/><use href="#bib"/>
+ <path d="M4 76H96V118H4Z" stroke="#181916" stroke-width="2"/>
+ <use href="#front"/><use href="#pouch" x="38" y="36" fill="#555952"/>
+</g>
+</svg>

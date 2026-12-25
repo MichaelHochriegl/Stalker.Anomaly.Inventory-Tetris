@@ -1,0 +1,107 @@
+-- Optional Ammunition Management integration. The addon owns all physical
+-- packet writes, rollback, carton records, weight and spent-ID cleanup.
+-- Keep identity tokens only for the lifetime of the gesture. Never call
+-- methods on a client object retained from a previous frame.
+function capture(d)
+    if not rawget(_G,"amgt_config") or not inventory_tetris_profiles.loose_rounds(d.item.sec) then return end
+    local packets={}
+    for _,id in ipairs((d.split or d.item).ids) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=d.item.sec then return end
+        packets[#packets+1]={id=id,object=obj,n=obj:ammo_get_count()}
+    end
+    d.packets=packets
+end
+
+function target(cc,item,dest)
+    if not dest or not dest.ci or dest.excess or dest==item or cc.ID~="actor_bag"
+        or (cc.owner.mode~="inventory" and cc.owner.mode~="loot") then return end
+    local cfg=rawget(_G,"amgt_config")
+    if cfg and cfg.cartons and cfg.cartons[dest.sec] and inventory_tetris_profiles.loose_rounds(item.sec) then
+        return dest
+    end
+end
+
+local function live(grid,id,sec)
+    local obj=level.object_by_id(id)
+    if obj and obj:section()==sec and grid.allowed(id,sec) and inventory_tetris_inventory.belongs(db.actor,obj) then
+        return obj
+    end
+end
+
+-- Read only the hovered carton and selected packets. inspect() walks the
+-- ruck and runs only on release.
+function preview(cc,s,d,dest)
+    local cfg,store,grid,boxes=rawget(_G,"amgt_config"),rawget(_G,"amgt_store"),
+        rawget(_G,"amgt_grid"),rawget(_G,"amgt_boxes")
+    local gui=cc.owner
+    if not (d.packets and cfg and cfg.ammo and cfg.accepts and store and store.read and grid and grid.allowed
+        and boxes and boxes.inspect and boxes.run) or s.partial or s.review or s.dirty or s.staged
+        or s.syncing or gui.update_info or gui.tg_info or inventory_tetris_inventory.initializing(gui)
+        or inventory_tetris_access.magazine_busy() or inventory_tetris_transfer.busy()
+        or inventory_tetris_distribution.pending() or inventory_tetris_pickups.received() then return end
+    local item=d.split or d.item
+    local def=cfg.ammo(item.sec)
+    local id=dest.ids[1]
+    if not def or #dest.ids~=1 or dest.ci.ID~=id or dest.ci.section~=dest.sec
+        or not cfg.accepts(dest.sec,item.sec) then return end
+    local box=live(grid,id,dest.sec)
+    local record=box and store.read(id,dest.sec)
+    if not record or record.sec~=item.sec or record.n>=def.capacity then return end
+    for _,packet in ipairs(d.packets) do
+        local obj=live(grid,packet.id,item.sec)
+        if not rawequal(obj,packet.object) or obj:ammo_get_count()~=packet.n
+            or packet.n<1 or packet.n>def.native then return end
+    end
+    if d.carton and d.carton.dest==dest then
+        if rawequal(d.carton.box,box) and rawequal(d.carton.record,record) then return d.carton end
+        return
+    end
+    d.carton={id=id,box=box,record=record,n=record.n,sec=item.sec,board=s.board,
+        dest=dest,packets=d.packets,capacity=def.capacity}
+    return d.carton
+end
+
+function fill(cc,s,d,dest)
+    local aim=d.fill
+    if not aim or aim.dest~=dest or s.board~=aim.board or s.board.by_index[dest.index]~=dest
+        or s.board.by_index[d.item.index]~=d.item or not inventory_tetris_inventory.equipment_matches(s) then return false end
+    local boxes=rawget(_G,"amgt_boxes")
+    if not boxes or not boxes.inspect or not boxes.run then return false end
+    local obj=level.object_by_id(aim.id)
+    if not rawequal(obj,aim.box) then return false end
+    -- Recheck the live board, issuer receipts, reservations, ALife parents,
+    -- native sizes and exact record through the addon's normal menu guard.
+    local plan=boxes.inspect(obj)
+    if not plan or not plan.boxed or plan.sec~=aim.sec or plan.board~=s.board
+        or plan.d.capacity~=aim.capacity or not plan.by_id[aim.id] then return false end
+    local box=plan.by_id[aim.id]
+    if not rawequal(box.box,aim.record) or box.n~=aim.n or box.n>=aim.capacity then return false end
+    -- The right-click command uses all eligible loose ammo. A drag authorizes
+    -- only the selected cell (or its fullest packet with Shift).
+    local donors,total={},0
+    local ids=(d.split or d.item).ids
+    if #ids~=#aim.packets then return false end
+    for i,packet in ipairs(aim.packets) do
+        local entry=plan.by_id[packet.id]
+        if ids[i]~=packet.id or not entry or entry.box or entry.key~=aim.sec
+            or not rawequal(entry.object,packet.object) or entry.n~=packet.n then return false end
+        donors[i]=entry
+        total=total+entry.n
+    end
+    local amount=math.min(total,aim.capacity-box.n)
+    if dest.hip and d.item.hip~=dest.hip then
+        local _,key,policy=inventory_tetris_equipment.hip()
+        if key~=dest.hip or not policy or not inventory_tetris_cases.within_limit(policy,
+            inventory_tetris_hip.weight(key)+amount*plan.d.mass) then return false end
+    end
+    plan.loose=donors
+    if not boxes.run(plan,"fill",aim.id) then return false end
+    s.dirty=true
+    if db.actor.get_total_weight_force_update then db.actor:get_total_weight_force_update() end
+    -- Refresh the actor list only. Child packet counts and the carton
+    -- counter can both change without a new object appearing.
+    if cc.owner.IMode_ResetInventories then cc.owner:IMode_ResetInventories() end
+    cc.owner:On_Item_Update()
+    return true,amount
+end

@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Inventory Tetris is a grid inventory mod for S.T.A.L.K.E.R. Anomaly. Pack loot, keep supplies within reach, and shed your backpack with Quick Release.">
+  <meta name="theme-color" content="#151712">
+  <title>Inventory Tetris | S.T.A.L.K.E.R. Anomaly</title>
+  <link rel="icon" href="assets/icon.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="inventory.css">
+  <script src="site.js" defer></script>
+  <script src="inventory.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#overview">Skip to content</a>
+  <header class="site-header" id="top">
+    <div class="shell header-inner">
+      <a class="wordmark" href="#top">
+        <span class="grid-mark" aria-hidden="true"></span>
+        Inventory Tetris
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#overview">Overview</a>
+        <a href="#first-raid">First Raid</a>
+        <a href="#field-guide">Field Guide</a>
+        <a href="#install">Install &amp; Help</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="overview" id="overview" aria-labelledby="page-title">
+      <div class="shell">
+        <div class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow"><span aria-hidden="true"></span> A mod for S.T.A.L.K.E.R. Anomaly</p>
+            <h1 id="page-title">Inventory <span>Tetris</span></h1>
+            <p class="intro">Pack your loot by hand. Keep water, medicine, and magazines within reach when you drop your backpack.</p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="#install">Download &amp; install <span aria-hidden="true">↓</span></a>
+              <a class="button button-secondary" href="#gameplay">Watch gameplay <span aria-hidden="true">↓</span></a>
+            </div>
+          </div>
+          <div class="inventory" id="loadout" aria-label="Practice inventory" role="region" hidden>
+            <div class="kit-title"><h2>Inventory</h2><span>Field kit</span><button data-action="reset">Reset</button></div>
+            <div class="kit-body">
+              <div class="kit-worn">
+                <div data-board="rig"></div>
+                <div class="kit-side">
+                  <div data-board="pockets"></div>
+                  <div class="wrist">
+                    <div class="plate">Wrist</div>
+                    <a href="#equipment" class="wrist-devices" title="Wearable Devices guide">
+                      <img src="assets/kit/bracer.webp" alt="Bracer">
+                      <img src="assets/kit/promin.webp" alt="Promin">
+                      <img src="assets/kit/watch.webp" alt="Metro watch">
+                    </a>
+                  </div>
+                  <div data-board="hip"></div>
+                </div>
+              </div>
+              <div data-board="pack"></div>
+            </div>
+          </div>
+          <figure class="equipment" id="fallback">
+            <div class="equipment-bar"><span>Field kit</span><span>Inventory / All</span></div>
+            <img src="assets/field-kit.webp" width="1800" height="883" alt="Inventory layout showing outfit and equipment on the left, and the tactical rig, pockets, wrist mounts and backpack grid on the right.">
+            <figcaption><a href="assets/field-kit.webp">View development preview <span aria-hidden="true">↗</span></a></figcaption>
+          </figure>
+        </div>
+        <dl class="release-strip">
+          <div><dt>Development build</dt><dd>0.18.0-alpha.7.8</dd></div>
+          <div><dt>Developed against</dt><dd>GAMMA 0.9.5.1</dd></div>
+          <div><dt>Installation</dt><dd><a href="#install">Mod Organizer 2 ↓</a></dd></div>
+          <div><dt>Field Guide</dt><dd><a href="#layouts">Try gear ↓</a></dd></div>
+        </dl>
+        <section class="gameplay" id="gameplay" data-demos aria-labelledby="gameplay-title">
+          <div>
+            <p class="eyebrow">In the Zone</p>
+            <h2 id="gameplay-title">Gameplay</h2>
+            <div class="playlist" role="group" aria-label="Choose a gameplay clip" hidden>
+              <button type="button" aria-controls="rig-pouches-panel" aria-pressed="true">Rig expansion<span>0:10</span></button>
+              <button type="button" aria-controls="hip-pouch-panel" aria-pressed="false">Hip pouch<span>0:09</span></button>
+              <button type="button" aria-controls="shift-transfer-panel" aria-pressed="false">Quick transfer<span>0:05</span></button>
+              <button type="button" aria-controls="rig-reload-panel" aria-pressed="false">Reload space<span>0:12</span></button>
+              <button type="button" aria-controls="move-to-container-panel" aria-pressed="false">Closed cases<span>0:04</span></button>
+              <button type="button" aria-controls="container-nesting-panel" aria-pressed="false">Nested storage<span>0:07</span></button>
+              <button type="button" aria-controls="ammo-stacking-panel" aria-pressed="false">Ammo stacks<span>0:08</span></button>
+              <button type="button" aria-controls="preferred-looting-panel" aria-pressed="false">Preferred looting<span>0:14</span></button>
+            </div>
+          </div>
+          <div aria-live="polite">
+            <figure class="demo" id="rig-pouches-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/rig-pouches.webm" poster="assets/demos/rig-pouches.webp" aria-label="Rig expansion gameplay"></video>
+              <figcaption>Mount a medical pouch and a tall magazine pouch on the Smersh-AK. Watch the new cells appear, then fit a long magazine into the rig.</figcaption>
+            </figure>
+            <figure class="demo" id="hip-pouch-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/hip-pouch.webm" poster="assets/demos/hip-pouch.webp" aria-label="Hip pouch gameplay"></video>
+              <figcaption>Equip a hip pouch, then drop loose rounds into one of its cells. The pouch has its own grid beside your pockets.</figcaption>
+            </figure>
+            <figure class="demo" id="shift-transfer-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/shift-transfer.webm" poster="assets/demos/shift-transfer.webp" aria-label="Quick transfer gameplay"></video>
+              <figcaption><kbd>Shift</kbd>-click a magazine to move it between your backpack and rig. The game finds a free slot that fits.</figcaption>
+            </figure>
+            <figure class="demo" id="rig-reload-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/rig-reload.webm" poster="assets/demos/rig-reload.webp" aria-label="Reload space gameplay"></video>
+              <figcaption>Watch the magazine in the Hunter’s belt before and after the reload. Leave room in the rig for the magazine coming out of the weapon.</figcaption>
+            </figure>
+            <figure class="demo" id="move-to-container-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/move-to-container.webm" poster="assets/demos/move-to-container.webp" aria-label="Closed cases gameplay"></video>
+              <figcaption>Drag a bandage onto the medical case. The case takes it without opening a second window.</figcaption>
+            </figure>
+            <figure class="demo" id="container-nesting-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/container-nesting.webm" poster="assets/demos/container-nesting.webp" aria-label="Nested storage gameplay"></video>
+              <figcaption>Open the armor case, then the Smersh-AK inside it. The magazine is still in the rig, and both grids stay open.</figcaption>
+            </figure>
+            <figure class="demo" id="ammo-stacking-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/ammo-stacking.webm" poster="assets/demos/ammo-stacking.webp" aria-label="Ammo stacks gameplay"></video>
+              <figcaption>Drag matching ammunition together. Check the round count on the stack to see how much fits in one cell.</figcaption>
+            </figure>
+            <figure class="demo" id="preferred-looting-panel">
+              <video controls muted loop playsinline preload="none" src="assets/demos/preferred-looting.webm" poster="assets/demos/preferred-looting.webp" aria-label="Preferred loot gameplay"></video>
+              <figcaption>Right-click the ammo box and choose <strong>Prefer for automatic loot</strong>. Pick up loose rounds and open the box to check where they went.</figcaption>
+            </figure>
+          </div>
+        </section>
+        <video class="trailer" controls playsinline preload="none" aria-label="Inventory Tetris gameplay trailer" hidden></video>
+      </div>
+    </section>
+
+    <section class="raid section" id="first-raid" aria-labelledby="raid-title">
+      <div class="shell">
+        <p class="eyebrow">Getting started</p>
+        <h2 id="raid-title">First Raid</h2>
+        <p class="section-intro">Open <strong>Inventory → All</strong> and equip a backpack and a tactical rig. Start with two loaves of bread in your pack, an empty pocket, a spare magazine, and a stash to loot.</p>
+        <div class="raid-layout">
+          <div class="comparison" data-demos>
+            <h3>Same food, different access</h3>
+            <div class="comparison-options" role="group" aria-label="Choose where to carry the bread" hidden>
+              <button type="button" aria-controls="pack-panel" aria-pressed="true">PACK · Backpack</button>
+              <button type="button" aria-controls="ready-panel" aria-pressed="false">READY · Pocket</button>
+            </div>
+            <div aria-live="polite">
+              <figure class="demo" id="pack-panel">
+                <video controls muted loop playsinline preload="none" src="assets/demos/pack.webm" poster="assets/demos/pack.webp" aria-label="Backpack gameplay"></video>
+                <figcaption><strong>PACK</strong> · Choose bread on the Quick Action Wheel. With FDDA Redone retrieval enabled, your character searches the backpack before eating.</figcaption>
+              </figure>
+              <figure class="demo" id="ready-panel">
+                <video controls muted loop playsinline preload="none" src="assets/demos/ready.webm" poster="assets/demos/ready.webp" aria-label="Pocket gameplay"></video>
+                <figcaption><strong>READY</strong> · Move a loaf into your pocket and select bread again. Your character eats without reaching into the backpack.</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <ol class="steps">
+            <li>
+              <h3>Move your food</h3>
+              <p>Eat one loaf from the backpack. Move the second to your pocket and check the wheel again. Look for READY below the bread.</p>
+            </li>
+            <li>
+              <h3>Rotate loot into place</h3>
+              <p>Drag a rectangular item from a stash. Tap <kbd>R</kbd> mid-drag and drop it when the outline turns green.</p>
+            </li>
+            <li>
+              <h3>Leave room for the returning mag</h3>
+              <p>With Mags Reloaded, put a compatible spare in your worn rig. Leave an empty compartment that fits the outgoing magazine, reload, and check where it lands.</p>
+            </li>
+            <li>
+              <h3>Drop the pack</h3>
+              <p>Close your storage windows and use GAMMA Quick Release. Your worn rig, hip pouch, and pocket supplies stay with you. Open the marked stash to see what the pack carried.</p>
+            </li>
+          </ol>
+        </div>
+        <a class="guide-link" href="#field-guide">Explore more mechanics and shortcuts ↓</a>
+      </div>
+    </section>
+
+    <template id="kit-controls">
+      <div class="kit-window" hidden>
+        <div class="kit-title"><button data-action="back">← Back</button><strong></strong><button data-action="close">Close</button></div>
+        <div data-board="inside"></div>
+      </div>
+      <div class="kit-controls">
+        <button data-action="rotate" aria-keyshortcuts="R">Rotate <kbd>R</kbd></button>
+        <button data-action="open" disabled>Open container</button>
+        <button data-action="cancel" disabled>Cancel <kbd>Esc</kbd></button>
+      </div>
+      <div class="kit-status" role="status"></div>
+    </template>
+
+    <section class="guide section" id="field-guide" aria-labelledby="guide-title">
+      <div class="shell">
+        <p class="eyebrow">Mechanics &amp; controls</p>
+        <h2 id="guide-title">Field Guide</h2>
+        <p class="section-intro">Try a placement, compare compartment layouts, or look up a control while you play.</p>
+        <nav class="guide-nav" aria-label="Field guide topics">
+          <a href="#placement">Placement</a>
+          <a href="#storage">Cases &amp; nesting</a>
+          <a href="#layouts">Grid layouts</a>
+          <a href="#equipment">Pouches &amp; Wrist</a>
+          <a href="#shortcuts">Shortcuts</a>
+        </nav>
+
+        <section class="guide-topic" id="placement" aria-labelledby="placement-title">
+          <div class="topic-layout">
+            <div class="topic-copy">
+              <h3 id="placement-title">Rotate to fit</h3>
+              <p>Grab any square of a stack and tap <kbd>R</kbd> while dragging. Green means place or swap, a <strong>cyan +</strong> means merge or fill and red means the drop is blocked. An item has to fit entirely inside one compartment.</p>
+              <p><strong>Try it in game.</strong> Open a stash, drag a tall item over a wide gap, and rotate before you release.</p>
+            </div>
+            <div class="guide-card rotation-demo" hidden>
+              <div class="card-header">
+                <h4>Placement example</h4>
+                <button class="button button-secondary" type="button" id="rotate-item" aria-keyshortcuts="R">Rotate <kbd>R</kbd></button>
+              </div>
+              <div class="diagram-stage">
+                <div class="compartment-grid rotation-grid" data-orientation="vertical" aria-hidden="true">
+                  <div class="placement-item"><img src="assets/water-bottle.webp" alt="" width="100" height="200" loading="lazy"></div>
+                </div>
+              </div>
+              <p id="rotation-status" class="diagram-caption" role="status">Blocked · The bottle crosses a divider.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="guide-topic" id="storage" aria-labelledby="storage-title">
+          <h3 id="storage-title">Specialized cases and nested storage</h3>
+          <p>Right-click a stored container and choose <strong>Open container</strong> to work with its own grid. You can also drag a compatible item onto a closed case to deposit it.</p>
+          <p>To tell identical cases apart, choose <strong>Edit container label</strong> and apply a name, colour or both. Hover for the full name. Labels stay with each piece of gear through storage and Quick Release.</p>
+          <p>After travel, a case may show <strong>Saved contents</strong> while its inventory is offline. Open it to load the items. Your marked Quick Release stash stays where you dropped it.</p>
+          <div class="guide-cards">
+            <article class="guide-card case-card">
+              <h4><img class="case-art" alt="" src="assets/kit/ammo.webp">Ammo case</h4>
+              <div class="compartment-grid case-grid" data-grid="4x3" role="img" aria-label="One 4 by 3 compartment"></div>
+              <p>Store loose ammunition. Matching packs can share a stack, and the badge shows the total rounds.</p>
+            </article>
+            <article class="guide-card case-card">
+              <h4><img class="case-art" alt="" src="assets/kit/med.webp">Medical case</h4>
+              <div class="compartment-grid case-grid" data-grid="AABBB/AABBB/CCCDD/CCCDD" role="img" aria-label="Two 2 by 2 and two 3 by 2 compartments"></div>
+              <p>Store medicine in four compartments. Use the smaller bays for supplies you want to spot quickly.</p>
+            </article>
+            <article class="guide-card case-card">
+              <h4><img class="case-art" alt="" src="assets/kit/food.webp">Small food case</h4>
+              <div class="compartment-grid case-grid" data-grid="ABCCC/ABCCC" role="img" aria-label="Two 1 by 2 slots and one 3 by 2 compartment"></div>
+              <p>Keep tall bottles in separate slots or rotate one into the wider food compartment.</p>
+            </article>
+            <article class="guide-card case-card">
+              <h4><img class="case-art" alt="" src="assets/kit/docs.webp">Documents case</h4>
+              <div class="file-sample" aria-hidden="true"><i></i><i></i><i></i></div>
+              <p>File documents in a 24-row list. Each document gets a row regardless of its outside footprint.</p>
+            </article>
+          </div>
+          <div class="topic-layout nesting">
+            <div class="topic-copy">
+              <h4>Keep a loaded rig inside a spare pack</h4>
+              <p>Put a stowed Smersh-AK into an armor case, then store the case in a spare backpack with a compartment that fits it. Open each level to reach the original magazine without emptying the outer container.</p>
+            </div>
+            <div class="guide-card nesting-demo">
+              <p class="eyebrow">Open each level</p>
+              <details>
+                <summary>Spare backpack</summary>
+                <details>
+                  <summary>Armor case</summary>
+                  <details>
+                    <summary>Stowed Smersh-AK</summary>
+                    <p>Loaded magazine and medicine</p>
+                  </details>
+                </details>
+              </details>
+            </div>
+          </div>
+        </section>
+
+        <section class="guide-topic" id="layouts" aria-labelledby="layouts-title">
+          <div class="layout-workbench">
+            <div class="topic-copy">
+              <h3 id="layouts-title">Try a loadout</h3>
+              <p>A broad compartment can take a bulky case. A pack with the same free space spread across narrow sleeves may reject it. Rigs, hip pouches, and rig attachments have their own shapes too.</p>
+              <p>Pick a piece of gear and drag supplies from the stash. Try a magazine in the Field hip pouch, then in a magazine sleeve. Switching gear resets this practice stash.</p>
+              <p>Right-click the armor case to find a loaded rig. On touchscreens, tap the case and choose <strong>Open container</strong>.</p>
+              <p><a class="guide-link" href="#overview">Return to the full inventory ↑</a></p>
+            </div>
+            <div class="inventory layout-demo" id="workbench" hidden>
+              <div class="kit-title"><label for="gear-layout">Compare stock layouts</label><button data-action="reset">Reset</button></div>
+              <select id="gear-layout">
+                <optgroup label="Backpacks">
+                  <option data-icon="runner" value="...BBBBBBCCCCCC.../AAABBBBBBCCCCCCDDD/AAABBBBBBCCCCCCDDD/...BBBBBBCCCCCC...">Runner</option>
+                  <option data-icon="orderly" value="AAAABBBBCCDDDDEEEE/AAAABBBBCCDDDDEEEE/AAAABBBBCCDDDDEEEE/AAAABBBBCCDDDDEEEE/FFGGHHIIJJKKLLMMNN/FFGGHHIIJJKKLLMMNN/...OOOOOOPPPPPP.../...OOOOOOPPPPPP...">Orderly</option>
+                  <option data-icon="freighter" value="AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF">Freighter</option>
+                  <option data-icon="marksman" value="...AAAAAAAAAAAA.../...AAAAAAAAAAAA.../BBBCCCCCCCCCCCCDDD/BBBCCCCCCCCCCCCDDD/BBBEEEEEEEEEEEEDDD/BBBEEEEEEEEEEEEDDD/BBBFFFFFFGGGGGGDDD/BBBFFFFFFGGGGGGDDD/BBBFFFFFFGGGGGGDDD/BBBFFFFFFGGGGGGDDD">Marksman</option>
+                </optgroup>
+                <optgroup label="Tactical rigs">
+                  <option data-icon="patrol" value="ABCCDE/ABCCDF">Patrol</option>
+                  <option data-icon="mk2" value="ABBBCCC/ABBBDEF/.BBB.G.">Field Mk II</option>
+                  <option data-icon="smersh" value="ABBCDEEF/ABBCDEEF/.G.H.I..">Smersh-AK</option>
+                  <option data-icon="assault" value="ABCDEFGHIJ/ABCDEFGHIJ/.K.L..M.N.">Assault Mk II</option>
+                </optgroup>
+                <optgroup label="Hip pouches">
+                  <option data-icon="light" value="AABC">Light</option>
+                  <option data-icon="field" value="AAB/AAC">Field</option>
+                  <option data-icon="cartridge" value="AABB/CCDD">Cartridge</option>
+                  <option data-icon="trail" value="AAAB/CCDE">Trail</option>
+                </optgroup>
+                <optgroup label="Rig expansion pouches">
+                  <option data-icon="small" value="1x2">Small magazine</option>
+                  <option data-icon="medium" value="AB/AB">Medium magazine</option>
+                  <option data-icon="large" value="2x2">Large magazine</option>
+                  <option data-icon="tall" value="1x3">Tall magazine</option>
+                  <option data-icon="advanced" value="AB/AB/AB">Advanced tall magazine</option>
+                  <option data-icon="medical" value="2x2">Medical</option>
+                  <option data-icon="utility" value="AA/BC">Utility</option>
+                </optgroup>
+              </select>
+              <div class="kit-body">
+                <div data-board="gear"></div>
+                <div data-board="stash"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="guide-topic" id="equipment" aria-labelledby="equipment-title">
+          <h3 id="equipment-title">Equip what you need in the field</h3>
+          <div class="guide-cards equipment-cards">
+            <article class="guide-card">
+              <p class="eyebrow">Hip Pouch</p>
+              <img class="equipment-art" alt="" src="assets/kit/trail.webp"><h4>A slot of its own</h4>
+              <p>Drag a loose hip pouch onto <strong>Hip Pouch</strong>. Carry loose rounds, food, drinks, medicine, or ordinary tools. It works without a rig or backpack and stays on you during Quick Release.</p>
+              <p>Pick Light for a small kit, Field for a 2×2 compartment, Cartridge for four sleeves, or Trail for longer items. Keep detachable magazines in your rig.</p>
+            </article>
+            <article class="guide-card">
+              <p class="eyebrow">Tactical Rig</p>
+              <img class="equipment-art" alt="" src="assets/kit/advanced.webp"><h4>Expand a modular rig</h4>
+              <p>Drag a compatible pouch to <strong>L</strong> or <strong>R</strong>. Hover over the rig or open <strong>Details</strong> to check which pouch fits each side.</p>
+              <p>On a Smersh-AK, try an Advanced tall magazine pouch on one side and a Medical pouch on the other. The rig grows from 19 to 29 usable cells.</p>
+            </article>
+            <article class="guide-card">
+              <p class="eyebrow">Wearable Devices</p>
+              <div class="equipment-art wrist-devices">
+                <img src="assets/kit/bracer.webp" alt="Bracer">
+                <img src="assets/kit/promin.webp" alt="Promin">
+                <img src="assets/kit/watch.webp" alt="Metro watch">
+              </div>
+              <h4>Mount devices on Wrist</h4>
+              <p>With Wearable Devices active, open <strong>All</strong> and drag a bracer onto <strong>Bracer</strong>, then a Promin onto <strong>Promin</strong>. A watch and Vektor share the <strong>Watch</strong> position.</p>
+              <p>Worn devices stay on you when you change backpacks or use Quick Release. Keep enough pack space for devices that come off together when you remove a bracer.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="guide-topic" id="shortcuts" aria-labelledby="shortcuts-title">
+          <h3 id="shortcuts-title">Shortcuts</h3>
+          <p>Click <kbd>?</kbd> beside <strong>Tactical Rig</strong> in inventory or loot to see your current shortcuts. Click again or press <kbd>Esc</kbd> to close. Change keys in <strong>MCM → Inventory Tetris → Key bindings</strong>. Press <kbd>Esc</kbd> while assigning a key to clear it. Apply and reopen inventory.</p>
+          <table class="shortcut-table">
+            <thead><tr><th scope="col">Action</th><th scope="col">Default control</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Place or rotate a stack</th><td>Left-drag. Tap <kbd>R</kbd> while dragging to rotate.</td></tr>
+              <tr><th scope="row">Merge loose ammo</th><td>Drag onto the same variant with the same lock state. Look for a <strong>cyan +</strong>. Shift-drag to an empty cell to move the fullest packet. A 15 + 5 stack moves 15 and leaves 5. Both actions keep the grid in view. With Ammunition Management, whole packets that fit join the stack and the rest stay in place.</td></tr>
+              <tr><th scope="row">Fill a cardboard ammo box</th><td>With Ammunition Management alpha.4, drag loose ammo onto either half of a matching partial box on your side of <strong>All</strong>. Only the selected stack supplies rounds. <kbd>Shift</kbd>-drag to draw from the fullest packet only. Both items must be unlocked.</td></tr>
+              <tr><th scope="row">Item actions</th><td>Right-click for the regular item menu. Press <kbd>Insert</kbd> over an item for all Inventory Tetris commands. Use the arrows and <kbd>Enter</kbd> to select, <kbd>Esc</kbd> to back out.</td></tr>
+              <tr><th scope="row">Choose a destination</th><td>Right-click an item and choose <strong>Send to...</strong>. In the next list, find the case by name, colour and parent container.</td></tr>
+              <tr><th scope="row">Focus another open container</th><td><kbd>Page Up</kbd> or <kbd>Page Down</kbd> in window number order.</td></tr>
+              <tr><th scope="row">Open stored gear</th><td><kbd>Enter</kbd> or right-click → <strong>Open container</strong>. Repeat on nested gear.</td></tr>
+              <tr><th scope="row">Name or colour a container</th><td>Right-click → <strong>Edit container label</strong>. Use <kbd>Alt</kbd> + right-click on worn, mounted or nested gear.</td></tr>
+              <tr><th scope="row">Deposit into a closed container</th><td>Drag the item onto the container icon.</td></tr>
+              <tr><th scope="row">Transfer quickly</th><td><kbd>Shift</kbd>-click between rig and backpack. <kbd>Alt</kbd>-click for the focused window.</td></tr>
+              <tr><th scope="row">Withdraw one object</th><td>Hold <kbd>Left Shift</kbd> when starting a case drag. On <strong>All</strong>, Shift-drag separates the fullest loose ammo packet.</td></tr>
+              <tr><th scope="row">Loot a stack into storage</th><td>Hold <kbd>Left Ctrl</kbd> and drag onto a closed container or open grid cell.</td></tr>
+              <tr><th scope="row">Mark a case for automatic loot</th><td>Right-click and choose <strong>Mark for automatic loot</strong> or <strong>Prefer for automatic loot</strong>. You can also cycle <strong>M</strong> (manual), <strong>A</strong> (automatic), and <strong>P</strong> (preferred) in its header.</td></tr>
+              <tr><th scope="row">File loot into marked cases</th><td>Double-click for one item or <kbd>Ctrl</kbd> + double-click for the stack. Drag to a specific pack cell to place it yourself.</td></tr>
+              <tr><th scope="row">Lock or unlock a stack</th><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd>-click in a player grid or open container.</td></tr>
+              <tr><th scope="row">Sort a grid</th><td><kbd>Alt</kbd> + <kbd>Backspace</kbd> over the grid.</td></tr>
+              <tr><th scope="row">Repack the backpack</th><td><kbd>Ctrl</kbd> + <kbd>Backspace</kbd> on <strong>All</strong>.</td></tr>
+              <tr><th scope="row">Close the focused storage window</th><td>Click the window’s <strong>X</strong> or press <kbd>Esc</kbd>. Esc cancels a drag or selection first.</td></tr>
+              <tr><th scope="row">Write a storage report</th><td><kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>D</kbd> in inventory.</td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+    </section>
+
+    <section class="install section" id="install" aria-labelledby="install-title">
+      <div class="shell">
+        <p class="eyebrow">Setup</p>
+        <h2 id="install-title">Install &amp; Help</h2>
+        <div class="install-layout">
+          <div class="install-main">
+            <h3>Install with Mod Organizer 2</h3>
+            <p>Developed for <strong>GAMMA 0.9.5.1</strong> with DLTX. Standalone Anomaly compatibility is unverified.</p>
+            <div class="release-links" data-release-links hidden>
+              <a class="button button-primary" id="download-link" data-release="download">Download mod ZIP <span aria-hidden="true">↓</span></a>
+              <a id="notes-link" data-release="notes">Release notes</a>
+              <a id="issues-link" data-release="issues">Report an issue</a>
+            </div>
+            <ol>
+              <li>Close the game. Download the <code>Inventory-Tetris-vX.Y.Z.zip</code> mod asset. The GitHub source archives are for development.</li>
+              <li>Use MO2’s archive installer. Install the ZIP as a separate mod with <code>gamedata</code> at its root.</li>
+              <li>Enable only this version of Inventory Tetris. Disable Pack-Grid, Squared Away, F.I.U.T., and other player inventory replacements.</li>
+              <li>Start a new character for a first install. For upgrades, check save compatibility in the release notes first. Open <strong>Inventory → All</strong> to check the layout.</li>
+            </ol>
+            <p><strong>Before closing inventory</strong>, check below the backpack for <strong>DROP</strong>. Move those items into free cells or a stash to keep them.</p>
+          </div>
+          <div class="faq">
+            <h3>Compatibility &amp; troubleshooting</h3>
+            <details>
+              <summary>Can I keep my save?</summary>
+              <p>Make a separate save before upgrading. Check the release notes for supported versions. Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves with their original MO2 profile.</p>
+            </details>
+            <details>
+              <summary>Which features need other mods?</summary>
+              <p>MCM provides settings and recovery. The free starting rig also needs New Game Loadout Items Injector. Haru’s Quick Action Wheel shows READY and PACK. FDDA Redone adds backpack searches.</p>
+              <p>Use Priler’s fork of GAMMA Mags Reloaded for detachable magazines and Ammunition Management 0.1.0-alpha.4 for filling cardboard ammo boxes.</p>
+            </details>
+            <details>
+              <summary>What if a container stays closed after travel?</summary>
+              <p>Give it a moment to load. If it stays closed, make a separate save, close inventory and open <strong>MCM → Inventory Tetris → Support &amp; recovery</strong>. Choose <strong>Inspect storage and find a spare</strong>, resume play, then select <strong>Show last recovery result</strong>. This check leaves your items in place.</p>
+            </details>
+            <details>
+              <summary>Where do I change settings?</summary>
+              <p>Open <strong>MCM → Inventory Tetris</strong> and pick one of eight pages. Try <strong>Field kit</strong> for larger icons or <strong>Windows &amp; previews</strong> to delay popups. Point at a setting for help. Change it directly, apply and reopen inventory.</p>
+              <p>Choose <strong>Defaults</strong> on a page to restore its values from your configuration files, then apply. Other pages keep their settings. After editing a file, restart the game before restoring defaults.</p>
+            </details>
+            <details>
+              <summary>Why are some condition percentages shown as strips?</summary>
+              <p>Cells smaller than 36 pixels use compact overlays by default. Cyan shows charge. Hover for the exact value. Open <strong>MCM → Inventory Tetris → Items &amp; labels</strong> to change the threshold or choose <strong>Original</strong>. Reopen inventory to apply the change.</p>
+            </details>
+            <details>
+              <summary>Where are the equipment slots?</summary>
+              <p>Open the All tab. On the matching GAMMA Enhanced GUI, check that <strong>Field kit equipment view</strong> is enabled under <strong>MCM → Inventory Tetris → Field kit</strong>. Other UI layouts keep their native equipment panels.</p>
+            </details>
+            <details>
+              <summary>Why does the wheel skip the backpack search?</summary>
+              <p>The search uses FDDA Redone. Check its backpack animation setting and <strong>Enable backpack retrieval animations</strong> under <strong>Field access</strong>, then try the wheel with all your bread loose in the equipped backpack. A ready copy takes priority.</p>
+            </details>
+            <details>
+              <summary>Why did my magazine land on the ground?</summary>
+              <p>With the default free-space requirement for supported Mags Reloaded swaps, the outgoing magazine needs a compatible compartment that was free before the reload. Leave that space in your rig or a compatible mounted pouch.</p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <span class="wordmark"><span class="grid-mark" aria-hidden="true"></span> Inventory Tetris</span>
+      <p>Inspired by <a href="https://fomok.github.io/zonebench/#home">Squared Away</a></p>
+      <a data-release="source" hidden>Source on GitHub ↗</a>
+      <a data-release="license" hidden>License ↗</a>
+      <a href="#top">Back to top ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

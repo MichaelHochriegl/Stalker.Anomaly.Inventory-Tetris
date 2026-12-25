@@ -1,0 +1,175 @@
+-- Inventory Sections alpha.4 already owns ordinary stashes and vendor
+-- stock. Extend only the missing loot case, after timed searches finish.
+local active
+local function vec(x,y) return vector2():set(x,y) end
+local function place(w,x,y,width,height)
+    w:SetWndPos(vec(x,y))
+    if width then w:SetWndSize(vec(width,height)) end
+end
+local function move(ci,x,y)
+    place(ci.cell,x,y)
+    if ci.hl then place(ci.hl,x,y) end
+end
+local function clear(cc,s)
+    if cc.inv_sections~=s then return end
+    inventory_sections_controls.cancel(cc)
+    for ci,e in pairs(s.placed) do
+        if ci.ID==e.id then move(ci,e.ox,e.oy) end
+    end
+    for _,h in ipairs(s.pool) do h.bg:Show(false) end
+    s.live,s.height,s.groups,s.placed,s.dirty=false,nil,nil,{},true
+    cc.inv_sections=nil
+end
+
+local function revealed(cc)
+    local search=rawget(_G,"zzzz_loot_searching")
+    if not search then return true end
+    if not search.is_item_hidden or not cc.owner.npc_id then return false end
+    for id in pairs(cc.indx_id) do
+        if search.is_item_hidden(cc.owner.npc_id,id) then return false end
+    end
+    return true
+end
+
+local function header(cc,s,index,g)
+    local h=s.pool[index]
+    local o=s.opt
+    if not h then
+        local xml=CScriptXmlInit()
+        xml:ParseFile("inventory_sections.xml")
+        local bg=xml:InitStatic("band",cc.st)
+        h={bg=bg,caption=xml:InitStatic("caption",bg),line=xml:InitStatic("band",bg)}
+        h.caption:TextControl():SetFont(GetFontLetterica16Russian())
+        h.caption:TextControl():SetTextColor(GetARGB(255,230,228,220))
+        s.pool[index]=h
+    end
+    local c=o.colors and g.spec.rgb or {150,160,169}
+    h.accent=GetARGB(255,c[1],c[2],c[3])
+    h.title=(g.folded and "[+] " or "[-] ")..g.spec.title
+    if o.counts then h.title=h.title.." ("..g.count..")" end
+    if o.weights and g.known and not g.compact then h.title=h.title..string.format("    %.2f kg",g.kg) end
+    place(h.bg,g.x+1,g.y,g.width-2,g.bar)
+    place(h.line,0,0,3,g.bar)
+    place(h.caption,7,0,g.width-12,g.bar)
+    h.bg:SetTextureColor(GetARGB(o.opacity,38,43,46))
+    h.line:SetTextureColor(h.accent)
+    h.caption:TextControl():SetText(h.title)
+    h.bg:Show(true)
+end
+
+local function render(cc,s)
+    local rules,layout=inventory_sections_rules,inventory_sections_layout
+    local sp=rawget(_G,"zzz_rax_sortingplus_mcm")
+    local entries={}
+    for _,ci in ipairs(cc.cell) do
+        if ci.ID and ci.section and ci.cell:IsShown() then
+            local sec=ci.section
+            local kind=sp and sp.get_sort_kind and sp.get_sort_kind(sec) or SYS_GetParam(0,sec,"kind","na")
+            local spec=layout.category(kind,SYS_GetParam(1,sec,"is_mag",false) or kind=="mags",
+                SYS_GetParam(1,sec,"is_component",false),sp and sp.SORTFAVS and sp.is_favorite(sec),
+                sp and sp.SORTJUNK and sp.is_junk(sec),false)
+            local p,old=ci.cell:GetWndPos(),s.placed[ci]
+            local n,kg=0,0
+            local function count(id)
+                n=n+1
+                if kg and s.opt.weights then
+                    local obj=level.object_by_id(id)
+                    kg=obj and kg+obj:weight() or nil
+                end
+            end
+            count(ci.ID)
+            for id in pairs(ci.childs or {}) do if id~=ci.ID then count(id) end end
+            if old and (ci.ID~=old.id or p.x~=old.x or p.y~=old.y) then old=nil end
+            entries[#entries+1]={ci=ci,id=ci.ID,section=sec,spec=rules.resolve(sec,spec),base=spec,
+                pin=rules.pin(sec),width=ci.cell:GetWidth(),height=ci.cell:GetHeight(),count=n,kg=kg,
+                ox=old and old.ox or p.x,oy=old and old.oy or p.y}
+        end
+    end
+    local width=cc.scroll:GetWidth()
+    s.ranks=sp and sp.item_order
+    local groups,height=layout.plan(entries,width,cc.grid_size,cc.grid_line,utils_xml.screen_ratio(),
+        s.opt.height,s.ranks,rules.order(),rules.folds(cc.ID),rules.partners(),s.opt.counts or s.opt.weights)
+    for i,g in ipairs(groups) do header(cc,s,i,g) end
+    for i=#groups+1,#s.pool do s.pool[i].bg:Show(false) end
+    s.placed={}
+    for _,e in ipairs(entries) do
+        s.placed[e.ci]=e
+        move(e.ci,e.x,e.y)
+    end
+    local resize=s.height~=height or s.width~=width
+    s.live,s.dirty,s.height,s.width,s.groups=true,false,height,width,groups
+    if resize then cc:Scroll_Reinit(true) end
+end
+
+local function service(cc,s)
+    if not rawequal(active,cc) or cc.sorter or cc.deferred or cc.ignore_scroll or cc.owner.item_in_hold then return end
+    local other=cc.inv_sections
+    if other and other~=s and other.live then return end
+    if s.dirty or not s.live or s.width~=cc.scroll:GetWidth() then
+        local opt=inventory_sections_mcm.settings()
+        if not opt.enabled or not opt.stashes or not revealed(cc) then
+            if s.live then clear(cc,s); cc:Scroll_Reinit(true) end
+            return
+        end
+        -- A previous stash visit can have installed the mod's own methods.
+        if other and other~=s then
+            other.opt,other.live,other.dirty=opt,true,true
+            return
+        end
+        cc.inv_sections,s.opt=s,opt
+        render(cc,s)
+    end
+    if s.pending or cc.owner.inv_sections_press then inventory_sections_controls.service(cc,s) end
+end
+
+function hide()
+    local cc=active
+    active=nil
+    if cc then clear(cc,cc.it_loot) end
+end
+
+function show(gui)
+    if gui.mode~="loot" or not rawget(_G,"inventory_sections") then return end
+    for _,k in ipairs({"layout","rules","controls","mcm"}) do
+        if not rawget(_G,"inventory_sections_"..k) then return end
+    end
+    local cc=gui.CC.npc_bag
+    if not (cc and cc.Update and cc.scroll and cc.st and cc.indx_id) or cc.manual or cc.showcase then return end
+    active=cc
+    if cc.it_loot then cc.it_loot.dirty=true return end
+    local s={pool={},placed={},dirty=true}
+    cc.it_loot=s
+    local update,reset,callback,height,setpos=cc.Update,cc.Reset,cc.Callback,cc.Scroll_GetHeight,cc.Scroll_SetPos
+    cc.Reset=function(self,...)
+        clear(self,s)
+        s.dirty=true
+        return reset(self,...)
+    end
+    cc.Callback=function(self,name,...)
+        if name=="On_CC_Add" or name=="On_CC_Remove" then s.dirty=true end
+        return callback(self,name,...)
+    end
+    cc.Scroll_GetHeight=function(self,extra,ele)
+        if s.live and s.height and not ele then return s.height+(extra or 0)*(self.grid_size+self.grid_line) end
+        return height(self,extra,ele)
+    end
+    cc.Scroll_SetPos=function(self,...)
+        if not (s.live and s.height) then return setpos(self,...) end
+        local rows=self.row_end
+        self.row_end=math.max(rows,math.ceil(s.height/(self.grid_size+self.grid_line)))
+        local ok,result=pcall(setpos,self,...)
+        self.row_end=rows
+        if not ok then error(result) end
+        return result
+    end
+    cc.Update=function(self,...)
+        if rawequal(active,self) then
+            local ok,err=pcall(service,self,s)
+            if not ok then
+                hide()
+                printf("[Inventory Tetris] Loot grouping unavailable (%s)",tostring(err))
+            end
+        end
+        return update(self,...)
+    end
+end

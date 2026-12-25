@@ -1,0 +1,53 @@
+; List the available sides for each rig. Omit a rig to leave it fixed.
+; Existing attachments stay removable after a side or permission is removed.
+; Keep the pouch definitions and empty the rig before changing grid shapes.
+[rig_mounts]
+it_rig_scout = left,right
+it_rig_field_mk2 = left
+it_rig_gunner = left
+it_rig_smersh = left,right
+it_rig_assault_mk2 = left,right
+
+; Each side uses accepts unless a rig overrides the entire list.
+; Use families from [rules] and/or individual sections from [pouches].
+; For example, to allow only the small sleeve and all medical pouches
+; it_rig_field_mk2 = section:it_pouch_small,medical
+; Exclusions win over inclusions, e.g. magazine,-section:it_pouch_advanced
+[mount_left]
+accepts = magazine,medical,utility
+it_rig_scout = section:it_pouch_small,section:it_pouch_tall
+it_rig_field_mk2 = medical,utility
+it_rig_gunner = section:it_pouch_tall,section:it_pouch_advanced
+it_rig_assault_mk2 = section:it_pouch_small,section:it_pouch_medium
+
+[mount_right]
+accepts = magazine,medical,utility
+it_rig_scout = medical,utility
+it_rig_assault_mk2 = section:it_pouch_small,section:it_pouch_medium,medical
+
+; Section = grid, family. Magazine pouches add only their own usable cells.
+; Left and right have fixed two-column lanes, each up to three cells deep.
+[pouches]
+it_pouch_small    = 1x2,      magazine
+it_pouch_medium   = AB/AB,    magazine
+it_pouch_large    = 2x2,      magazine
+it_pouch_tall     = 1x3,      magazine
+it_pouch_advanced = AB/AB/AB, magazine
+it_pouch_medical  = 2x2,      medical
+it_pouch_utility  = AA/BC,    utility
+
+; Same filter language as containers.ltx. Pouches cannot hold containers.
+[rules]
+magazine = type:magazine
+medical = type:medical
+utility = *,-type:magazine
+
+; Only detached pouches can be marked. Enabled, priority (0..1000).
+[distribution]
+it_pouch_small    = true, 50
+it_pouch_medium   = true, 50
+it_pouch_large    = true, 50
+it_pouch_tall     = true, 50
+it_pouch_advanced = true, 50
+it_pouch_medical  = true, 50
+it_pouch_utility  = true, 10

@@ -1,0 +1,42 @@
+-- Paint existing statics. Atlas bounds correspond to tools/field.lua.
+local theme=inventory_tetris_profiles
+local atlas=[[ui\inventory_tetris_equipment]]
+local slices={
+    steel={0,0,2048,1024,"metal",[[ui\inventory_tetris_field]]},
+    sheet={40,40,2008,984,"metal",[[ui\inventory_tetris_field]]},
+    helm={0,0,512,288,"lining"}, suit={512,0,1024,288,"lining"},
+    long={0,288,1024,480,"lining"}, tool={0,480,384,624,"lining"},
+    small={384,480,544,624,"lining"}, pack={544,480,704,624,"lining"},
+    wide={704,480,1024,624,"lining"},
+    band={0,624,1024,664,"plate"}, strap={0,664,1024,704,"plate"},
+    tab={0,704,256,768,"plate"}, tag={256,704,512,768,"plate"},
+    short={512,704,1024,768,"plate"}
+}
+
+function apply(win,name)
+    local r=slices[name]
+    win:InitTexture(r[6] or atlas)
+    win:SetStretchTexture(true)
+    win:SetTextureRect(Frect():set(r[1],r[2],r[3],r[4]))
+    win:SetTextureColor(theme.color(r[5]))
+end
+
+-- Each row contains all 32 supported columns. Keep the pattern anchored
+-- to the grid when an item splits an empty run or the view scrolls.
+function row(win,start,count,y,top,bottom)
+    local x1=start*32
+    local y1=768+(y%8)*32
+    win:SetTextureRect(Frect():set(x1,y1+32*top,x1+count*32,y1+32*bottom))
+end
+
+function init_row(win)
+    win:InitTexture(atlas)
+    win:SetStretchTexture(true)
+end
+
+function empty_color()
+    local f=theme.field()
+    local c=f.well
+    -- The weave averages about 40% luminance before the tint.
+    return GetARGB(f.empty_opacity,math.min(255,c[1]*2),math.min(255,c[2]*2),math.min(255,c[3]*2))
+end

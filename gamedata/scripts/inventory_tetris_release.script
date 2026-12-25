@@ -1,0 +1,613 @@
+-- GAMMA Quick Release. The marked inv_backpack receives loose cargo.
+-- Its private locker holds only the original, empty slot-13 object.
+local storage,tx=inventory_tetris_storage,inventory_tetris_transfer
+local packs,access=inventory_tetris_packs,inventory_tetris_access
+local opening,expires,next_check,bind
+local keep={}
+local closing
+local enabled=false
+local safety=inventory_tetris_profiles.safety_config
+local waiting="Backpack return pending. Check the storage report before continuing."
+
+function pending()
+    return opening~=nil
+end
+
+function managed(id)
+    local r=storage.record(id)
+    if r and r.kind=="release" and r.stationary then return r end
+end
+
+-- The public cargo is separate from the slot-13 shell in the journal.
+-- Protect it from allocation until the last ownership receipt.
+function moving_item(id,stash)
+    local r=(opening or stash) and managed(opening or stash)
+    return r and r.cargo and r.cargo[id]~=nil
+end
+
+local function registry()
+    local state=alife_storage_manager.get_state()
+    state.player_created_stashes=state.player_created_stashes or {}
+    return state.player_created_stashes
+end
+
+local function pack()
+    return db and db.actor and db.actor:item_in_slot(13)
+end
+
+local function equipped(obj)
+    local current=pack()
+    return current and obj and current:id()==obj:id()
+end
+
+function protected(id)
+    local p=pack()
+    return tx.busy() or inventory_tetris_containers.locked(id) or storage.record(id) or storage.releasing(id)
+        or (access.active() and storage.guarded(id,"drop"))
+        or (access.active() and p and p.id and p:id()==id)
+end
+
+-- Called by the registered item-use function, including quickslot use.
+-- Never fall through to the destructive vanilla path after taking over.
+function use()
+    if not enabled or not access.active() then return false end
+    if not db.actor:alive() then return true end
+    if access.wait_for_magazine() then return true end
+    if inventory_tetris_containers.opened() then access.notice("Close the container before Quick Release.") return true end
+    if tx.busy() or inventory_tetris_distribution.pending() or inventory_tetris_pickups.received() then
+        access.notice("Finish the current transfer first.")
+        return true
+    end
+    local obj=pack()
+    if not obj then return false end
+    if storage.releasing(obj:id()) then access.diagnostic(waiting); return true end
+    local previous=storage.record(obj:id())
+    if previous and not (previous.kind=="pack" and previous.count==0 and storage.retire(previous)) then
+        access.notice("Re-equip the backpack before using Quick Release.")
+        return true
+    end
+    local actor=db.actor
+    local cargo=packs.contents(nil,obj:id())
+    if not cargo then
+        access.notice("Inventory is changing. Try Quick Release again.")
+        return true
+    end
+    local policy=inventory_tetris_profiles.locks_config().quick_release
+    for id,p in pairs(cargo) do
+        local child=storage.record(id)
+        if keep[p.sec] and not child then
+            cargo[id]=nil
+        elseif policy~="release" and storage.guarded(id) then
+            if policy=="block" then
+                access.notice("Move or unlock the protected cargo before Quick Release.")
+                return true
+            end
+            cargo[id]=nil
+        elseif access.consuming(id,p.sec) then
+            access.notice("Finish using backpack supplies before Quick Release.")
+            return true
+        elseif child and not packs.allowed_child(child) then
+            access.notice("Check the loaded containers in the backpack.")
+            return true
+        end
+    end
+    local se=alife_create("inv_backpack",actor:position(),actor:level_vertex_id(),actor:game_vertex_id())
+    if not se then access.notice("Could not create the backpack stash.") return true end
+    local ok,r=pcall(storage.stationary,"release",se,obj)
+    if not ok then
+        printf("[Inventory Tetris] Quick Release allocation failed (%s)",tostring(r))
+        alife_release_id(se.id)
+        access.notice("Could not create backpack storage.")
+        return true
+    end
+    r.pack,r.section,r.cargo,r.phase=obj:id(),obj:section(),cargo,"opening"
+    opening,expires=r.id,time_global()+safety().transfer_timeout_ms
+    -- Allocation precedes the transfer journal and the physical slot change.
+    -- A wheel search must never survive that window, even if release rolls back.
+    inventory_tetris_retrieval.cancel()
+    return true
+end
+
+local function mark(r)
+    if r.marked then return end
+    local name=strformat(game.translate_string("st_itm_stash_of_character"),db.actor:character_name())
+    registry()[r.id]=r.section
+    level.map_add_object_spot_ser(r.id,"treasure_player",name)
+    r.marked=true
+    access.notice(game.translate_string("st_stash_created"))
+end
+
+local function empty(r,world)
+    if not world:is_inv_box_empty() or next(storage.children(world)) or not storage.consistent(r.id,{}) then return false end
+    -- The public box may spawn before its children on a map change.
+    for id in pairs(r.cargo) do
+        local se=alife_object(id)
+        if se and se.parent_id==r.id then return false end
+    end
+    return true
+end
+
+local function unmark(r)
+    if r.marked then
+        registry()[r.id]=nil
+        level.map_remove_object_spot(r.id,"treasure_player")
+        r.marked=nil
+    end
+end
+
+-- A late outbound event needs its actual destination, even after the
+-- original pack has returned. Never retire either end on a timer alone.
+local function issued(j,id,p,owner,target)
+    local r=managed((j.old or j.new).id)
+    if owner:id()==db.actor:id() then
+        -- New public loot can invalidate a reclaim after its receipt.
+        -- Sending the pack back consumes that actor-side request.
+        if j.new and j.returns then j.returns[id]=nil end
+        r.outbound=r.outbound or {}
+        r.outbound[id]={sec=p.sec,dest=target:id()}
+    elseif r.outbound then
+        -- A reverse request requires a verified forward receipt.
+        r.outbound[id]=nil
+    end
+end
+
+local function observe_deliveries(r)
+    if not r.outbound then return end
+    for id,p in pairs(r.outbound) do
+        local se=alife_object(id)
+        if se and se.parent_id==p.dest and se:section_name()==p.sec then r.outbound[id]=nil end
+    end
+    if not next(r.outbound) then r.outbound=nil end
+end
+
+local function remove(r)
+    local world=storage.host(r)
+    if not world or not empty(r,world) then return false end
+    if r.outbound and next(r.outbound) then
+        unmark(r)
+        storage.unpin(r)
+        return false
+    end
+    if not storage.retire(r) then return false end
+    unmark(r)
+    alife_release_id(r.id)
+    return true
+end
+
+local function prepare(j,bag)
+    local r=managed((j.old or j.new).id)
+    if not storage.original_pack(r) then return false end
+    if not j.old then return true end
+    if bag[r.pack] then return true end
+    local obj=pack()
+    if obj and obj:id()==r.pack and not j.removing then
+        j.removing=true
+        db.actor:move_to_ruck(obj)
+    end
+    return false
+end
+
+local function cancel_ready(j,bag)
+    local r=managed(j.old.id)
+    return r and (bag[r.pack] or inventory_tetris_inventory.slot(13)==r.pack)
+end
+
+local function validate(j,bag,packed)
+    local r=managed((j.old or j.new).id)
+    local world=storage.host(r)
+    if j.old then
+        assert(not r.cancelled and bag[r.pack] and empty(r,world),"release changed")
+        for id,p in pairs(r.cargo) do
+            local child=storage.record(id)
+            local mb=access.magazine(p.sec)
+            assert(not access.consuming(id,p.sec),"release item in use")
+            tx.watch_item(id,p.sec)
+            assert(not (mb and mb.is_carried_mag(id)),"magazine unavailable")
+            assert(bag[id] and bag[id]:section()==p.sec and packs.cargo_allowed(bag[id]) and (not child or packs.child_host(child)),"cargo moved")
+        end
+    else
+        assert(empty(r,world) and packed[r.pack] and packed[r.pack]:section()==r.section,"backpack not ready")
+        for id in pairs(packed) do assert(id==r.pack,"unexpected item in private locker") end
+    end
+end
+
+local function switch(j,bag,undo)
+    if not j.old then return true end
+    local r=managed(j.old.id)
+    if not storage.original_pack(r) then return false end
+    local world=storage.host(r)
+    local public=storage.children(world)
+    if undo then
+        return tx.route(r.cargo,public,world,inventory_tetris_inventory.receipts(bag,r.cargo),db.actor)
+    end
+    if not storage.consistent(r.id,public) then return false end
+    return tx.route(r.cargo,bag,db.actor,public,world)
+end
+
+local function confirm(j,bag)
+    local r=managed((j.old or j.new).id)
+    if not storage.original_pack(r) then return false end
+    local world=storage.host(r)
+    if j.old then
+        local public=storage.children(world)
+        if not storage.consistent(r.id,public) or not tx.delivered(r.cargo,public,world,bag) then return false end
+        -- The transfer has verified the nested locker tree. Also require
+        -- the public shell to be visible before publishing the marker.
+        for id in pairs(r.cargo) do
+            local child=storage.record(id)
+            if child and not packs.child_host(child) then return false end
+        end
+        return true
+    end
+    return world and j.incoming[r.pack] and empty(r,world)
+end
+
+local function restore(r)
+    if not storage.original_pack(r) or not db.actor:alive() then return end
+    local obj=level.object_by_id(r.pack)
+    local owner=obj and obj:parent()
+    if not owner or owner:id()~=db.actor:id() or obj:section()~=r.section
+        or alife_object(r.pack).parent_id~=db.actor:id() then return end
+    -- Reclaim the slot only if it is still free and the outfit permits it.
+    if not pack() and access.active() then
+        local suit=db.actor:item_in_slot(7)
+        if not suit or suit:cast_CustomOutfit().bIsBackpackAvaliable then
+            db.actor:move_to_slot(obj,13)
+        end
+    end
+    if not pack() or equipped(obj) then packs.restore(r.cargo) end
+    return true
+end
+
+local function finish(j,outcome)
+    local r=managed((j.old or j.new).id)
+    if not r then return end
+    if j.old and outcome=="commit" then r.outbound=nil end
+    observe_deliveries(r)
+    -- Both a reclaim and a reversed deployment can leave an outstanding
+    -- request. Keep it even if the locker streams out before finalization.
+    local sent=j.returns and j.returns[r.pack]==r.box
+    if sent and outcome~="commit" and (j.new or outcome=="partial") then
+        r.return_pending,r.request=true,nil
+    end
+    if not storage.valid(r) then
+        if r.phase=="opening" then r.phase="cleanup" end
+        return
+    end
+    if (j.old and outcome=="commit") or (j.new and outcome=="rollback") then
+        r.phase="live"
+        if j.new then
+            local world=storage.host(r)
+            r.was_full,r.request=world and not world:is_inv_box_empty(),nil
+            if r.return_pending then access.diagnostic(waiting)
+            elseif j.unsent_reclaim and not r.outbound then
+                r.request=true
+                next_check=0
+            elseif not r.was_full then access.notice("Backpack return paused. Use Take All to retry.") end
+        else
+            r.was_full=next(r.cargo)~=nil
+        end
+        mark(r)
+    elseif outcome=="partial" and (storage.count(r.id)>0 or r.return_pending) then
+        r.phase,r.was_full="live",true
+        if r.return_pending then access.diagnostic(waiting) end
+        mark(r)
+    else
+        r.phase="cleanup"
+        restore(r)
+        if j.old and j.started and outcome~="commit" then
+            -- A refused store may still be in the engine's event queue.
+            -- Preserve both destinations until the late events settle.
+            r.cleanup_after=time_global()+safety().recovery_timeout_ms
+        elseif not remove(r) and not r.outbound then mark(r) end
+    end
+    packs.observe()
+    bind()
+end
+
+function request(id)
+    local r=managed(id)
+    if r and r.phase=="live" and storage.valid(r) and storage.original_pack(r) then
+        next_check=0
+        if r.return_pending then
+            r.request=nil
+            access.diagnostic(waiting)
+            return
+        end
+        r.request=true
+    end
+end
+
+local function reclaim(r,world)
+    local data={stash_id=r.id,cancel=false}
+    closing=r.id
+    local ok,err=pcall(SendScriptCallback,"actor_on_stash_remove",data)
+    closing=nil
+    if not ok then error(err) end
+    if data.cancel then r.request,r.was_full=nil,nil return end
+    local gui=ui_inventory and ui_inventory.GUI
+    local started,reason=tx.exchange("release",nil,world,{})
+    if not started then
+        r.was_full,r.request=nil,nil
+        access.notice(reason)
+        return
+    end
+    if gui and gui:IsShown() and gui.npc_id==r.id then hide_hud_inventory() end
+end
+
+-- Only an existing release can be repaired here. Refresh the map entry
+-- independently of reclaiming the original slot-13 object.
+function recover(cfg)
+    local restored,eligible,pending=0,0,0
+    local candidate
+    for id,r in storage.records() do
+        if r.stationary and r.kind=="release" and r.phase=="live" and storage.valid(r)
+            and storage.original_pack(r) then
+            local data=registry()
+            local private=storage.server_children(r.box)
+            local se=alife_object(r.pack)
+            local owned=private and next(private)==r.pack and not next(private,r.pack) and se and se.parent_id==r.box
+                and r.count==1 and next(r.items)==r.pack and not next(r.items,r.pack) and r.items[r.pack].sec==r.section
+            if owned and (not data[id] or data[id]==r.section) then
+                if cfg.restore_markers then
+                    local missing=level.map_has_object_spot and level.map_has_object_spot(id,"treasure_player")==0
+                    if missing or not r.marked or not data[id] then
+                        if missing then
+                            local name=strformat(game.translate_string("st_itm_stash_of_character"),db.actor:character_name())
+                            level.map_add_object_spot_ser(id,"treasure_player",name)
+                        end
+                        r.marked,data[id]=true,r.section
+                        restored=restored+1
+                    end
+                end
+                local world=storage.host(r)
+                if r.return_pending or (r.outbound and next(r.outbound)) then
+                    pending=pending+1
+                elseif cfg.resume_empty_release and world and storage.server_children(id)
+                    and empty(r,world) and not r.request and not r.was_full then
+                    candidate,eligible=id,eligible+1
+                end
+            end
+        end
+    end
+    -- Route through the normal guarded path, including the stash veto,
+    -- late public cargo checks, verified receipt and slot restoration.
+    if eligible==1 then request(candidate) end
+    next_check=0
+    printf("[Inventory Tetris recovery] Markers restored %d, pending %d, eligible empty stashes %d",restored,pending,eligible)
+    if eligible==1 then return "Checking stash #"..candidate end
+    if eligible>1 then return "Multiple stashes. Use Take All." end
+    return string.format("Restored %d, pending %d.",restored,pending)
+end
+
+local function poll()
+    if not db.actor:alive() or inventory_tetris_distribution.pending() then return end
+    if opening then
+        local r=managed(opening)
+        if not r then opening=nil return end
+        local world=storage.host(r)
+        if r.cancelled or time_global()>=expires or not storage.valid(r) or not storage.original_pack(r)
+            or not pack() or pack():id()~=r.pack then
+            opening,r.phase=nil,"cleanup"
+            remove(r)
+            access.notice("Quick Release cancelled. Check your backpack.")
+        elseif world and not access.magazine_busy() then
+            if rawget(_G,"actor_stash_patch") then
+                SendScriptCallback("actor_on_before_stash_create",pack(),alife_object(r.id))
+            end
+            local ok,reason=tx.exchange("release",world,nil,{[r.pack]={sec=r.section}})
+            opening=nil
+            if not ok then r.phase="cleanup"; remove(r); access.notice(reason) end
+        end
+        return
+    end
+    local now=time_global()
+    local interval=safety().release_poll_ms
+    if next_check and now<next_check and next_check-now<=interval then return end
+    next_check=now+interval
+    -- Preserve the polling clock and original record order if there
+    -- are competing stash returns, and skip portable-only registries.
+    if not storage.has_stations() then return end
+    for _,r in storage.records() do
+        if r.stationary and r.kind=="release" and storage.valid(r) then
+            local world=storage.host(r)
+            observe_deliveries(r)
+            if world and r.phase=="cleanup" then
+                if r.outbound and empty(r,world) and r.count==0 then
+                    unmark(r)
+                elseif not r.cleanup_after or now>=r.cleanup_after or r.cleanup_after-now>safety().recovery_timeout_ms then
+                    local box=storage.inventory(r,true)
+                    if box then
+                        local items=storage.children(box)
+                        if items[r.pack] then
+                            if storage.original_pack(r) and storage.reconcile(r,items) then
+                                r.phase,r.request="live",not r.return_pending
+                                mark(r)
+                            end
+                        elseif not empty(r,world) then
+                            mark(r)
+                        elseif remove(r) then return end
+                    end
+                end
+            elseif world and r.phase=="live" and storage.original_pack(r) then
+                -- A timed out take can arrive *after* rollback, even
+                -- across a save. Only accept the original actor receipt.
+                if r.return_pending and alife_object(r.pack).parent_id==db.actor:id() then
+                    local box=storage.inventory(r,true)
+                    local bag,stable=inventory_tetris_inventory.snapshot()
+                    local shell={[r.pack]={sec=r.section}}
+                    local receipts=stable and inventory_tetris_inventory.receipts(bag,shell)
+                    if box and receipts and receipts[r.pack] and box:is_inv_box_empty()
+                        and not next(storage.children(box)) and storage.reconcile(r,{},shell,receipts) then
+                        r.phase,r.return_pending="cleanup",nil
+                        restore(r)
+                        packs.observe()
+                        bind()
+                        if empty(r,world) then remove(r) end
+                    end
+                elseif not world:is_inv_box_empty() then r.was_full=true
+                elseif not r.return_pending and (r.request or r.was_full) and not inventory_tetris_pickups.received(r.id)
+                    and not access.magazine_busy() and empty(r,world) then reclaim(r,world); return end
+            end
+            -- The cleanup service can wake a locker outside a journal.
+            -- Once its check has run, only a pending spawn needs the pin.
+            if r.pinned and (not world or level.object_by_id(r.box)) then storage.unpin(r) end
+        end
+    end
+end
+
+function update()
+    if not enabled then return end
+    local ok,err=pcall(poll)
+    if not ok then
+        if opening then
+            local r=managed(opening)
+            if r then r.phase="cleanup" end
+            opening=nil
+        end
+        printf("[Inventory Tetris] Quick Release paused (%s)",tostring(err))
+    end
+end
+
+local function resume()
+    for id,r in storage.records() do
+        if r.stationary and r.phase=="opening" then
+            -- No handover was journalled. Never issue a new release on
+            -- load from a pre-save equipment snapshot.
+            r.phase="cleanup"
+        elseif r.stationary and r.phase=="cleanup" and r.cleanup_after then
+            r.cleanup_after=time_global()+safety().recovery_timeout_ms
+        end
+    end
+end
+
+local installed=false
+
+-- Dot Marks can run twice around a search animation. Check the current
+-- public list each time, including on the delayed callback.
+local function bulk_ready(dots,id,r)
+    if r and (r.phase~="live" or not storage.valid(r) or not storage.original_pack(r)
+        or tx.busy() or inventory_tetris_distribution.pending()) then return false end
+    local children
+    if r then
+        local world=storage.host(r)
+        if not world then return false end
+        children=storage.children(world)
+        if not storage.consistent(id,children) then return false end
+    elseif dots.iterate_any_inventory then
+        local box=level.object_by_id(id)
+        if not box then return false end
+        children={}
+        dots.iterate_any_inventory(box,function(_,o) children[o:id()]=true end)
+    else
+        children=storage.server_children(id)
+        if not children then return false end
+    end
+    for child in pairs(children) do
+        if storage.guarded(child,"bulk") then return false,"Locked items inside. Open the inventory to move them." end
+        local nested=r and storage.record(child)
+        if r and (inventory_tetris_containers.locked(child) or (nested and not storage.intact(nested))) then return false end
+    end
+    return true
+end
+
+local function install()
+    if installed then return end
+    installed=true
+    if utils_data and utils_data.collect_section then
+        local ini=ini_file([[items\settings\backpack_stash.ltx]])
+        keep=utils_data.collect_section(ini,"actor_backpack_keep_items",true) or {}
+    end
+    -- Take All also has to work when the player released an empty pack.
+    local ui=ui_inventory and ui_inventory.UIInventory
+    local open=ui_inventory and ui_inventory.start
+    if open then
+        ui_inventory.start=function(mode,obj,...)
+            if mode=="loot" and obj and obj:section()=="it_storage_box" then return end
+            return open(mode,obj,...)
+        end
+    end
+    local take=ui and ui.LMode_TakeAll
+    if take then
+        ui.LMode_TakeAll=function(self,...)
+            if storage.private(self.npc_id) then return true end
+            if self.npc_id then request(self.npc_id) end
+            return take(self,...)
+        end
+    end
+    local dots=rawget(_G,"ui_hud_dotmarks")
+    if not dots then return end
+    local discover=dots.get_args_for_valid_objects
+    if discover then
+        dots.get_args_for_valid_objects=function(id,...)
+            if storage.private(id) then return end
+            return discover(id,...)
+        end
+    end
+    local pickup,deploy,remove_pack=dots.pick_up_backpack,dots.deploy_backpack,dots.remove_placed_backpack
+    -- Interaction Dot Marks bypasses UIInventory and transfers every ID
+    -- directly. It also labels the stash empty, so never partially run it.
+    local take_box=dots.take_all_from_box
+    if take_box then
+        dots.take_all_from_box=function(id,...)
+            if storage.private(id) or storage.suspended_release(id) then return true end
+            local r=id and managed(id)
+            if r or (id and access.active() and storage.protecting("bulk")) then
+                local ok,reason=bulk_ready(dots,id,r)
+                if not ok then
+                    access.notice(reason or "Storage is changing. Check the inventory before pickup.")
+                    return true
+                end
+                if r then request(id) end
+            end
+            return take_box(id,...)
+        end
+    end
+    if pickup and dots.take_all_from_box then
+        dots.pick_up_backpack=function(id,...)
+            if storage.private(id) or storage.suspended_release(id) then return true end
+            if not managed(id) then return pickup(id,...) end
+            return dots.take_all_from_box(id)
+        end
+    end
+    if remove_pack then
+        dots.remove_placed_backpack=function(id,...)
+            if storage.private(id) or storage.suspended_release(id) then return true end
+            if managed(id) then request(id); return true end
+            return remove_pack(id,...)
+        end
+    end
+    if deploy then
+        dots.deploy_backpack=function(id,...)
+            if access.active() and storage.guarded(id,"drop") then
+                access.notice("Unlock the backpack before creating a stash.")
+                return
+            end
+            if protected(id) then access.notice("Empty the backpack before creating a stash."); return end
+            return deploy(id,...)
+        end
+    end
+end
+
+function start(rebind)
+    bind=rebind
+    enabled=true
+    tx.register("release",{stationary=true,available=storage.original_pack,cancel_ready=cancel_ready,issued=issued,
+        prepare=prepare,validate=validate,before_store=function() end,
+        switch=switch,confirm=confirm,finish=finish,service={update=update,resume=resume,pending=pending}})
+    RegisterScriptCallback("load_state",function() opening,next_check=nil,nil end)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        -- Between allocation and tx.exchange there is no journal yet.
+        -- A newly spawned object may reuse a lost cargo ID immediately.
+        local r=opening and managed(opening)
+        if r and se and r.cargo[se.id] then r.cancelled=true end
+    end)
+    RegisterScriptCallback("actor_on_first_update",install)
+    RegisterScriptCallback("actor_on_stash_remove",function(data)
+        if storage.private(data.stash_id) then data.cancel=true; return end
+        if data.stash_id~=closing and (managed(data.stash_id) or storage.suspended_release(data.stash_id)) then
+            data.cancel=true
+            request(data.stash_id)
+        end
+    end)
+end

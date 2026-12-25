@@ -1,0 +1,67 @@
+# Inventory Tetris
+
+Inventory Tetris turns your inventory in **S.T.A.L.K.E.R. Anomaly** into a grid of compartments. Your rig, pockets, hip pouch and backpack each have their own layout. Where you pack supplies affects what you can reach in a fight. Rigs and backpacks keep their contents when you swap them or leave them in a stash.
+
+> [!IMPORTANT]
+> **Modpack authors need prior written permission from MichaelHochriegl/Dr_Cox1911.** This applies to the original mod and modified versions, including packs that download the mod during installation. See the [Inventory Tetris License 1.0](LICENSE).
+
+## Requirements
+
+**GAMMA 0.9.5.1** includes everything you need for the grid and gear. Its standard installation provides **DLTX** support for the new items and the crafting materials for workshop recipes. Standalone Anomaly compatibility is unverified.
+
+These integrations are optional. The standard GAMMA profile already includes all of them except Priler’s fork of Mags Reloaded and Ammunition Management.
+
+| Feature | Mod needed |
+| --- | --- |
+| In-game settings and recovery menu | Mod Configuration Menu (MCM) |
+| Free faction rig at character creation | MCM and New Game Loadout Items Injector |
+| Reloading detachable magazines from your rig | GAMMA Mags Reloaded (Priler’s fork) |
+| READY and PACK indicators on the wheel | Haru’s Quick Action Wheel |
+| Backpack search animations | FDDA Redone with backpack animations enabled |
+| Filling cardboard ammo boxes by dragging loose rounds | Ammunition Management 0.1.0-alpha.4 |
+
+## Install with Mod Organizer 2
+
+Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile. Before upgrading Inventory Tetris, check the release notes for save compatibility and make a separate save.
+
+1. Close the game. Download the `Inventory-Tetris-vX.Y.Z.zip` asset from the release and select it in MO2’s archive installer. The **Source code** downloads are for development.
+2. Install it as a separate mod with `gamedata` at the top level. Enable only one version of Inventory Tetris and leave Pack-Grid disabled.
+3. Launch the game through MO2 and open **Inventory**.
+
+## Pack your first loadout
+
+- **Equip your rig.** Drag your starting rig onto the square below **Tactical Rig** and your pack onto **Backpack**. You can also craft rigs or find them as rare loot.
+- **Check the fit.** Green means place or swap, a **cyan +** means merge or fill and red means the drop is blocked. Tap **R** while dragging to rotate. Items can’t cross dividers, and weight limits still apply.
+- **Combine loose ammo.** Drag matching rounds onto each other. Two 15-round 9×19 AP packets should show **30** in the target cell. Match the exact variant and lock state.
+- **Split loose ammo.** Hold **Shift** as you start dragging to an empty cell. You move the fullest packet. For example, splitting 20 rounds of 9×19 FMJ packed as 15 + 5 moves 15 and leaves 5.
+- **Fill a cardboard ammo box.** With Ammunition Management, drag loose rounds onto either half of a matching partial box in inventory or loot mode. A **cyan +** marks the box. Shift-drag to draw from the fullest packet only. Unlock the box and rounds first.
+- **Keep essentials handy.** Store bandages and loose ammo in your pockets, hip pouch or worn rig for quick use and reloads. You can still use backpack medicine from the open inventory.
+- **Leave room for reloads.** With Mags Reloaded, keep spare magazines in your rig or a mounted magazine pouch. By default, the outgoing magazine needs space that was free *before* the swap. If it won’t fit, you drop it.
+
+**Check for DROP before closing inventory.** Overflow appears below the backpack grid. Move it into free cells or a stash. Items still marked **DROP** can fall to the ground when you close inventory from **All**. **HOLD** means no drop is scheduled.
+
+## Default controls
+
+Click **?** beside **Tactical Rig** to see your active shortcuts.
+
+| Control | Action |
+| --- | --- |
+| Shift + click | Move a stack between rig and backpack. |
+| Shift + drag | Move the fullest loose ammo packet from a stack on **All**. |
+| Enter | Open the container under the pointer. |
+| Alt + click | Move items between your inventory and the focused container. |
+| Ctrl + Alt + click | Lock or unlock a stack to keep it in place during sorting. |
+| Alt + Backspace | Sort the grid under the pointer. |
+| Insert | Show all actions for the item under the pointer. |
+
+To organize loot as you go, drag items straight onto a closed case or right-click the case and choose **Mark for automatic loot**. Compatible pickups go into the case when there’s room.
+
+## Settings and help
+
+Under **MCM → Inventory Tetris**, use **Field kit** for grid size, **Field access** for quick use and reloads, or **Key bindings** for shortcuts.
+
+If a container won’t open after travel, give it a moment to load. If the problem persists, make a separate save and close inventory. Under **Support & recovery**, choose **Inspect storage and find a spare**, resume play, then select **Show last recovery result**. This check leaves your items in place.
+
+## License
+
+The [Inventory Tetris License 1.0](LICENSE) allows private edits. If you share a copy, include the complete editable source, keep the original credits and distribute it under the same license. Mark modified versions clearly and describe your changes. Modpacks also require prior written permission.

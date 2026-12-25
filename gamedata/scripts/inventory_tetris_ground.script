@@ -1,0 +1,66 @@
+-- Only a complete, visible All list can propose a drop. Keep the IDs
+-- that were shown to the player. Never infer a new victim while closing.
+function protected(sec)
+    return SYS_GetParam(1,sec,"quest_item",false) or sec=="special_delivery_case" or sec=="itm_actor_backpack"
+        or sec:sub(1,14)=="quest_package_" or (IsItem and IsItem("quest",sec)) or false
+end
+
+local function allowed(gui,obj,sec)
+    if not obj or obj:section()~=sec or protected(sec) or inventory_tetris_storage.guarded(obj:id(),"overflow") then return false end
+    if inventory_tetris_storage.hold_overflow(obj:id()) or inventory_tetris_access.consuming(obj:id(),sec) then return false end
+    return inventory_tetris_inventory.loose(obj) and gui:Cond_NotQuest(obj,"actor_bag")==true
+end
+
+function prepare(cc,board,partial)
+    local taking_pack=cc.owner.mode=="loot" and inventory_tetris_release.managed(cc.owner.npc_id)~=nil
+    local p={items={},drop={},marked={},rig=board.rig.rows,bag=board.rows,actor=db.actor,board=board,
+        reclaim=taking_pack,hold=inventory_tetris_transfer.hold_drops() or taking_pack}
+    local hip=inventory_tetris_equipment.hip_saved()
+    if hip and inventory_tetris_equipment.hip() then p.items[hip.id]=hip.sec end
+    local rig=inventory_tetris_equipment.rig()
+    if rig then
+        p.worn=rig:id()
+        p.items[p.worn]=rig:section()
+        for _,ref in pairs(inventory_tetris_equipment.saved().mounts) do p.items[ref.id]=ref.sec end
+    end
+    for _,it in ipairs(board.items) do
+        for _,id in ipairs(it.ids) do
+            assert(not p.items[id],"duplicate backpack ID")
+            p.items[id]=it.sec
+            if not partial and not p.hold and it.excess and not it.protected and allowed(cc.owner,level.object_by_id(id),it.sec) then
+                p.drop[#p.drop+1]=id
+                p.marked[it.index]=true
+            end
+        end
+    end
+    return p
+end
+
+function commit(cc,s)
+    local p=s.review
+    s.review=nil
+    if inventory_tetris_transfer.busy() or inventory_tetris_transfer.hold_drops() or inventory_tetris_access.magazine_busy() or s.syncing or not p or p.hold or s.partial or s.dirty or cc.sorter or cc.deferred or cc.ignore_scroll
+        or cc.hold.idx or cc.owner.item_in_hold or cc.owner.update_info or cc.owner.tg_info
+        or cc.owner.mode=="trade" or not inventory_tetris_mcm.settings().enabled then return end
+    local actor=db.actor
+    if not actor or not rawequal(actor,p.actor) or not actor:alive() then return end
+    local rig,bag,pockets,_,storage=inventory_tetris_equipment.current()
+    if storage~=p.board.profile or rig~=p.rig or bag~=p.bag or pockets~=p.board.pockets.cols or p.worn~=inventory_tetris_equipment.rig_id() then return end
+    -- The ruck excludes equipped, belt, stash and trader objects. A swap,
+    -- pickup or transfer since the warning invalidates the entire proposal.
+    local items,stable=inventory_tetris_inventory.snapshot()
+    if inventory_tetris_inventory.initializing(cc.owner) or not inventory_tetris_inventory.current(s,items,stable)
+        or not inventory_tetris_inventory.same(p.items,items) then return end
+    for _,id in ipairs(p.drop) do
+        local obj=level.object_by_id(id)
+        if not allowed(cc.owner,obj,p.items[id]) then return end
+    end
+    for _,id in ipairs(p.drop) do
+        local obj=level.object_by_id(id)
+        if allowed(cc.owner,obj,p.items[id]) then
+            if s.options.logging then printf("[Inventory Tetris] Ground drop %s #%d",p.items[id],id) end
+            actor:drop_item(obj)
+        end
+    end
+    return p.board
+end

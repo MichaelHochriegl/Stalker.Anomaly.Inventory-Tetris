@@ -1,0 +1,276 @@
+-- A worn pouch is an actor-owned shell plus a filtered part of the rig.
+-- When the rig is stowed, tagged shells and their cargo travel in its
+-- single exchange. Detaching converts just one lane to local coordinates.
+local gear,profiles,layout=inventory_tetris_equipment,inventory_tetris_profiles,inventory_tetris_layout
+local store,tx=inventory_tetris_storage,inventory_tetris_transfer
+local bag,access=inventory_tetris_inventory,inventory_tetris_access
+local places,rebind,carry
+
+function mounts(batch)
+    local out={}
+    for id,p in pairs(batch or {}) do
+        if p.mount then
+            local side=p.mount
+            if (side~="left" and side~="right") or out[side] or not profiles.pouch(p.sec)
+                or not store.mount_matches(id,p.sec,p.mount_key) then return nil end
+            out[side]={id=id,sec=p.sec,key=p.mount_key}
+        end
+    end
+    return out
+end
+
+-- A reload can happen before a requested forward move lands. Seeing
+-- the original owner then is not a reversal receipt. Keep the exchange
+-- open until the reverse request has been sent AND both owners agree.
+function issued(j,id)
+    if not j.pending_mount then return end
+    if j.phase=="rollback" then j.pending_mount[id]=nil
+    else j.pending_mount[id]=true end
+end
+
+function stow(items,ruck)
+    local worn=gear.saved()
+    if not worn then return true end
+    for side,r in pairs(worn.mounts) do
+        if not gear.mounted_object(side) or not ruck[r.id] or items[r.id] or store.record(r.id) then return false end
+        items[r.id]={sec=r.sec,mount=side,mount_key=r.key}
+    end
+    return true
+end
+
+function accepts(side,obj)
+    local rig=gear.rig()
+    return rig and not gear.mounted_object(side) and obj and not gear.mounted(obj:id())
+        and profiles.mount_allowed(rig:section(),side,obj:section())
+end
+
+local function verify(ctx)
+    local worn=gear.saved()
+    assert(worn and worn.id==ctx.rig and worn.sec==ctx.sec and gear.rig_id()==ctx.rig,"rig changed")
+    for _,side in ipairs({"left","right"}) do
+        local a,b=worn.mounts[side],ctx.before[side]
+        assert((not a and not b) or (a and b and a.id==b.id and a.key==b.key
+            and gear.mounted_object(side)),"mount changed")
+    end
+    return gear.rig()
+end
+
+function validate_layout(policy,batch)
+    local seen={}
+    for id,p in pairs(batch) do
+        assert(not p.mount and not inventory_tetris_containers.kind(p.sec) and not inventory_tetris_ground.protected(p.sec)
+            and policy.accepts(p.sec) and p.w and p.h,"pouch contents changed")
+        local w,h=bag.footprint(p.sec,p)
+        assert(w==p.w and h==p.h and layout.inside(policy.profile,p,p.x,p.y,p.rotated),"invalid pouch position")
+        local mb=access.magazine(p.sec)
+        local width,height=layout.size(p,p.rotated)
+        for y=p.y,p.y+height-1 do
+            for x=p.x,p.x+width-1 do
+                local cell=y*8+x
+                local prev=seen[cell]
+                assert(not prev or (not mb and prev.sec==p.sec and prev.x==p.x and prev.y==p.y
+                    and prev.rotated==p.rotated),"overlapping pouch contents")
+                seen[cell]=p
+            end
+        end
+    end
+end
+
+-- Recovery must not infer ownership by repacking a damaged rig. Validate
+-- the recorded lanes in local pouch coordinates without waking a locker
+-- or changing a hint. Saved attachments remain valid if permissions change.
+local function lanes(sec,items)
+    local refs=assert(mounts(items),"unverified pouch stamp or side")
+    local base=assert(profiles.rig(sec),"unknown rig")
+    local grid=profiles.expanded(sec,refs)
+    local groups={}
+    for side,ref in pairs(refs) do
+        assert(not store.record(ref.id),"mounted pouch has another locker")
+        groups[side]={id=ref.id,items={}}
+    end
+    for id,p in pairs(items) do
+        if not p.mount and p.x and p.x>base.cols then
+            local side=assert(layout.in_mount(grid,p),"cargo outside attached lanes")
+            local lane=grid.mounts[side]
+            groups[side].items[id]={x=p.x-lane.offset,y=p.y,sec=p.sec,w=p.w,h=p.h,rotated=p.rotated}
+        elseif not p.mount and p.x and p.w and p.h then
+            assert(p.x+layout.size(p,p.rotated)-1<=base.cols,"cargo crosses pouch seam")
+        end
+    end
+    for side,group in pairs(groups) do validate_layout(grid.mounts[side].policy,group.items) end
+    return groups
+end
+
+function audit(sec,items)
+    local ok,result=pcall(lanes,sec,items)
+    if ok then return result end
+    return nil,tostring(result)
+end
+
+local function validate(j,items)
+    local ctx=j.context
+    j.pending_mount={}
+    verify(ctx)
+    local link=j.new or j.old
+    local policy=assert(profiles.pouch(link.sec))
+    local r=store.record(link.id)
+    assert(not r or not (r.arrivals or r.forward or r.awaiting),"pouch has pending transfers")
+    assert(items[link.id] and store.mount_matches(link.id,link.sec,ctx.key),"pouch changed")
+    local cfg=profiles.expansion_config()
+    if j.new then
+        assert(accepts(ctx.side,items[link.id]) and (cfg.allow_loaded_attachment or not next(j.incoming)),
+            "cannot fit this pouch")
+    else
+        assert(ctx.before[ctx.side].id==link.id and (cfg.allow_loaded_removal or not next(j.outgoing)))
+    end
+    local batch=j.new and j.incoming or j.outgoing
+    validate_layout(policy,batch)
+    for id,p in pairs(batch) do
+        local mb=access.magazine(p.sec)
+        if mb then
+            if j.old then p.ready=not not mb.is_carried_mag(id)
+            else assert(not mb.is_carried_mag(id),"stored magazine already carried") end
+        end
+    end
+end
+
+local function confirm(j,items)
+    local ctx=j.context
+    local rig=verify(ctx)
+    local link=j.new or j.old
+    assert(items[link.id] and store.mount_matches(link.id,link.sec,ctx.key),"pouch identity changed")
+    assert(not access.magazine_busy(),"magazine loadout changed")
+    j.fitting=true
+    assert(gear.wear(rig,ctx.after),"rig unavailable")
+    if j.new then
+        assert(gear.mounted_object(ctx.side),"pouch unavailable")
+        for id,p in pairs(j.incoming) do
+            assert(access.bound(id,p.sec) and carry(id,p,true),"rig refused magazine")
+        end
+    end
+    return true
+end
+
+local function undo(j)
+    if not j.fitting then return end
+    for id,p in pairs(j.incoming) do assert(carry(id,p,false),"magazine busy") end
+    if gear.rig_id()==j.context.rig then gear.wear(gear.rig(),j.context.before) end
+    j.fitting=nil
+end
+
+local function finish(j,outcome)
+    if outcome=="rollback" and j.old and j.old.box then
+        local r=store.record(j.old.id)
+        if r and r.key==j.old.key and r.box==j.old.box then store.retire(r) end
+    end
+    if not j.started then return end
+    local ctx=j.context
+    local saved=places()
+    local link=j.new or j.old
+    if outcome=="partial" then
+        -- Never hide a shell whose locker may still hold children.
+        if gear.rig_id()==ctx.rig then
+            local mounts=gear.saved().mounts
+            mounts[ctx.side]=nil
+            gear.wear(gear.rig(),mounts)
+        end
+        access.diagnostic("Pouch transfer interrupted. Check the loose pouch and inventory.")
+    elseif (outcome=="commit" and j.new) or (outcome=="rollback" and j.old) then
+        saved[link.id]=nil
+        local batch=j.new and j.incoming or j.outgoing
+        for id,p in pairs(layout.snapshot(batch)) do
+            p.rig,p.pocket,p.manual,p.x=true,false,true,p.x+ctx.offset
+            -- An engine pickup can send a utility item straight into a
+            -- native slot. Only actual ruck receipts get a grid position.
+            local obj=level.object_by_id(id)
+            if bag.loose(obj) and obj:section()==p.sec then
+                saved[id]=p
+                if not j.new and batch[id].ready then assert(carry(id,p,true),"magazine restore failed") end
+            else saved[id]=nil end
+        end
+    elseif outcome=="commit" then
+        for id in pairs(j.outgoing) do saved[id]=nil end
+        saved[link.id]=ctx.destination
+    end
+    rebind()
+end
+
+local function plan(cc,s,side,obj,x,y,where,turned)
+    local cfg=profiles.expansion_config()
+    local worn=gear.saved()
+    local items,stable=bag.snapshot()
+    if not worn or s.partial or s.staged or s.syncing or tx.busy() or cc.owner.update_info or cc.owner.tg_info
+        or cc.sorter or cc.deferred or bag.initializing(cc.owner) or not bag.current(s,items,stable)
+        or s.board.rig.profile~=select(4,gear.current()) then return false,"Wait for All to refresh." end
+    local profile=s.board.rig.profile
+    local lane=profile and profile.mounts and profile.mounts[side]
+    if not lane then return false,"No expansion mount." end
+    local ctx={before=worn.mounts,after=gear.saved().mounts,side=side,offset=lane.offset,rig=worn.id,sec=worn.sec}
+    local batch={}
+    if obj then
+        if not accepts(side,obj) or not items[obj:id()] or worn.mounts[side] then
+            return false,"Use a free, compatible mount."
+        end
+        local r=store.record(obj:id())
+        if r and (r.arrivals or r.forward or r.awaiting or not store.intact(r)) then
+            return false,"Check the pouch in storage diagnostics."
+        end
+        if r and r.count>0 and not cfg.allow_loaded_attachment then return false,"Empty the pouch first." end
+        local marked,key=pcall(store.mark_mount,obj:id())
+        if not marked then return false,"Cannot verify this pouch." end
+        ctx.key=key
+        ctx.after[side]={id=obj:id(),sec=obj:section(),key=ctx.key}
+    else
+        local shell=gear.mounted_object(side)
+        if not shell then return false,"Mount unavailable." end
+        local sec=shell:section()
+        local w,h=bag.footprint(sec)
+        local it={sec=sec,w=w,h=h,container=true,ids={shell:id()}}
+        local rot=turned==true
+        if x then
+            if where or not layout.fits(s.board,it,x,y,rot,false) then return false,"Choose free backpack space." end
+        else
+            x,y,rot=inventory_tetris_shortcuts.vacancy(s.board,it,false)
+            if not x then return false,"Make room for the pouch in the backpack." end
+        end
+        ctx.destination={sec=sec,w=w,h=h,x=x,y=y,rotated=rot,manual=true}
+        ctx.key=worn.mounts[side].key
+        ctx.after[side]=nil
+        for _,entry in ipairs(s.board.items) do
+            if entry.rig and profile.map[entry.y][entry.x].side==side then
+                if not cfg.allow_loaded_removal then return false,"Empty the pouch first." end
+                for _,id in ipairs(entry.ids) do
+                    if not items[id] or (cc.owner.Cond_NotQuest and not cc.owner:Cond_NotQuest(items[id],"actor_bag")) then
+                        return false,"Remove protected items first."
+                    end
+                end
+                layout.remember(batch,entry)
+            end
+        end
+        batch=layout.snapshot(batch)
+        for _,p in pairs(batch) do p.x,p.rig=p.x-ctx.offset,false end
+        return tx.exchange("case",shell,nil,batch,ctx)
+    end
+    return tx.exchange("case",nil,obj,batch,ctx)
+end
+
+function change(cc,s,side,obj,x,y,where,turned)
+    if access.wait_for_magazine() then return false end
+    local shell=gear.mounted_object(side)
+    if inventory_tetris_containers.opened() or (obj and shell) then
+        if where then return false end
+        if obj then return inventory_tetris_mounts.move(cc,s,{id=obj:id()},{side=side}) end
+        if shell then return inventory_tetris_mounts.move(cc,s,{id=shell:id(),side=side},{x=x,y=y,rotated=turned}) end
+        return false
+    end
+    local ok,reason=plan(cc,s,side,obj,x,y,where,turned)
+    if not ok then access.notice(reason or "Pouch unavailable.") return false end
+    s.review,s.syncing=nil,true
+    inventory_tetris_view.end_review(s)
+    return true
+end
+
+function start(get,bind,ready,before_store)
+    places,rebind,carry=get,bind,ready
+    tx.register("case",{issued=issued,validate=validate,before_store=before_store,confirm=confirm,undo=undo,finish=finish})
+end

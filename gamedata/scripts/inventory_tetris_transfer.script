@@ -1,0 +1,884 @@
+-- One exchange at a time across all portable storage types. The adapter
+-- owns admission and equipment policy. This module owns only handover.
+local storage=inventory_tetris_storage
+local access=inventory_tetris_access
+local adapters,services={},{}
+local job,deadline,next_poll,sent
+local safety=inventory_tetris_profiles.safety_config
+local waiting_for_actor=false
+local audit_due
+local magazine_loads,trees,waiting_on
+local interrupted=false
+
+function register(kind,adapter)
+    adapters[kind]=adapter
+    services[kind]=adapter.service
+end
+
+local function pending()
+    for kind,service in pairs(services) do
+        if service.pending() then return kind end
+    end
+end
+
+function busy()
+    return storage.blocked()~=nil or job~=nil or pending()~=nil
+end
+
+-- A fresh loot menu must never authorize a request queued in the
+-- previous one. Already sent jobs settle against their saved owners.
+function loot_closed()
+    if job and job.kind=="rig" and job.old and job.context and job.context.source and not job.context.sent then
+        job.cancelled=true
+    end
+    if job and job.kind=="mount" and not job.started and job.context.source then job.cancelled=true end
+    if job and job.kind=="cargo" and not job.started then
+        local ctx=job.context
+        if ctx.path[1].source or (ctx.from_path and ctx.from_path[1].source) then
+            job.cancelled=true
+            next_poll=0
+        end
+    end
+end
+
+function refused_rig(id)
+    if job and job.kind=="rig" and job.new and job.new.id==id and not job.started then job.cancelled=true end
+end
+
+-- Keep individual incoming IDs out of automatic distribution.
+function collecting(id)
+    if job and job.kind=="rig" and job.new and job.new.id==id and job.context and job.context.source then return true end
+    return job and job.kind=="cargo" and job.context.loot and job.outgoing[id]
+end
+
+-- Closing a window may relinquish a shared locker, but an unfinished
+-- cargo exchange still owns both paths until finalization.
+function using(id)
+    if job and job.kind=="mount" then return job.context.owners[id]~=nil or job.context.moves[id]~=nil end
+    if job and job.kind=="cargo" then
+        if job.context.public and (job.outgoing[id] or job.incoming[id]) then return true end
+        for _,path in ipairs({job.context.path,job.context.from_path}) do
+            for _,link in ipairs(path) do if link.id==id then return true end end
+        end
+    end
+    return false
+end
+
+-- A rig pickup must still pass through native Action_Move. Holding its
+-- backing locker does not reserve the shell against that same request.
+function using_locker(id)
+    return using(id) or job and ((job.old and job.old.id==id) or (job.new and job.new.id==id))
+end
+
+function status()
+    if storage.blocked() then return "storage suspended ("..storage.blocked()..")" end
+    if not job then return pending() and "release opening" or "idle" end
+    local j=job
+    local function endpoint(link)
+        return link and tostring(link.id).."/"..tostring(link.box) or "-"
+    end
+    local info=string.format("%s phase=%s old=%s new=%s started=%s",j.kind,j.phase,
+        endpoint(j.old),endpoint(j.new),tostring(j.started==true))
+    if waiting_on then info=info.." waiting="..waiting_on end
+    if j.compensation then
+        local ids={}
+        for id in pairs(j.compensation) do ids[#ids+1]=id end
+        table.sort(ids)
+        info=info.." reverse_sent="..table.concat(ids,",")
+    end
+    if j.kind=="rig" and j.context and j.context.source then
+        local src=j.context.source
+        info=info..string.format(" %s #%d %s",src.kind,src.id,
+            j.new and "pickup" or j.context.sent and "awaiting deposit" or "packing")
+    end
+    if j.kind=="mount" then
+        local ids,waiting={},{}
+        for id,m in pairs(j.context.moves) do
+            if m.issued and j.phase=="rollback" then
+                local se=alife_object(id)
+                local leg=j.compensation and j.compensation[id] and "return" or "forward"
+                waiting[#waiting+1]=string.format("#%d %s sent, parent=%s",id,leg,tostring(se and se.parent_id))
+            end
+            if m.before.mount or m.after.mount then
+                ids[#ids+1]=string.format("#%d %s/%s -> %s/%s",id,m.src,m.before.mount or "loose",m.dst,m.after.mount or "loose")
+            end
+        end
+        table.sort(ids)
+        info=info.." pouches="..table.concat(ids,", ")
+        if next(waiting) then
+            table.sort(waiting)
+            info=info.." receipts="..table.concat(waiting,", ")
+        end
+    end
+    local ctx=j.kind=="cargo" and j.context
+    if ctx and ctx.public then
+        info=info..string.format(" same_source=%s #%d",j.old and "pack" or "unpack",ctx.public.id)
+    end
+    if ctx then
+        for _,path in ipairs({ctx.path,ctx.from_path}) do
+            local src=path[1].source
+            if src then
+                info=info..string.format(" external=%s #%d root=%d",src.kind,src.id,path[1].id)
+            end
+        end
+    end
+    if ctx and ctx.loot then
+        local path={}
+        for i,v in ipairs(ctx.path) do path[i]=tostring(v.id) end
+        info=info..string.format(" loot=%s #%d ids=%s target=%s",ctx.loot.kind,ctx.loot.source,
+            table.concat(ctx.request.ids,","),table.concat(path,"/"))
+    end
+    return info
+end
+
+function hold_drops()
+    return interrupted or inventory_tetris_distribution.pending() or inventory_tetris_pickups.received()
+end
+
+function reviewed()
+    if not busy() then interrupted=false end
+end
+
+function hold_for_review()
+    interrupted=true
+end
+
+local function warning(msg)
+    printf("[Inventory Tetris] %s",msg)
+    access.diagnostic(msg)
+end
+
+local function phase(name)
+    if name=="prepare" or name=="rollback" then magazine_loads,trees,waiting_on=nil,nil,nil end
+    job.phase=name
+    local recovery=name=="rollback" or name=="cancel"
+    deadline=time_global()+(name=="pickup" and inventory_tetris_profiles.loot_config().pickup_timeout_ms
+        or recovery and safety().recovery_timeout_ms or safety().transfer_timeout_ms)
+    next_poll,sent=0,{}
+end
+
+-- Keep only primitive identity fields in the journal. Always look up
+-- the live binding again, especially after loading a mid-transfer save.
+function mount(context)
+    if busy() or not adapters.mount then return false end
+    job={kind="mount",context=context,outgoing={},incoming={}}
+    phase("prepare")
+    return true
+end
+
+local function ref(r)
+    if r then return {id=r.id,sec=r.sec,key=r.key,box=r.box} end
+end
+
+local function binding(link)
+    if not (link and link.box) then return end
+    local r=storage.record(link.id)
+    if r and r.key==link.key and r.box==link.box and r.sec==link.sec then return r end
+end
+
+local ruck=inventory_tetris_inventory.snapshot
+
+-- Contents move from the ruck. A host may also live in a native
+-- equipment slot when an adapter explicitly names one.
+local function owned(adapter,obj,items)
+    if not obj then return false end
+    if adapter.stationary then
+        local r=storage.record(obj:id())
+        return r and r.stationary and storage.valid(r) and (not adapter.available or adapter.available(r))
+    end
+    local parent=obj:parent()
+    if not parent or parent:id()~=db.actor:id() then return false end
+    local se=alife_object(obj:id())
+    if not se or se.parent_id~=db.actor:id() or se:section_name()~=obj:section() then return false end
+    return items[obj:id()]~=nil or (adapter.slot and inventory_tetris_inventory.slot(adapter.slot)==obj:id())
+end
+
+local function available(adapter,link,items)
+    return not link or owned(adapter,storage.host(link),items)
+end
+
+local function begin(kind,old,new,items,context)
+    local bag,stable=ruck()
+    if not stable then return false,"Inventory is changing. Try again." end
+    local adapter=adapters[kind]
+    local pickup=kind=="rig" and context and context.source and new and not old and not next(items)
+        and storage.public_matches(context.source) and inventory_tetris_external.root({
+            source=context.source,id=new:id(),sec=new:section()})
+    if (old and not owned(adapter,old,bag)) or (new and not pickup and not owned(adapter,new,bag)) then
+        return false,"Equipment moved. Reopen inventory."
+    end
+    for id in pairs(items) do
+        local child=storage.record(id)
+        if bag[id] and not storage.storable(bag[id]) then return false,"Item cannot survive offline storage." end
+        if access.consuming(id,items[id].sec) then return false,"Item in use." end
+        if (old and id==old:id()) or (new and id==new:id())
+            or (child and not (adapter.accept_child and adapter.accept_child(child))) then
+            return false,"Remove other containers first."
+        end
+    end
+    local t=storage.reference(adapter.storage_kind or kind,new,false)
+    local r=storage.reference(adapter.storage_kind or kind,old,next(items)~=nil)
+    if r and r.count>0 then return false,"Move loose contents out and remove the container first." end
+    job={kind=kind,old=ref(r),new=ref(t),outgoing=items,incoming={},context=context}
+    phase("prepare")
+    return true
+end
+
+function exchange(kind,old,new,items,context)
+    if storage.blocked() then return false,"Storage suspended. Check the X-Ray log." end
+    if inventory_tetris_distribution.pending() then return false,"Finish automatic looting first." end
+    if not db.actor:alive() then return false,"Actor unavailable." end
+    if access.magazine_busy() then return false,"Magazine action in progress." end
+    local queued=pending()
+    if job or (queued and queued~=kind) then return false,"A transfer is in progress" end
+    if not adapters[kind] or (not old and (not new or next(items))) or (old and new and old:id()==new:id()) then
+        return false,"Invalid container exchange"
+    end
+    local ok,accepted,reason=pcall(begin,kind,old,new,items,context)
+    if not ok then
+        printf("[Inventory Tetris] Could not start transfer (%s)",tostring(accepted))
+        job=nil
+        return false,"Storage unavailable. Equipment unchanged."
+    end
+    return accepted,reason
+end
+
+-- A cargo job touches only the selected IDs. Equipment exchanges, on
+-- the other hand, must empty the entire incoming locker before switching.
+function cargo(r,deposit,batch,context,source,original)
+    if busy() or access.magazine_busy() or not next(batch) or not r.box or not context or not context.path then return false end
+    if deposit and not source and not context.public and not context.loot then
+        for id,p in pairs(batch) do if access.consuming(id,p.sec) then return false end end
+    end
+    if inventory_tetris_distribution.pending() and not (context.loot and context.loot.route) then return false end
+    local leaf=context.path[#context.path]
+    if context.public then
+        local origin=context.path[1].source
+        if source or context.loot or not origin or origin.id~=context.public.id or origin.kind~=context.public.kind
+            or origin.sec~=context.public.sec or origin.key~=context.public.key or next(context.player) then return false end
+    end
+    if not leaf or binding(leaf)~=r or leaf.kind~=r.kind then return false end
+    if (source~=nil)~=(context.from_path~=nil) then return false end
+    if source then
+        local from=context.from_path and context.from_path[#context.from_path]
+        if not deposit or not from or binding(from)~=source or from.kind~=source.kind or not original
+            or source==r or source.box==r.box then return false end
+        for id in pairs(original) do if not batch[id] then return false end end
+        for id,p in pairs(batch) do
+            if not original[id] or original[id].sec~=p.sec then return false end
+        end
+    end
+    job={kind="cargo",context=context}
+    if source then
+        job.old,job.new,job.outgoing,job.incoming=ref(r),ref(source),batch,original
+    elseif deposit then
+        job.old,job.outgoing,job.incoming=ref(r),batch,{}
+    else
+        job.new,job.outgoing,job.incoming=ref(r),{},batch
+    end
+    phase(context.loot and not context.loot.received and "pickup" or "prepare")
+    return true
+end
+
+-- Only one job runs at a time. Priler owns the actual round data.
+-- Keep an independent comparison for the forward trip only. A reload
+-- reverses an interrupted move, so no round list enters the save.
+function watch_magazine(id,sec)
+    if not SYS_GetParam(1,sec,"is_mag",false) then return end
+    local data,ready=access.load_data(id,sec)
+    assert(ready,"magazine data unavailable")
+    if not data then return end
+    local load={sec=sec}
+    for i,round in ipairs(data.loaded) do
+        assert(type(round)=="string","invalid magazine load")
+        load[i]=round
+    end
+    magazine_loads=magazine_loads or {}
+    magazine_loads[id]=load
+end
+
+function magazines_ready()
+    waiting_on=nil
+    if not magazine_loads then return true end
+    if access.magazine_busy() then waiting_on="magazine action" return false end
+    for id,load in pairs(magazine_loads) do
+        local data=access.load_data(id,load.sec)
+        if not data or #data.loaded~=#load then waiting_on="magazine #"..id return false end
+        for i,round in ipairs(load) do
+            if data.loaded[i]~=round then waiting_on="magazine #"..id.." round "..i return false end
+        end
+    end
+    return true
+end
+
+-- Moving a shell never moves the contents between its private lockers.
+-- Capture the exact membership at dispatch. Never persist these comparisons
+-- or write back an old Priler load when a receipt is delayed.
+local function capture(r)
+    if trees.nodes[r.id] then return false end
+    local node={key=r.key,box=r.box,count=r.count,items={}}
+    trees.nodes[r.id]=node
+    local check=safety().verify_nested_magazines and rawget(_G,"magazine_binder")
+    for id,p in pairs(r.items) do
+        node.items[id]=p.sec
+        if check then watch_magazine(id,p.sec) end
+    end
+    return true
+end
+
+function watch_item(id,sec)
+    watch_magazine(id,sec)
+    local r=storage.record(id)
+    if not r then return end
+    trees=trees or {roots={},nodes={}}
+    assert(storage.intact(r,nil,true,capture),"nested storage changed")
+    trees.roots[id]=true
+end
+
+local function unchanged(r)
+    local node=trees.nodes[r.id]
+    if not node or node.key~=r.key or node.box~=r.box or node.count~=r.count then return false end
+    for id,p in pairs(r.items) do
+        if node.items[id]~=p.sec or (trees.nodes[id] and not storage.record(id)) then return false end
+    end
+    return true
+end
+
+local function handover_ready()
+    if not magazines_ready() then return false end
+    if trees then
+        for id in pairs(trees.roots) do
+            if not storage.intact(storage.record(id),nil,true,unchanged) then
+                waiting_on="nested storage #"..id
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function check_batch(batch)
+    for id,p in pairs(batch) do watch_item(id,p.sec) end
+end
+
+-- Use and transfer reservations work both ways. A manual use can fire
+-- after preflight but before the actor receives the ownership callback.
+function moving_item(id)
+    if job then
+        if job.outgoing[id] or job.incoming[id] or using(id) then return true end
+        if job.kind=="release" and job.old then
+            return inventory_tetris_release.moving_item(id,job.old.id)
+        end
+        return false
+    end
+    return inventory_tetris_release.moving_item(id)
+end
+
+local function member(list,id,p,parent)
+    local obj=list[id]
+    if not obj or obj:section()~=p.sec then return false end
+    local child=storage.record(id)
+    if child and (child.stationary or not storage.valid(child)) then return false end
+    local owner=obj:parent()
+    if owner and owner:id()~=parent:id() then return false end
+    local se=alife_object(id)
+    return se and se.parent_id==parent:id() and se:section_name()==p.sec
+end
+
+local function complete(batch,list,owner,previous)
+    for id,p in pairs(batch) do
+        if (previous and previous[id]) or not member(list,id,p,owner) then return false end
+    end
+    return true
+end
+
+function delivered(batch,list,owner,previous)
+    return complete(batch,list,owner,previous)
+end
+
+-- A request is not a receipt. A refused or delayed engine call must not
+-- be repeated on subsequent frames. The poll checks actual inventories.
+local function send(batch,source,owner,target,dest,from,to,public)
+    for id,p in pairs(batch) do
+        if not sent[id] and not (dest and dest[id]) and member(source,id,p,owner) then
+            if owner:id()==db.actor:id() and job.phase~="rollback" then
+                assert(not access.consuming(id,p.sec),"transfer item in use")
+            end
+            local nested=storage.record(id)
+            assert(not nested or storage.intact(nested),"nested ownership changed during handover")
+            sent[id]=true
+            if from or to then storage.expect(from,to,id,p,public) end
+            if target:id()==db.actor:id() then
+                job.returns=job.returns or {}
+                job.returns[id]=owner:id()
+            end
+            local issued=adapters[job.kind].issued
+            if issued then issued(job,id,p,owner,target) end
+            owner:transfer_item(source[id],target)
+        end
+    end
+end
+
+-- A secondary destination (the public Quick Release stash) shares
+-- the same one-request-per-phase rule and ownership checks.
+function route(batch,source,owner,dest,target)
+    if complete(batch,dest,target,source) then return true end
+    send(batch,source,owner,target,dest)
+    return false
+end
+
+local function inventory(link,hints,returned)
+    if not (link and link.box) then return true,nil,{} end
+    local r=binding(link)
+    local box=storage.inventory(r,true)
+    if not box then return false end
+    local items=storage.children(box)
+    return storage.reconcile(r,items,hints,returned),box,items
+end
+
+local function finish(outcome)
+    local j=job
+    local success=outcome=="commit"
+    local old,new=binding(j.old),binding(j.new)
+    -- Re-read both inventories, even after a partial rollback. An ID is
+    -- never treated as cargo solely because it appeared in the journal.
+    local bag=ruck()
+    for _,side in ipairs({"old","new"}) do
+        local r=binding(j[side])
+        local box=storage.inventory(r)
+        if r and storage.valid(r) then
+            local hints=side=="old" and j.outgoing or j.incoming
+            if box then
+                storage.reconcile(r,storage.children(box),hints,
+                    j.started and not (j.kind=="cargo" and (j.context.from_path or j.context.public))
+                        and inventory_tetris_inventory.receipts(bag,hints) or nil)
+            end
+            -- A retrieval or a compensating return can land after a
+            -- timeout, even if the locker streamed out during recovery.
+            -- The server binding and sent ID are enough to keep the watch.
+            -- A mounted batch keeps the forward ID pending until an
+            -- actual compensating request. A completed reversal has no
+            -- later actor receipt to wait for.
+            local reversed=j.pending_mount and outcome=="rollback" and not next(j.pending_mount)
+            if j.started and not success and not reversed and not r.stationary then
+                for id,p in pairs(hints) do
+                    if j.returns and j.returns[id]==r.box and r.items[id] and r.items[id].sec==p.sec then
+                        r.awaiting=r.awaiting or {}
+                        r.awaiting[id]=p.sec
+                    end
+                end
+            end
+        end
+    end
+    local ok,reason=pcall(adapters[j.kind].finish,j,outcome)
+    job,magazine_loads,trees,waiting_on=nil,nil,nil,nil
+    local loot=j.kind=="cargo" and j.context.loot
+    if loot and loot.route then inventory_tetris_distribution.finished(loot.route,ok and success) end
+    local rig_pickup=j.kind=="rig" and j.new and j.context and j.context.source
+    if not ok or outcome=="partial" or ((loot or rig_pickup) and not success) then interrupted=true end
+    if old and not inventory_tetris_containers.locked(old.id) then storage.unpin(old) end
+    if new and not inventory_tetris_containers.locked(new.id) then storage.unpin(new) end
+    if not ok then
+        printf("[Inventory Tetris] Finalization failed (%s)",tostring(reason))
+        warning("Storage changed. Reopen inventory to verify equipment.")
+    elseif success then
+        -- Only retire on success. A delayed request can still land in a
+        -- box after a failed handover.
+        if new and not new.stationary and j.kind~="cargo" then storage.retire(new) end
+        if old and not old.stationary then storage.retire(old) end
+    elseif loot then
+        warning("Loot transfer interrupted. Check the original source and your inventory.")
+    elseif outcome=="rollback" then
+        access.notice(j.kind=="cargo" and "Transfer cancelled." or "Transfer cancelled. Previous equipment restored.")
+    else
+        warning("Transfer interrupted. Check containers and loose items.")
+    end
+    local gui=ui_inventory and ui_inventory.GUI
+    if gui and gui:IsShown() and gui.On_Item_Update then gui:On_Item_Update() end
+end
+
+local function diagnose(reason)
+    local j=job
+    local function describe(link)
+        if not link then return "-" end
+        return tostring(link.id).."/"..tostring(link.box)
+    end
+    printf("[Inventory Tetris] %s phase=%s old=%s new=%s (%s)",j.kind,j.phase,
+        describe(j.old),describe(j.new),tostring(reason))
+    if waiting_on then printf("[Inventory Tetris] Waiting for %s",waiting_on) end
+    local bag=ruck()
+    local function trace(label,batch)
+        for id,p in pairs(batch) do
+            local se=alife_object(id)
+            local obj=level.object_by_id(id)
+            local owner=obj and obj:parent()
+            printf("[Inventory Tetris] %s %s #%d server=%s client=%s ruck=%s sent=%s",label,p.sec,id,
+                tostring(se and se.parent_id),tostring(owner and owner:id()),tostring(bag[id]~=nil),tostring(sent and sent[id] or false))
+        end
+    end
+    trace("store",j.outgoing)
+    trace("retrieve",j.incoming)
+    local r=binding(j.old)
+    if r and r.cargo then trace("release",r.cargo) end
+end
+
+local function rollback(reason)
+    pcall(diagnose,reason)
+    phase("rollback")
+    -- Include equipment and both destinations of Quick Release. A new
+    -- timeline can already have an outstanding engine request for an ID.
+    job.compensation=job.compensation or {}
+    sent=job.compensation
+end
+
+-- Revalidate every ancestor on every poll. During recovery a missing
+-- parent is never permission to pull items from another inventory.
+local function cargo_step(j,bag,failed)
+    local adapter=adapters.cargo
+    if not j.started then
+        for _,path in ipairs({j.context.path,j.context.from_path}) do
+            if path[1].source and not inventory_tetris_external.root(path[1]) then return finish("rollback") end
+        end
+    end
+    if j.phase=="pickup" then
+        -- Native Action_Move is sent once by the drop handler. A pickup
+        -- receipt requires both inventories and GAMMA's loot refresh.
+        -- Never pull back an item from a corpse or resend a pickup.
+        if not complete(j.outgoing,bag,db.actor) or not inventory_tetris_loot.ready(j.context) then return end
+        phase("prepare")
+    end
+    local leaf,source=adapter.resolve(j,bag,true)
+    if not leaf or (j.context.from_path and not source) then
+        if failed then finish("partial") end
+        return
+    end
+    -- On a direct handover the other endpoint is a second locker.
+    -- Never route those items through the actor's loadout or ruck.
+    local box,stored=leaf.box,leaf.items
+    local deposit=j.old~=nil
+    local batch=deposit and j.outgoing or j.incoming
+    local public=j.context.public
+    local owner,loose,received
+    if public then
+        owner,loose=inventory_tetris_external.public_inventory(public)
+        if not owner then
+            if not j.started then return finish("rollback") end
+            if failed then finish("partial") end
+            return
+        end
+        received=loose
+    elseif source then
+        owner,loose,received=source.box,source.items,source.items
+    else
+        owner,loose,received=db.actor,bag,inventory_tetris_inventory.receipts(bag,batch)
+    end
+    local peer=source and source.r
+    if j.phase=="prepare" then
+        if access.magazine_busy() then return finish("rollback") end
+        if deposit then
+            if not complete(batch,loose,owner,stored) then return end
+        elseif not complete(batch,stored,box,received) then return end
+        if deposit then
+            for id in pairs(batch) do assert(storage.storable(loose[id]),"non-persistent storage item") end
+        end
+        check_batch(batch)
+        adapter.validate(j,bag,leaf,source,loose)
+        j.started=true
+        if deposit then
+            phase("store")
+            if not source and not public then adapter.before_store(j) end
+            send(batch,loose,owner,box,stored,peer,leaf.r)
+        else
+            phase("retrieve")
+            send(batch,stored,box,owner,received,leaf.r,nil,public)
+        end
+        return
+    end
+    local undo=j.phase=="rollback"
+    local to_box=deposit~=undo
+    local done=to_box and complete(batch,stored,box,received)
+        or not to_box and complete(batch,received,owner,stored)
+    if done and not undo and not handover_ready() then return end
+    if done and not undo and not deposit and not public then adapter.confirm(j,bag) end
+    if undo and not source and not public then adapter.undo(j) end
+    if done and storage.reconcile(leaf.r,stored,batch,not source and not public and received or nil)
+        and (not source or storage.reconcile(peer,loose,j.incoming)) then
+        return finish(undo and "rollback" or "commit")
+    end
+    -- Ownership at the deadline cannot distinguish a lost event from an
+    -- event still queued by X-Ray. Keep the per-ID receipt watches alive.
+    if failed then return finish("partial") end
+    if undo then
+        if to_box then send(batch,loose,owner,box,stored,nil,leaf.r)
+        else send(peer and j.incoming or batch,stored,box,owner,received,leaf.r,peer,public) end
+    end
+end
+
+-- A parent at the original endpoint can mean either "has not left"
+-- or "already returned". Only a sent reversal AND the actual receipt
+-- distinguish those states. This also covers single-pouch and rig changes.
+local function waiting_for_pouch(j)
+    if not j.started or j.phase~="rollback" or j.invalid or j.removed then return false end
+    if j.kind=="mount" then
+        for _,m in pairs(j.context.moves) do if m.issued then return true end end
+    elseif j.pending_mount then
+        return next(j.pending_mount) or (j.compensation and next(j.compensation))
+    end
+    return false
+end
+
+local function advance(now)
+    local j=job
+    if j.cancelled and not j.started then return finish("rollback") end
+    local adapter=adapters[j.kind]
+    local failed=now>=deadline
+    if j.kind=="rig" and j.context and j.context.sent then
+        if not j.invalid and not j.removed and adapter.received(j) then return finish("commit") end
+        if failed or j.invalid or j.removed then return finish("partial") end
+        return
+    end
+    if failed and waiting_for_pouch(j) then
+        next_poll=now+safety().pouch_retry_ms
+        if not j.warned then
+            j.warned=true
+            warning("Waiting for pouch receipts. Check storage diagnostics.")
+        end
+        failed=false
+    end
+    if j.kind=="mount" then return adapter.step(j,failed,phase,finish,rollback) end
+    local actor=db.actor
+    local bag,stable=ruck()
+    local intact=stable and (j.kind=="cargo" or (available(adapter,j.old,bag) and available(adapter,j.new,bag)))
+    if intact and adapter.identity and not adapter.identity(j) then
+        -- A recycled host must never receive even a compensating transfer.
+        if failed or j.invalid then finish("partial") end
+        return
+    end
+    -- Slot 13 may already have moved to the ruck before the first
+    -- handover. Let that receipt stream in, without running prepare again.
+    if j.phase=="cancel" then
+        if intact and adapter.cancel_ready(j,bag) then return finish("rollback") end
+        if failed or j.invalid then return finish("partial") end
+        return
+    end
+    -- Moving a pack between slot 13 and the ruck (or loading a save)
+    -- can briefly put its host in neither list. Never finalize a split
+    -- transaction or issue a new request on that one frame.
+    if j.phase~="rollback" and (failed or j.invalid or j.removed or j.interrupted or not actor:alive()) then
+        local reason=j.removed and ("removed item #"..j.removed) or j.invalid and "object removed" or (j.interrupted or not actor:alive()) and "actor died"
+            or not intact and "ownership not confirmed" or "timeout"
+        if not j.started then
+            pcall(diagnose,reason)
+            return finish("rollback")
+        end
+        rollback(reason)
+        failed=false
+    end
+    if failed then pcall(diagnose,"recovery timeout") end
+    if not intact or not actor:alive() or j.invalid then
+        if failed or j.invalid then finish("partial") end
+        return
+    end
+    if j.phase=="prepare" and access.magazine_busy() then
+        return finish("rollback")
+    end
+    if j.kind=="cargo" then return cargo_step(j,bag,failed) end
+    local returned=j.phase=="rollback" and inventory_tetris_inventory.receipts(bag,j.outgoing) or nil
+    local received=(j.phase=="retrieve" or j.phase=="rollback") and inventory_tetris_inventory.receipts(bag,j.incoming) or nil
+    local a,old,stored=inventory(j.old,j.outgoing,returned)
+    local b,new,packed=inventory(j.new,j.incoming,received)
+    if not a or not b then
+        if failed then finish("partial") end
+        return
+    end
+    if j.phase=="prepare" then
+        assert(not next(stored),"outgoing box is not empty")
+        if adapter.prepare and not adapter.prepare(j,bag) then return end
+        local r=binding(j.new)
+        if r then
+            j.incoming={}
+            for id,p in pairs(r.items) do j.incoming[id]=p end
+        end
+        if not complete(j.outgoing,bag,actor) or not complete(j.incoming,packed,new) then return end
+        for id in pairs(j.outgoing) do assert(storage.storable(bag[id]),"non-persistent storage item") end
+        check_batch(j.outgoing)
+        check_batch(j.incoming)
+        adapter.validate(j,bag,packed)
+        j.started=true
+        phase("store")
+        adapter.before_store(j,bag)
+        send(j.outgoing,bag,actor,old)
+    elseif j.phase=="store" then
+        if not complete(j.outgoing,stored,old,bag) or not complete(j.incoming,packed,new,bag) then return end
+        if not j.switched then
+            assert(not access.magazine_busy(),"magazine action started")
+            j.switched=true
+        end
+        if adapter.switch and not adapter.switch(j,bag,false) then return end
+        phase("retrieve")
+        send(j.incoming,packed,new,actor)
+    elseif j.phase=="retrieve" then
+        if next(packed) or not complete(j.outgoing,stored,old,bag) or not complete(j.incoming,received,actor) then return end
+        if not handover_ready() or (adapter.confirm and not adapter.confirm(j,bag)) then return end
+        finish("commit")
+    elseif j.phase=="rollback" then
+        -- Saving between the return and the next poll can leave an
+        -- already reclaimed pack on the actor. Finish that receipt once
+        -- instead of sending it back into an empty Quick Release stash.
+        if j.kind=="release" and j.new and j.returns and not j.removed and not next(packed)
+            and complete(j.incoming,received,actor,packed) and adapter.confirm(j,bag) then
+            return finish("commit")
+        end
+        if adapter.undo then adapter.undo(j) end
+        if (not j.pending_mount or not next(j.pending_mount))
+            and complete(j.outgoing,returned,actor) and complete(j.incoming,packed,new,received)
+            and not next(stored) and (not adapter.switch or adapter.switch(j,bag,true)) then
+            return finish("rollback")
+        end
+        if failed then return finish("partial") end
+        -- Return only objects whose move actually landed. Never fetch
+        -- anything from a third party or reissue a pending request.
+        send(j.incoming,bag,actor,new,packed)
+        send(j.outgoing,stored,old,actor,returned)
+    end
+end
+
+local function refresh(force)
+    local ok,err=pcall(storage.refresh,force)
+    if not ok then printf("[Inventory Tetris] Could not sync storage (%s)",tostring(err)) end
+end
+
+function update()
+    if waiting_for_actor or storage.blocked() or not (db and db.actor) then return end
+    if not db.actor:alive() then
+        if job then job.interrupted=true end
+        return
+    end
+    for _,service in pairs(services) do
+        if not job then service.update() end
+    end
+    if not job then
+        refresh()
+        if audit_due and time_global()>=audit_due and not pending() then
+            audit_due=nil
+            inventory_tetris_diagnostics.check_load()
+        end
+        return
+    end
+    local now=time_global()
+    if now<next_poll then return end
+    next_poll=now+35
+    local ok,err=pcall(advance,now)
+    if not ok then
+        if job and job.kind=="rig" and job.context and job.context.sent then
+            if now>=deadline then finish("partial") end
+        elseif job and not job.started then
+            -- A failed preflight has issued no child transfers. Never
+            -- run compensation against items that were only proposed.
+            pcall(diagnose,err)
+            finish("rollback")
+        elseif job and job.phase~="rollback" then
+            rollback(err)
+        elseif job then
+            printf("[Inventory Tetris] Recovery error (%s)",tostring(err))
+            if now>=deadline and not waiting_for_pouch(job) then
+                local recovered=pcall(finish,"partial")
+                if not recovered then
+                    job=nil
+                    interrupted=true
+                    warning("Storage unavailable. Check your last save.")
+                end
+            end
+        else
+            printf("[Inventory Tetris] Storage refresh error (%s)",tostring(err))
+        end
+    end
+end
+
+local function load(data)
+    audit_due,magazine_loads,trees,waiting_on=nil,nil,nil,nil
+    job,interrupted=storage.load(data,adapters)
+    if job then job.wake=nil end
+    waiting_for_actor=job~=nil
+    interrupted=interrupted or false
+end
+
+function start()
+    storage.start()
+    RegisterScriptCallback("save_state",function(data) storage.save(data,job,interrupted) end)
+    RegisterScriptCallback("load_state",load)
+    RegisterScriptCallback("actor_on_first_update",function()
+        waiting_for_actor=false
+        if storage.blocked() then
+            access.diagnostic("Storage suspended. Preserve your save and check the X-Ray log.")
+            return
+        end
+        -- Allow the first client inventories to stream in and any
+        -- interrupted job to settle before the optional read-only audit.
+        if safety().audit_on_load and storage.has_storage() then audit_due=time_global()+1500 end
+        -- Window state is transient. A save taken with other windows
+        -- open must retain only the paths needed by the recovering job.
+        storage.resume_pins(using_locker)
+        if job then
+            -- Do not replay saved transfer requests on a new timeline.
+            if job.kind=="rig" and job.context and job.context.source and (job.context.sent
+                or (job.new and not job.started)) then
+                -- Only observe the issued shell request. No UI or second native move.
+                phase(job.context.sent and "retrieve" or "prepare")
+            elseif job.phase=="pickup" then phase("pickup")
+            elseif job.kind=="release" and job.new and not job.old and not job.returns
+                and (job.phase=="prepare" or job.phase=="store") and not next(job.outgoing)
+                and not (job.invalid or job.removed or job.interrupted) then
+                -- A completely empty deployment leg means the return
+                -- request could not yet have been issued. Re-enter the
+                -- ordinary marker poll, including the stash veto.
+                job.unsent_reclaim=true
+                finish("rollback")
+            elseif job.started then rollback("loaded unfinished exchange")
+            elseif job.removing and adapters[job.kind].cancel_ready then phase("cancel")
+            else finish("rollback") end
+        else
+            refresh(true)
+            for _,service in pairs(services) do service.resume() end
+        end
+    end)
+    RegisterScriptCallback("actor_on_update",update)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if not job or not se then return end
+        local id=se.id
+        local j=job
+        if j.kind=="mount" then
+            local ctx=j.context
+            if using(id) or (ctx.source and ctx.source.id==id) or ctx.rig==id then j.invalid=true end
+            for _,link in pairs(ctx.owners) do if link.box==id then j.invalid=true end end
+            return
+        end
+        for _,side in ipairs({"old","new"}) do
+            local link=j[side]
+            if link and (link.id==id or link.box==id) then j.invalid=true return end
+        end
+        if j.kind=="cargo" then
+            for _,path in ipairs({j.context.path,j.context.from_path}) do
+                for _,link in ipairs(path) do
+                    if link.id==id or link.box==id or (link.source and link.source.id==id) then j.invalid=true return end
+                end
+            end
+        end
+        local r=binding(j.old)
+        if r and r.cargo and r.cargo[id] then
+            r.cargo[id]=nil
+            j.removed=id
+        end
+        if j.outgoing[id] or j.incoming[id] then
+            -- Never send a replacement object with the recycled ID.
+            -- Other, already delivered children can still be returned.
+            j.outgoing[id],j.incoming[id]=nil,nil
+            if j.kind=="cargo" then j.context.player[id]=nil end
+            j.removed=id
+        end
+    end)
+    RegisterScriptCallback("ActorMenu_on_item_before_move",function(flags,npc,obj,mode)
+        if obj and access.active() and access.action_locked(obj:section()) then flags.ret_value=false end
+        if (mode=="loot" and storage.private(npc)) or busy() or (obj and (inventory_tetris_containers.locked(obj:id()) or (storage.count(obj:id())>0 and mode=="trade"))) then flags.ret_value=false end
+    end)
+end

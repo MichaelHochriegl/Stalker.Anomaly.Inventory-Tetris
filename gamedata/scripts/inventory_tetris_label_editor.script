@@ -1,0 +1,110 @@
+-- A modal native edit box keeps text input out of the inventory hotkeys.
+-- The selection is only a draft until Apply. No inventory objects retained.
+local theme=inventory_tetris_profiles
+local colors={[0]="No colour","Red","Orange","Yellow","Green","Teal","Blue","Purple","White"}
+local function rect(win,x,y,w,h)
+    win:SetWndPos(vector2():set(x,y))
+    win:SetWndSize(vector2():set(w,h))
+end
+
+class "UIInventoryTetrisLabel" (CUIScriptWnd)
+
+function UIInventoryTetrisLabel:__init() super()
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:SetAutoDelete(true)
+    local xml=CScriptXmlInit()
+    xml:ParseFile("inventory_tetris.xml")
+    local root=xml:InitStatic("editor",self)
+    inventory_tetris_skin.apply(xml:InitStatic("editor:header",root),"band")
+    self.title=xml:InitStatic("editor:title",root):TextControl()
+    self.field=xml:InitEditBox("editor:input",root)
+    self:Register(self.field,"input")
+    self.status=xml:InitStatic("editor:status",root):TextControl()
+    self.chips={}
+    for i=0,8 do
+        local b=xml:Init3tButton("editor:chip",root)
+        local x=15+i*43.5
+        rect(b,x,112,38,38)
+        local swatch=xml:InitStatic("tile",root)
+        rect(swatch,x+1,151,36,9)
+        self.chips[i]={button=b,bar=swatch}
+        self:Register(b,"chip"..i)
+        self:AddCallback("chip"..i,ui_events.BUTTON_CLICKED,function(d) d:choose(i) end,self)
+    end
+    self.selection=xml:InitStatic("tile",root)
+    for _,k in ipairs({"apply","clear","cancel"}) do
+        self:Register(xml:Init3tButton("editor:"..k,root),k)
+        self:AddCallback(k,ui_events.BUTTON_CLICKED,self[k],self)
+    end
+end
+
+function UIInventoryTetrisLabel:choose(color)
+    self.color=color
+    for i=0,8 do
+        local chip=self.chips[i]
+        chip.bar:SetTextureColor(theme.label_color({color=i}) or theme.color("rim"))
+        chip.button:TextControl():SetText(i==color and "[x]" or i==0 and "-" or tostring(i))
+    end
+    rect(self.selection,16+43.5*color,164,36,2)
+    self.selection:SetTextureColor(theme.color("text"))
+    self.status:SetText(colors[color].."     /     24 characters max     /     Enter to apply")
+    self.status:SetTextColor(theme.label_color(self) or theme.color("text"))
+    if self.field.CaptureFocus then self.field:CaptureFocus(true) end
+end
+
+function UIInventoryTetrisLabel:cancel()
+    local s=self.state
+    if not s then return end
+    self.state,self.commit=nil,nil
+    s.label_editor=nil
+    self:HideDialog()
+end
+
+function UIInventoryTetrisLabel:clear()
+    self.field:SetText("")
+    self:choose(0)
+end
+
+function UIInventoryTetrisLabel:apply()
+    if not self.state then return end
+    local name=self.field:GetText() or ""
+    if not inventory_tetris_persistence.valid_label(name,self.color) then
+        self.status:SetText("Use up to 24 characters. Avoid % and backslashes.")
+        return
+    end
+    local ok,saved=pcall(self.commit,name,self.color)
+    if not ok or not saved then
+        self.status:SetText("Item changed. Cancel and select it again.")
+        return
+    end
+    self:cancel()
+end
+
+function UIInventoryTetrisLabel:OnKeyboard(k,event)
+    local s=self.state
+    if s and event==ui_events.WINDOW_KEY_PRESSED then
+        if k==DIK_keys.DIK_ESCAPE or k==DIK_keys.DIK_RETURN or k==DIK_keys.DIK_NUMPADENTER then
+            if k==DIK_keys.DIK_ESCAPE then self:cancel() else self:apply() end
+            -- After HideDialog the release can reach the inventory underneath.
+            if not self.state then s.cancelled_key=k end
+            return true
+        end
+    end
+    if self.state and event==ui_events.WINDOW_KEY_RELEASED then
+        inventory_tetris_shortcuts.modifier(self.state,k,event)
+        if self.state.command_down==k then self.state.command_down=nil end
+    end
+    CUIScriptWnd.OnKeyboard(self,k,event)
+    return true
+end
+
+function open(gui,s,title,initial,commit)
+    local d=gui.it_label_dialog or UIInventoryTetrisLabel()
+    if d.state then return end
+    gui.it_label_dialog=d
+    d.title:SetText(game.translate_string("st_it_label").."   /   "..title)
+    d.field:SetText(initial and initial.name or "")
+    d.state,d.commit,s.label_editor=s,commit,d
+    d:ShowDialog(true)
+    d:choose(initial and initial.color or 0)
+end

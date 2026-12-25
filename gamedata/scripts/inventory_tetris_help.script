@@ -1,0 +1,160 @@
+-- Read-only reference. Build from the same session and interaction settings
+-- used by the input handlers, without selecting an item or querying storage.
+local cfg,controls=inventory_tetris_profiles,inventory_tetris_controls
+
+local function overview(f,distribution)
+    local left,right={},{}
+    local function add(column,key,text)
+        if key and key~="" then column[#column+1]={key=key,text=text} end
+    end
+    local function action(id,text)
+        add(left,controls.binding(f,id),text)
+    end
+    local quick,locks,sort=cfg.quick_config(),cfg.locks_config(),cfg.sort_config()
+    local field=cfg.field()
+    add(left,"ITEMS AND WINDOWS")
+    action("actions","Show item actions")
+    action("open","Open container / confirm")
+    action("previous",f.menu_navigation and "Previous window / page" or "Previous window")
+    action("next",f.menu_navigation and "Next window / page" or "Next window")
+    if field.labels_enabled then action("label","Edit container label") end
+    if locks.enabled then action("lock","Lock or unlock stack") end
+    if f.send_to and quick.enabled then action("send","Choose destination") end
+    local filing=cfg.distribution_config()
+    if filing.enabled then action("route","Cycle loot assignment") end
+    if sort.enabled then action("sort","Sort grid or contents") end
+    action("close","Close all containers")
+    if #left==1 then left[1]=nil end
+    add(left,"ACTION MENU")
+    if f.menu_navigation then
+        add(left,"Up / Down","Select action")
+        add(left,"Left / Right","Back / enter submenu")
+    end
+    add(left,"Esc","Go back or cancel")
+    add(left,"STORAGE")
+    if sort.enabled then add(left,controls.chord(sort.sort_modifier,"Backspace"),"Sort hovered grid") end
+    if not sort.enabled or sort.sort_modifier~=2 then add(left,"Ctrl+Backspace","Repack backpack") end
+    add(left,"Left Ctrl+Left Shift+D","Log storage report")
+
+    add(right,"MOUSE")
+    add(right,"RMB","Item menu / open nested gear")
+    if f.window_actions then add(right,"RMB in window","Actions for ordinary items") end
+    if field.labels_enabled and field.label_shortcut then add(right,"Alt+RMB","Edit container label") end
+    if quick.enabled then
+        add(right,controls.chord(quick.rig_modifier),"Rig / backpack transfer")
+        add(right,controls.chord(quick.container_modifier),"Transfer via focused window")
+    end
+    if locks.enabled then add(right,controls.chord(locks.lock_modifier),"Lock or unlock stack") end
+    add(right,"DRAG AND DROP")
+    add(right,"LMB drag","Place stack")
+    add(right,"R","Rotate while dragging")
+    if cfg.split_ammo_enabled() then add(right,"Shift+drag","Move fullest ammo packet") end
+    local deposits,loot=cfg.deposits_config(),cfg.loot_config()
+    if deposits.enabled and deposits.shift_one then add(right,"Left Shift+drag","Deposit one item") end
+    if loot.enabled and loot.ctrl_quantity~=loot.default_quantity then
+        add(right,"Left Ctrl+drag",loot.ctrl_quantity=="stack" and "Loot stack into storage" or "Loot one into storage")
+    end
+    if distribution and filing.enabled and (filing.double_click or (filing.take_all and filing.ctrl_bypass_take_all)) then
+        add(right,"MARKED CASES")
+        if filing.double_click then
+            add(right,"Double-click","File one loot item")
+            add(right,"Left Ctrl+double-click","File loot stack")
+        end
+        if filing.take_all and filing.ctrl_bypass_take_all then add(right,"Left Ctrl+Take All","Skip automatic filing") end
+    end
+    return left,right
+end
+
+local function box(w,x,y,width,height)
+    w:SetWndPos(vector2():set(x,y))
+    w:SetWndSize(vector2():set(width,height))
+end
+
+class "UIInventoryTetrisHelp" (CUIScriptWnd)
+
+function UIInventoryTetrisHelp:__init() super()
+    self:SetWndRect(Frect():set(0,0,1024,768))
+    self:SetAutoDelete(true)
+    local xml=CScriptXmlInit()
+    xml:ParseFile("inventory_tetris.xml")
+    self.xml,self.rows=xml,{}
+    self.panel=xml:InitStatic("tile",self)
+    inventory_tetris_skin.apply(self.panel,"sheet")
+    self.header=xml:InitStatic("tile",self.panel)
+    inventory_tetris_skin.apply(self.header,"band")
+    self.title=xml:InitStatic("caption",self.header)
+    self.dismiss=xml:InitStatic("total",self.header)
+    self.footer=xml:InitStatic("caption",self.panel)
+end
+
+local function caption(w,x,y,width,h,text,color)
+    box(w,x,y,width,h)
+    local t=w:TextControl()
+    t:SetFont(cfg.caption_font())
+    t:SetTextColor(cfg.color(color))
+    t:SetText(text)
+end
+
+function UIInventoryTetrisHelp:paint(s)
+    local left,right=overview(s.controls,s.options.distribution)
+    local unit=math.min(1.06,s.ratio*cfg.text_factor())
+    local width,step=920*unit,23*cfg.text_factor()
+    local height=math.max(#left,#right)*step+82
+    box(self.panel,(1024-width)/2,(768-height)/2,width,height)
+    box(self.header,3,3,width-6,32)
+    local split=width*0.60
+    caption(self.title,13,0,split-26,32,"INVENTORY TETRIS / SHORTCUTS","text")
+    caption(self.dismiss,split,0,width-split-20,32,"Click or Esc to close","accent")
+    caption(self.footer,16*unit,height-33,width-32*unit,28,
+        "Inventory and loot   /   Select All for the full set of actions.     LMB = left click     RMB = right click","muted")
+    local count=0
+    for i,column in ipairs({left,right}) do
+        local x=(i==1 and 10 or 465)*unit
+        for j,r in ipairs(column) do
+            count=count+1
+            local w=self.rows[count]
+            if not w then
+                local bg=self.xml:InitStatic("tile",self.panel)
+                w={bg=bg,key=self.xml:InitStatic("caption",bg),label=self.xml:InitStatic("caption",bg)}
+                self.rows[count]=w
+            end
+            box(w.bg,x,43+(j-1)*step,445*unit,step-1)
+            w.bg:Show(true)
+            w.bg:SetTextureColor(cfg.color(r.text and "surface" or "well"))
+            caption(w.key,9*unit,0,(r.text and 177 or 425)*unit,step-1,r.key,"accent")
+            w.label:Show(r.text~=nil)
+            if r.text then caption(w.label,188*unit,0,250*unit,step-1,r.text,"text") end
+        end
+    end
+    for i=count+1,#self.rows do self.rows[i].bg:Show(false) end
+end
+
+function UIInventoryTetrisHelp:OnHide()
+    if self.state then self.state.help_dialog=nil end
+    self.state=nil
+end
+
+function UIInventoryTetrisHelp:close()
+    self:OnHide()
+    self:HideDialog()
+end
+
+function UIInventoryTetrisHelp:OnKeyboard(k,event)
+    local s=self.state
+    if s and event==ui_events.WINDOW_KEY_PRESSED and
+        (k==DIK_keys.DIK_ESCAPE or k==DIK_keys.MOUSE_1 or k==DIK_keys.MOUSE_2) then
+        -- The release must not reach a window, stack or loot cell below.
+        s.cancelled_key=k
+        self:close()
+    end
+    return true
+end
+
+function open(gui,s)
+    local d=gui.it_help_dialog or UIInventoryTetrisHelp()
+    gui.it_help_dialog=d
+    d:paint(s)
+    inventory_tetris_tooltip.hide(s)
+    d.state,s.help_dialog=s,d
+    d:ShowDialog(true)
+end

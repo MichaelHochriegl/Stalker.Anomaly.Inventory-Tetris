@@ -1,0 +1,134 @@
+; Section = grid, policy. Repeated letters form one rectangular compartment.
+; A dot is unusable. Plain WxH means one compartment.
+[containers]
+it_case_medical      = AABBB/AABBB/CCCDD/CCCDD, field_med
+it_case_ammo         = 4x3, ammo_tin
+it_case_ammo_large   = 6x4, ammo_crate
+it_case_food_small   = ABCCC/ABCCC, provisions
+it_case_food         = AAABBB/AAABBB/AAABBB/AAABBB, provisions_large
+it_case_weapon       = 6x4, gun_case
+it_case_weapon_large = 8x4, gun_case
+it_case_magazine     = AABBCC/AABBCC/AABBCC, magazines
+it_case_parts        = ABCD/EEEE/EEEE/FGHI/FGHI, parts
+it_case_hip          = AAB/AAC, hip
+it_hip_light         = AABC, hip_light
+it_hip_cartridge     = AABB/CCDD, hip_cartridge
+it_hip_trail         = AAAB/CCDE, hip_trail
+it_case_pistol       = AABBBCC/AADDDCC, pistol
+it_case_armor        = 4x6, armor
+it_case_docs         = 1x24, documents
+
+; Case section = eligible for marking, priority (0..1000).
+; Unlisted cases are manual. Preferred marks outrank Automatic marks.
+; Priority breaks ties after the preferences in interaction.ltx.
+[distribution]
+it_hip_light     = true, 10
+it_hip_cartridge = true, 10
+it_hip_trail     = true, 10
+it_case_ammo         = true, 100
+it_case_ammo_large   = true, 90
+it_case_medical      = true, 100
+it_case_magazine     = true, 100
+it_case_food_small   = true, 80
+it_case_food         = true, 80
+it_case_parts        = true, 80
+it_case_docs         = true, 100
+it_case_hip          = true, 10
+it_case_weapon       = false, 0
+it_case_weapon_large = false, 0
+it_case_pistol       = false, 0
+it_case_armor        = false, 0
+
+; Policy = filter, maximum contents in kg (0 = unlimited), objects per
+; stack (1 = individual), mode (auto = top up, manual = explicit merges).
+; Ammo limits count physical packs. Badges show their combined rounds.
+; A character's stacking rule in interaction.ltx takes precedence.
+; A limit above 1 only applies to items that may share a cell.
+; A native multi-object deposit must fit in full.
+[policies]
+field_med  = medical, 10, 99, auto
+ammo_tin   = ammo, 10, 99, auto
+ammo_crate = ammo, 18, 99, auto
+provisions = food, 10, 99, auto
+provisions_large = food, 15, 99, auto
+gun_case   = weapons, 0, 1, manual
+magazines  = mags, 15, 10, auto
+parts      = spares, 15, 999, auto
+hip           = belt_cargo, 3, 99, auto
+hip_light     = belt_cargo, 1.5, 99, auto
+hip_cartridge = belt_cargo, 3, 99, auto
+hip_trail     = belt_cargo, 3.5, 99, auto
+pistol     = weapons, 0, 1, manual
+armor      = clothing, 0, 1, manual
+documents  = papers, 0, 20, auto
+
+; Rigs need both this permission and a filter match. Other cases and
+; backpacks cannot be nested in cases. Previously stored items remain removable.
+[behavior_armor]
+allow_rigs = true
+
+; A files view requires a single column (1x1 through 1x24).
+; Each row holds one stack. Original item sizes apply outside the case.
+[behavior_documents]
+view = files
+stack_by = state
+withdraw = stack
+withdraw_shift = one
+
+; Optional [behavior_POLICY] for any policy above. Defaults are state,
+; stack, one, count. State stacks require matching native item state.
+; Section grouping is restricted to magazines or parts, selected by
+; display (magazine or condition). Withdraw exactly one from such groups.
+; Choices for one object are one (lowest ID), fullest, emptiest,
+; highest_condition or lowest_condition. Shift is sampled on mouse down.
+[behavior_magazines]
+stack_by = section
+withdraw = fullest
+withdraw_shift = emptiest
+display = magazine
+
+[behavior_parts]
+stack_by = section
+withdraw = highest_condition
+withdraw_shift = lowest_condition
+display = condition
+
+[behavior_hip]
+stack_by = state
+withdraw = stack
+withdraw_shift = one
+display = count
+
+; Match any positive entry. A minus sign denies a match even with *.
+; Selectors are kind, section or type (medical, ammo, weapon, magazine).
+; Cases always exclude protected items. Only allow_rigs permits rig children.
+[rules]
+belt_cargo = *, -type:magazine
+medical = type:medical
+ammo    = type:ammo, -type:magazine
+food    = kind:i_food, kind:i_drink, kind:i_mutant_raw, kind:i_mutant_cooked
+weapons = type:weapon
+general = *
+mags    = type:magazine
+spares  = kind:i_part
+clothing = kind:o_light, kind:o_medium, kind:o_heavy, kind:o_sci, kind:o_helmet, type:rig
+; The rescue frequency is per object. Red Flowers checks actor ownership.
+papers = kind:i_letter, -section:soulslike_rescuers_radio_frequency_note, -section:vasgen_lekha_letter, -section:vasgen_note_diary, -section:vasgen_note_photo, -section:vasgen_note_drawing, -section:vasgen_note_tree, -section:vasgen_note_soldier
+
+; Case section = may equip on the hip. False allows stowing only.
+; Hip models always exclude magazines and containers. Use grid policies
+; with state stacking. Distribution marks apply to stowed cases only.
+[hip_slot]
+it_case_hip = true
+it_hip_light = true
+it_hip_cartridge = true
+it_hip_trail = true
+
+; Disable a slot or model only after stowing the equipped pouch.
+; A worn grid remains visible for manual removal if disabled.
+[hip_equipment]
+enabled = true
+allow_loaded_swaps = true
+show_weight = true
+; Place Hip Pouch between Pockets and Wrist when the full row fits.
+compact = true

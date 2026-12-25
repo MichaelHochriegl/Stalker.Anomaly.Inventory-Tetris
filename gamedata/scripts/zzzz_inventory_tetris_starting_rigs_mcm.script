@@ -1,0 +1,184 @@
+-- Menu only. MCM calls on_mcm_load after loading the injector and its clients.
+-- Leave selection, point accounting, randomization and delivery to GAMMA.
+local installed,logging
+local function log(fmt,...)
+    if logging then printf("[Inventory Tetris] Starting rigs: "..fmt,...) end
+end
+
+local function read(ini,section)
+    local result={}
+    if ini:section_exist(section) then
+        for i=0,ini:line_count(section)-1 do
+            local ok,k,v=ini:r_line(section,i,"","")
+            if ok and k and v then result[k]=v:match("^%s*(.-)%s*$") end
+        end
+    end
+    return result
+end
+
+local function is_rig(sec)
+    return type(sec)=="string" and sec:match("^it_rig_[%w_]+$")
+end
+
+-- Check inherited DLTX entries as well as injector registrations. An empty
+-- faction/economy filter in the injector is a wildcard, never an opt-out.
+local function matches(filter,key)
+    return not filter or not next(filter) or filter[key]
+end
+
+local function reserved(api,entries,faction,level)
+    for key,value in pairs(entries) do
+        if is_rig(key) then
+            local cap=tonumber(value:match("^[^,]*,[^,]*,[^,]*,([^,]+)"))
+            if not cap or level<=cap then return true end
+        end
+    end
+    for key,list in pairs(api.loadout_items) do
+        if is_rig(key) then
+            for _,item in ipairs(list) do
+                if matches(item.faction,faction) and matches(item.economy,"st_econ_"..level) then
+                    return true
+                end
+            end
+        end
+    end
+end
+
+-- Reinit reuses hidden controls. Only count what OnStartGame would serialize.
+local function find(panel,section)
+    local n,cell=0,nil
+    for _,c in pairs(panel.cell) do
+        if c.section==section and c:IsShown() then
+            n=n+1+c:CountChilds()
+            cell=c
+        end
+    end
+    return n,cell
+end
+
+local function watch(menu,offers,sling,cost)
+    -- This spelling is the actual UICellContainer:TransferItem callback.
+    local previous=menu.On_CC_Trasfer
+    local reverting=false
+    local function swap(self,from,to,dest)
+        local choices=offers[self.selected_faction]
+        local starter=choices and choices[self.selected_economy]
+        if not starter or not ((from=="loadout" and to=="inventory")
+            or (from=="inventory" and to=="loadout")) then return end
+        local panels=self.CC
+        local n,chosen=find(panels[to],sling)
+        if n~=1 or chosen.indx~=dest or chosen.flags.value~=cost or find(panels[from],sling)~=0 then return end
+        local inv=panels.inventory
+        local count,free=find(inv,starter)
+        if to=="inventory" then
+            if count~=1 or free.flags.value~=0 then return end
+            local ok,err=pcall(inv.RemoveItem,inv,nil,starter)
+            if not ok then log("starter removal failed: %s",tostring(err)) end
+            if find(inv,starter)==0 then
+                -- TransferItem copies the item's flags to the new cell.
+                -- They are cleared on reset and never enter a save.
+                chosen.flags.it_replaced_rig=starter
+                return
+            end
+        else
+            if count~=0 or chosen.flags.it_replaced_rig~=starter then return end
+            local ok,err=pcall(inv.AddItem,inv,nil,starter,0)
+            if not ok then log("starter restoration failed: %s",tostring(err)) end
+            local restored,c=find(inv,starter)
+            if restored==1 then
+                c.flags.value=0
+                c.flags.value_str=game.translate_string("st_mm_new_game_points")..": 0"
+                chosen.flags.it_replaced_rig=nil
+                return
+            end
+        end
+        -- A rejected add/remove must not leave two rigs or take the last one.
+        -- Reverse only this selection using the same native points handler.
+        reverting=true
+        local ok,err=pcall(self.On_CC_Mouse1,self,to,dest)
+        reverting=false
+        log("reversing rejected swap (%s)",ok and "returned" or tostring(err))
+    end
+    function menu:On_CC_Trasfer(from,to,src,dest,sec,...)
+        if not reverting and sec==sling then
+            local ok,err=pcall(swap,self,from,to,dest)
+            if not ok then log("swap failed: %s",tostring(err)) end
+        end
+        if previous then return previous(self,from,to,src,dest,sec,...) end
+    end
+end
+
+-- The installed injector appends the provided table. Verify acceptance before
+-- offering an exchange, even when another injector client vetoes an entry.
+local function publish(api,entry)
+    local ok,err=pcall(api.add_item,entry)
+    if not ok then log("injector rejected %s: %s",entry.section,tostring(err)) end
+    for _,record in ipairs(api.loadout_items[entry.section] or {}) do
+        if rawequal(record,entry) then return true end
+    end
+    return false
+end
+
+local function register()
+    local cfg=ini_file([[inventory_tetris\starting_rigs.ltx]])
+    local settings=read(cfg,"settings")
+    logging=settings.logging=="true"
+    if settings.enabled~="true" then return end
+    local api=rawget(_G,"new_game_loadout_injector_mcm")
+    local host=rawget(_G,"ui_mm_faction_select")
+    local menu=host and host.UINewGame
+    if not (api and type(api.add_item)=="function" and type(api.loadout_items)=="table"
+        and type(api.loadout_removed_items)=="table" and menu and menu.LoadLoadout) then
+        log("loadout injector unavailable")
+        return
+    end
+    local layouts=read(ini_file([[inventory_tetris\rigs.ltx]]),"rigs")
+    local function valid(key)
+        return is_rig(key) and layouts[key] and ini_sys:section_exist(key) and not api.loadout_removed_items[key]
+    end
+    local entries=ini_file([[items\settings\new_game_loadouts.ltx]])
+    local sling,cost=settings.sling_section,tonumber(settings.sling_points)
+    local cells=utils_ui and utils_ui.UICellContainer
+    local paid=settings.allow_sling=="true" and valid(sling) and cost and cost>0 and cost%1==0
+        and menu.On_CC_Mouse1 and cells and cells.TransferItem and cells.Callback and cells.AddItem and cells.RemoveItem
+        and (not menu.On_CC_Trasfer or type(menu.On_CC_Trasfer)=="function")
+    local offers,watching={},false
+    for faction,starter in pairs(read(cfg,"factions")) do
+        local group=faction.."_loadout"
+        if valid(starter) and entries:section_exist(group) then
+            local existing=read(entries,group)
+            local levels={}
+            for level=1,3 do
+                if reserved(api,existing,faction,level) then
+                    log("%s economy %d already managed",faction,level)
+                else
+                    levels[#levels+1]="st_econ_"..level
+                end
+            end
+            if #levels>0 and publish(api,{section=starter,amount=1,points=0,faction=faction,
+                economy=levels,add_to_inventory=true}) then
+                log("%s issues %s",faction,starter)
+                if paid and starter~=sling then
+                    if not watching then
+                        watch(menu,offers,sling,cost)
+                        watching=true
+                    end
+                    if publish(api,{section=sling,amount=1,points=cost,faction=faction,
+                        economy=levels,add_to_inventory=false}) then
+                        offers[faction]={}
+                        for _,economy in ipairs(levels) do offers[faction][economy]=starter end
+                    end
+                end
+            end
+        else
+            log("skipped %s (%s)",faction,starter)
+        end
+    end
+end
+
+function on_mcm_load()
+    if installed then return end
+    installed=true
+    local ok,err=pcall(register)
+    if not ok then printf("[Inventory Tetris] Starting rigs registration failed: %s",tostring(err)) end
+end

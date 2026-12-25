@@ -1,0 +1,92 @@
+; Empty storage cases. The Field hip pouch belongs in hip_loot.ltx.
+; Restart after editing. Only fresh searches and random assignments qualify.
+[settings]
+corpses = true
+marked_stashes = true
+logging = false
+skip_existing_case = true
+
+; One roll out of 10000 shared with rigs, backpacks and both pouch families.
+; A case row must fit in the remaining space. Tier percentages total 100.
+;                chance, improvised, field, advanced, specialist
+[rates]
+novice       =    1, 100,  0,  0,  0
+trainee      =    1,  90, 10,  0,  0
+experienced  =    2,  75, 25,  0,  0
+professional =    3,  55, 40,  5,  0
+veteran      =    4,  40, 40, 20,  0
+expert       =    5,  25, 40, 35,  0
+master       =    7,  15, 30, 50,  5
+legend       =    9,  10, 25, 55, 10
+stash_common =   25,  45, 40, 15,  0
+stash_rare   =  100,  10, 25, 50, 15
+
+[aliases]
+army_npc = army
+greh_npc = greh
+
+; Relative weights per model. Missing or invalid rows forfeit the award.
+; Use case sections from containers.ltx with death_generic keep_items entries.
+[improvised]
+models   = it_case_ammo, it_case_food_small
+stalker  = 45, 55
+bandit   = 60, 40
+renegade = 45, 55
+csky     = 45, 55
+ecolog   = 20, 80
+freedom  = 60, 40
+dolg     = 80, 20
+army     = 80, 20
+killer   = 70, 30
+monolith = 80, 20
+greh     = 40, 60
+isg      = 75, 25
+stash    = 50, 50
+
+[field]
+models   = it_case_food, it_case_docs
+stalker  = 65, 35
+bandit   = 75, 25
+renegade = 80, 20
+csky     = 50, 50
+ecolog   = 25, 75
+freedom  = 55, 45
+dolg     = 45, 55
+army     = 50, 50
+killer   = 35, 65
+monolith = 55, 45
+greh     = 75, 25
+isg      = 25, 75
+stash    = 50, 50
+
+[advanced]
+models   = it_case_ammo_large, it_case_magazine, it_case_medical, it_case_pistol, it_case_parts, it_case_weapon
+stalker  = 15, 10, 20, 15, 35,  5
+bandit   = 10, 15, 10, 35, 25,  5
+renegade = 10, 10, 10, 30, 35,  5
+csky     = 10, 10, 30, 10, 35,  5
+ecolog   =  5,  5, 50,  5, 30,  5
+freedom  = 20, 25, 10, 10, 25, 10
+dolg     = 25, 30, 10, 10, 10, 15
+army     = 30, 25, 10,  5, 15, 15
+killer   = 15, 30, 15, 15, 10, 15
+monolith = 25, 25, 10, 10, 10, 20
+greh     = 15, 15, 15, 20, 30,  5
+isg      = 15, 25, 20, 10, 15, 15
+stash    = 15, 15, 20, 15, 20, 15
+
+[specialist]
+models   = it_case_weapon_large, it_case_armor
+stalker  = 45, 55
+bandit   = 60, 40
+renegade = 60, 40
+csky     = 40, 60
+ecolog   = 25, 75
+freedom  = 55, 45
+dolg     = 40, 60
+army     = 60, 40
+killer   = 65, 35
+monolith = 45, 55
+greh     = 45, 55
+isg      = 60, 40
+stash    = 50, 50

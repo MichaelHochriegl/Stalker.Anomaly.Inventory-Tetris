@@ -1,0 +1,6 @@
+# The package checks read source bytes directly, including line endings.
+* text=auto eol=lf
+*.dds binary
+*.png binary
+*.webm binary
+*.webp binary

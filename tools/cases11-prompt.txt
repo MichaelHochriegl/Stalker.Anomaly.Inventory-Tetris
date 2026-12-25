@@ -1,0 +1,7 @@
+Use case: product-mockup
+Asset type: ONE square transparent inventory sprite sheet, exactly FOUR closed field gear containers arranged in a perfectly separated two by two grid. Each item isolated, centered in its own quadrant, with generous fully transparent margins and gutters, no objects touching, no gridlines or borders.
+Top left: rectangular horizontal military olive metal magazine storage box, width 1.5 times height, dark latch, recessed handle and faded yellow stencil of three simple curved rifle magazine silhouettes on its front.
+Top right: weathered red-orange and charcoal mechanical spare parts toolbox, width 1.5 times height, steel latches on either side and white gear emblem on the front, heavy flat top handle.
+Bottom left: low and wide khaki canvas hip pouch twice as wide as high, dark zipper, broad webbing straps and matte black buckles. No loose straps.
+Bottom right: nearly square closed black polymer compact pistol hardcase with folded inset carrying handle, brass clasp details and subtle moulded ridges on the face.
+All four in consistent near-front product view with slightly visible top and right side. Accurate 3D catalog product renders, gritty Eastern European post-industrial outdoor gear, worn paint, metal seams, subtle edge wear. Silver daylight highlights, clear silhouettes readable as tiny icons on a dark game interface. Transparent background, no cast shadows outside objects. Just closed cases, no contents or weapons. No numbers, text, brands, lettering, humans, labels, floating icons or extra props.

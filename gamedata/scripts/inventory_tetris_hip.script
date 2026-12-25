@@ -1,0 +1,225 @@
+-- An equipped hip pouch owns a separate actor grid. Its private storage
+-- remains a case when stowed. Only receipt-confirmed swaps change the slot.
+local gear,layout,profiles=inventory_tetris_equipment,inventory_tetris_layout,inventory_tetris_profiles
+local bag,store,access=inventory_tetris_inventory,inventory_tetris_storage,inventory_tetris_access
+local tx,cases=inventory_tetris_transfer,inventory_tetris_cases
+local places,rebind
+
+function weight(key)
+    local total=0
+    if key then
+        for id,p in pairs(places()) do
+            if p.hip==key then
+                local o=level.object_by_id(id)
+                if o and o:section()==p.sec and bag.loose(o) then total=total+o:weight() end
+            end
+        end
+    end
+    return total
+end
+
+-- Check actual IDs even when adding to an occupied stack. A reposition or
+-- split within the same pouch already contributes its weight exactly once.
+function allows(it,ids,x,y,turned,key,objects)
+    local shell,current,policy=gear.hip()
+    if not shell or key~=current or not policy.wearable or not profiles.hip_config().enabled
+        or inventory_tetris_ground.protected(it.sec) or inventory_tetris_containers.kind(it.sec)
+        or it.mag or not policy.accepts(it.sec) or not layout.inside(policy.profile,it,x,y,turned)
+        then return false,"Cannot store that item on the hip." end
+    local saved,total,seen=places(),0,{}
+    local n,added,signature=#ids,0
+    for _,id in ipairs(ids) do
+        local obj=objects and objects[id] or level.object_by_id(id)
+        local kg,why=cases.cargo_weight(policy,obj,id,it.sec)
+        if not kg then return false,why end
+        if seen[id] or access.consuming(id,it.sec) then return false,"Item changed or in use." end
+        seen[id]=true
+        local sig=cases.stack_key(policy,obj)
+        if #ids>1 and (not sig or (signature and sig~=signature)) then return false,"Separate the stack first." end
+        signature=sig
+        local p=saved[id]
+        if not (p and p.hip==key and p.sec==it.sec and bag.loose(obj)) then
+            added=added+kg
+        end
+    end
+    for id,p in pairs(saved) do
+        if p.hip==key then
+            local obj=level.object_by_id(id)
+            if obj and obj:section()==p.sec and bag.loose(obj) then
+                total=total+obj:weight()
+                if not seen[id] and p.x==x and p.y==y and p.sec==it.sec then n=n+1 end
+            end
+        end
+    end
+    if n>policy.stack_limit then return false,"Stack full." end
+    if added>0 and not cases.within_limit(policy,total+added) then return false,"Hip pouch weight limit exceeded." end
+    return true
+end
+
+local function identity(j)
+    local c=j.context
+    local function valid(link,key)
+        return not link or store.mount_matches(link.id,link.sec,key)
+    end
+    return valid(j.old,c.before) and valid(j.new,c.after) and gear.hip_key()==c.before
+end
+
+local function contents(link,batch,items)
+    if not link then assert(not next(batch),"missing hip shell") return 0 end
+    local policy=assert(profiles.hip(link.sec))
+    local kg,occupied=0,{}
+    for id,p in pairs(batch) do
+        local obj=items[id]
+        assert(obj and obj:section()==p.sec and not access.consuming(id,p.sec)
+            and not p.mount and not store.record(id) and not inventory_tetris_containers.kind(p.sec)
+            and not inventory_tetris_ground.protected(p.sec)
+            and policy.accepts(p.sec),"hip cargo changed")
+        local w,h=bag.footprint(p.sec,p)
+        assert(w==p.w and h==p.h and layout.inside(policy.profile,p,p.x,p.y,p.rotated),"invalid hip placement")
+        kg=kg+assert(cases.cargo_weight(policy,obj,id,p.sec))
+        local sig=cases.stack_key(policy,obj)
+        w,h=layout.size(p,p.rotated)
+        for y=p.y,p.y+h-1 do
+            for x=p.x,p.x+w-1 do
+                local ix=(y-1)*policy.profile.cols+x
+                local cell=occupied[ix]
+                if cell then
+                    assert(sig and cell.sig==sig and cell.x==p.x and cell.y==p.y
+                        and cell.rotated==p.rotated and cell.n<policy.stack_limit,"invalid hip stack")
+                    cell.n=cell.n+1
+                else occupied[ix]={sig=sig,n=1,x=p.x,y=p.y,rotated=p.rotated} end
+            end
+        end
+    end
+    assert(cases.within_limit(policy,kg),"hip pouch overweight")
+    return kg
+end
+
+local function validate(j,items,packed)
+    assert(identity(j),"hip pouch changed")
+    contents(j.old,j.outgoing,items)
+    contents(j.new,j.incoming,packed)
+    j.pending_mount={}
+end
+
+local function confirm(j,items)
+    assert(identity(j) and not access.magazine_busy(),"hip equipment changed")
+    for id in pairs(j.incoming) do assert(items[id] and bag.loose(items[id]),"hip item entered a slot") end
+    contents(j.new,j.incoming,items)
+    return true
+end
+
+local function finish(j,outcome)
+    local saved=places()
+    if outcome=="rollback" then
+        local r=j.old and store.record(j.old.id)
+        if r and r.box==j.old.box and r.key==j.old.key then store.retire(r) end
+        if not j.started then return end
+    end
+    for id in pairs(j.outgoing) do saved[id]=nil end
+    for id in pairs(j.incoming) do saved[id]=nil end
+    if outcome=="partial" or not identity(j) then
+        gear.wear_hip(nil)
+        tx.hold_for_review()
+        access.diagnostic("Hip pouch transfer interrupted. Check both cases and loose inventory.")
+    else
+        local commit=outcome=="commit"
+        local link,batch,key=j.old,j.outgoing,j.context.before
+        if commit then
+            link,batch,key=j.new,j.incoming,j.context.after
+            if j.old then saved[j.old.id]=j.context.destination end
+        end
+        gear.wear_hip(link and {id=link.id,sec=link.sec,key=key})
+        if link then
+            saved[link.id]=nil
+            for id,p in pairs(layout.snapshot(batch)) do
+                local obj=level.object_by_id(id)
+                if obj and obj:section()==p.sec and bag.loose(obj) then
+                    p.hip,p.manual,p.rig,p.pocket=key,true,false,false
+                    saved[id]=p
+                end
+            end
+        end
+    end
+    rebind()
+end
+
+function accepts(obj)
+    local policy=obj and profiles.hip(obj:section())
+    if not policy or not policy.wearable or not profiles.hip_config().enabled then return false end
+    local r=store.record(obj:id())
+    return not r or (not profiles.storage_policy(obj:section(),r).legacy
+        and not r.awaiting and not r.arrivals and not r.forward and store.intact(r))
+end
+
+-- Test the old shell in the space actually freed by the new one. Passing
+-- the live grid item as the exception lets a larger pouch use adjacent cells.
+local function landing(board,old,incoming,dest)
+    local src
+    if incoming then
+        for _,it in ipairs(board.items) do
+            if it.ids[1]==incoming:id() and #it.ids==1 then src=it;break end
+        end
+        if not src or layout.location(src) then return end
+    end
+    if not old then return true end
+    local w,h=bag.footprint(old:section())
+    local it={sec=old:section(),container=true,w=w,h=h}
+    local function fit(x,y,turned)
+        if x and layout.fits(board,it,x,y,turned,false) then
+            return {sec=it.sec,x=x,y=y,w=w,h=h,manual=true,rotated=turned}
+        end
+    end
+    if dest then return fit(dest.x,dest.y,dest.rotated) end
+    if src and not src.excess then
+        it.ignore=src
+        local p=fit(src.x,src.y,src.rotated) or fit(src.x,src.y,not src.rotated)
+        if p then return p end
+    end
+    for _,rot in ipairs({false,true}) do
+        local x,y=layout.vacancy(board,it,rot,false)
+        if x then return fit(x,y,rot) end
+    end
+end
+
+function change(cc,s,obj,dest)
+    if s.partial or s.staged or s.dirty or s.syncing or tx.busy() or cc.sorter or cc.deferred
+        or bag.initializing(cc.owner) or access.wait_for_magazine() then return false end
+    local old,key=gear.hip()
+    if (not old and gear.hip_saved()) or (not old and not obj)
+        or (obj and (not accepts(obj) or inventory_tetris_containers.locked(obj:id()))) then return false end
+    local items,stable=bag.snapshot()
+    if not bag.current(s,items,stable) or s.board.hip.hip_key~=key then return false end
+    local target=landing(s.board,old,obj,dest)
+    if not target then access.notice("Make room in the backpack for the hip pouch.") return false end
+    local batch={}
+    for _,it in ipairs(s.board.items) do
+        if it.hip then
+            for _,id in ipairs(it.ids) do
+                if it.hip~=key or not items[id] or (cc.owner.Cond_NotQuest and
+                    not cc.owner:Cond_NotQuest(items[id],"actor_bag")) then return false end
+            end
+            layout.remember(batch,it)
+        end
+    end
+    if old and obj and not profiles.hip_config().allow_loaded_swaps and
+        (next(batch) or store.count(obj:id())>0) then return false end
+    for _,p in pairs(batch) do p.hip=nil end
+    local ctx={before=key,destination=old and target or nil}
+    if obj then
+        local ok,k=pcall(store.mark_mount,obj:id())
+        if not ok then return false end
+        ctx.after=k
+    end
+    local ok,reason=tx.exchange("hip",old,obj,layout.snapshot(batch),ctx)
+    if not ok then access.notice(reason) return false end
+    s.review,s.syncing=nil,true
+    inventory_tetris_view.end_review(s)
+    return true
+end
+
+function start(get,bind)
+    places,rebind=get,bind
+    tx.register("hip",{storage_kind="case",issued=inventory_tetris_pouches.issued,validate=validate,
+        before_store=function() end,confirm=confirm,finish=finish,identity=identity})
+end

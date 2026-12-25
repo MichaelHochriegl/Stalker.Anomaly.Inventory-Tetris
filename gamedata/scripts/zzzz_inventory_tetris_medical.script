@@ -1,0 +1,16 @@
+-- itms_manager registers the function by value in on_game_start. Install
+-- after the EFTH / FDDA script definitions, before callback registration.
+local manager=itms_manager
+local base=manager and manager.actor_on_item_before_use
+if base then
+    manager.actor_on_item_before_use=function(obj,flags,...)
+        if inventory_tetris_access.deny_use(obj,flags) then return end
+        return base(obj,flags,...)
+    end
+end
+
+function on_game_start()
+    if not base then
+        RegisterScriptCallback("actor_on_item_before_use",inventory_tetris_access.deny_use)
+    end
+end

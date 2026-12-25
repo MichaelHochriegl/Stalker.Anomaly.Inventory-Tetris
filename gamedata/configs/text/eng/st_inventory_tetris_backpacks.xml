@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_it_pack_runner"><text>Runner backpack</text></string>
+    <string id="st_it_pack_runner_desc"><text>A light daypack with two short side pockets. Split your gear between the two square-ended bays and you can carry a pair of rifles without letting them knock together.</text></string>
+    <string id="st_it_pack_forager"><text>Forager backpack</text></string>
+    <string id="st_it_pack_forager_desc"><text>An old canvas sack with three deep pockets under a drawstring. A weapon case slides in on end. A long rifle will have to ride on your shoulder.</text></string>
+    <string id="st_it_pack_courier"><text>Courier backpack</text></string>
+    <string id="st_it_pack_courier_desc"><text>Two leather straps fasten a long sleeve across the top. Two separate bays underneath keep the rest of the load from shifting on the run.</text></string>
+    <string id="st_it_pack_trapper"><text>Trapper backpack</text></string>
+    <string id="st_it_pack_trapper_desc"><text>Sewn for long days on the trail. Six short compartments keep small bundles apart. A tall sleeve on each side takes a rifle or a long case.</text></string>
+    <string id="st_it_pack_orderly"><text>Orderly backpack</text></string>
+    <string id="st_it_pack_orderly_desc"><text>A field medic's pack with nine separate pockets sized for medical cases. Four larger bays sit above them, with two flat sleeves underneath.</text></string>
+    <string id="st_it_pack_freighter"><text>Freighter backpack</text></string>
+    <string id="st_it_pack_freighter_desc"><text>An aluminium frame takes the strain of a heavy load. Six narrow channels run the whole height of the pack. Each is just wide enough to take a folded assault rig.</text></string>
+    <string id="st_it_pack_marksman"><text>Marksman backpack</text></string>
+    <string id="st_it_pack_marksman_desc"><text>A tall pack built around three long sleeves. The taper leaves little space for broad equipment, but there is room on each side for a second load of supplies.</text></string>
+</string_table>

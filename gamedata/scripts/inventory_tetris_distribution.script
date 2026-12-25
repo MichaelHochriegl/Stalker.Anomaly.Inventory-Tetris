@@ -1,0 +1,334 @@
+-- Double-click and Take All use this menu queue. Unsent work is
+-- transient. Once dispatched the ordinary cargo journal owns recovery.
+local config=inventory_tetris_profiles.distribution_config
+local boxes,store=inventory_tetris_containers,inventory_tetris_storage
+local tx,access=inventory_tetris_transfer,inventory_tetris_access
+local queue
+
+function pending() return queue~=nil end
+
+function status()
+    local q=queue
+    if q then
+        return string.format("filing %s #%d stored=%d remaining=%d loose=%d skipped=%d",
+            q.kind,q.source,q.stored,#q.groups-q.index+1,#q.loose,q.skipped)
+    end
+    return inventory_tetris_pickups.status()
+end
+
+local function deadline()
+    return time_global()+inventory_tetris_profiles.loot_config().pickup_timeout_ms+config().target_wait_ms
+end
+
+function eligible(sec)
+    local policy=inventory_tetris_profiles.case(sec)
+    return config().enabled and policy and policy.priority and not inventory_tetris_ground.protected(sec)
+end
+
+function marker(id,sec)
+    if not config().show_markers or not eligible(sec) then return "" end
+    local mode=store.route(id,sec)
+    return mode=="preferred" and "P" or mode=="automatic" and "A" or ""
+end
+
+function assign(s,id,sec,mode)
+    if queue or tx.busy() or not eligible(sec) then return end
+    if not store.mark_route(id,sec,mode) then access.notice("Case unavailable.") return end
+    -- A route changes the shell badge only. Unknown or overlapping
+    -- changes still go through the normal membership and placement pass.
+    if s.live and s.board and not (s.dirty or s.partial or s.review or s.route_refresh) then
+        s.route_refresh={id=id,sec=sec}
+    else
+        s.dirty=true
+    end
+    for _,w in ipairs(s.windows or {}) do w.board=nil end
+    access.notice("Loot destination    "..mode)
+    return true
+end
+
+function cancel()
+    local q=queue
+    queue=nil
+    if q then boxes.release_targets(q.targets) end
+end
+
+-- Called once by the transfer service. A restored job has no menu queue.
+function finished(stamp,ok)
+    local q=queue
+    if q and q.active==stamp then
+        q.active=nil
+        q.failed=not ok
+        if ok then q.stored=q.stored+#q.groups[q.index].ids end
+        q.index=q.index+1
+        q.deadline=deadline()
+    end
+end
+
+local function partner(gui,q)
+    if not gui or not gui:IsShown() or not db.actor:alive() or gui.npc_id~=q.source
+        or (gui.possible_kind and not gui.possible_kind.s_all)
+        or (game.only_movekeys_allowed and game.only_movekeys_allowed()) then return false end
+    local kind,npc,key=inventory_tetris_external.classify(gui,q.source)
+    return kind==q.kind and npc and npc:section()==q.sec and key==q.key
+end
+
+-- After a stack leader leaves, the UI can promote another member to
+-- the same index. Validate each ID against the live cell and both owners.
+function visible(gui,id,sec)
+    local src=gui.CC.npc_bag
+    local ci=src and src.cell[src.indx_id[id]]
+    if not ci or not ci.area or not ci:IsShown() or not src:IsShown() or src.sorter or src.deferred
+        or (ci.ID~=id and not (ci.childs and ci.childs[id])) or (sec and sec~=ci.section)
+        or inventory_tetris_loot.hidden(gui.npc_id,id) or boxes.locked(id) then return end
+    local obj,se=level.object_by_id(id),alife_object(id)
+    local p=obj and obj:parent()
+    if not p or p:id()~=gui.npc_id or obj:section()~=ci.section or not se
+        or se.parent_id~=gui.npc_id or se:section_name()~=ci.section then return end
+    return obj,ci
+end
+
+local function source_items(gui,q,it)
+    local objects={}
+    for _,id in ipairs(it.ids) do
+        local obj,ci=visible(gui,id,it.sec)
+        if not obj or not inventory_tetris_inventory.same_area(ci,it) then return end
+        objects[id]=obj
+    end
+    return {objects=objects,kind=q.kind,source=q.source}
+end
+
+local function matches(targets,sec)
+    if boxes.kind(sec) or inventory_tetris_ground.protected(sec) then return false end
+    for _,target in ipairs(targets) do
+        if inventory_tetris_profiles.case(target.sec).accepts(sec) then return true end
+    end
+    return false
+end
+
+function source(gui,cfg)
+    local kind,npc,key=inventory_tetris_external.classify(gui,gui.npc_id)
+    if (kind=="release" and cfg.from_quick_release) or (kind=="corpse" and cfg.from_corpses)
+        or (kind=="stash" and cfg.from_stashes) then return kind,npc,key end
+end
+
+local function begin(gui,index)
+    if queue then return true end
+    inventory_tetris_pickups.clear_hover()
+    local cfg=config()
+    local all=index==nil
+    if not cfg.enabled or gui.mode~="loot"
+        or (all and (not cfg.take_all or (cfg.ctrl_bypass_take_all and gui.holding_ctrl)))
+        or (not all and (not cfg.double_click or (cfg.shift_bypass_double_click and gui.holding_shift))) then return end
+    local cc,src=gui.CC.actor_bag,gui.CC.npc_bag
+    local s=cc and cc.inventory_tetris_state
+    if not s or not s.live or not s.options.distribution or not s.board or s.partial or not src or not gui.Cond_Move
+        or not gui.Action_Move or not gui.Item_On_Mode or not gui:Item_On_Mode("move","npc_bag") then return end
+    local kind,npc,key=source(gui,cfg)
+    if not kind then return end
+    local targets=boxes.destinations(s,cfg,kind=="release")
+    if #targets==0 then return end
+    local q={source=npc:id(),kind=kind,key=key,sec=npc:section(),targets=targets,
+        groups={},loose={},selected={},index=1,stored=0,skipped=0}
+    if not partner(gui,q) or tx.busy() or access.magazine_busy() or s.syncing or s.dirty or s.incomplete
+        or inventory_tetris_inventory.initializing(gui) or src.sorter or src.deferred then
+        access.notice("Wait for the inventory to refresh.")
+        return true
+    end
+    -- Ctrl explicitly requests an atomic native stack. Take All can
+    -- distribute individual members across different cases as each fills.
+    local function add(ids)
+        local _,ci=visible(gui,ids[1])
+        if not ci then return end
+        local it=inventory_tetris_loot.from_cell(ci,ids)
+        if not source_items(gui,q,it) then return end
+        if (all or #ids>1) and store.guarded_stack(it,"bulk") then return end
+        for _,id in ipairs(ids) do q.selected[id]=true end
+        local list=matches(targets,it.sec) and not store.guarded_stack(it,"automatic") and q.groups or q.loose
+        list[#list+1]=it
+    end
+    if all then
+        if not next(src.indx_id) then return end -- preserve empty-stash actions
+        for id in pairs(src.indx_id) do add({id}) end
+        local function by_id(a,b) return a.ids[1]<b.ids[1] end
+        table.sort(q.groups,by_id)
+        table.sort(q.loose,by_id)
+    else
+        local ci=src.cell[index]
+        if not ci or not ci.ID then return end
+        local ids={ci.ID}
+        if gui.holding_ctrl then
+            for id in pairs(ci.childs or {}) do
+                if type(id)=="number" and id~=ci.ID then ids[#ids+1]=id end
+            end
+            table.sort(ids)
+        end
+        add(ids)
+    end
+    if not next(q.selected) then return true end
+    if #q.groups==0 and not all and #q.loose[1].ids==1 then return end
+    if kind=="release" and all then inventory_tetris_release.request(q.source) end
+    s.review=nil
+    inventory_tetris_view.end_review(s)
+    if cfg.show_summary and #q.groups>1 then
+        access.notice(string.format("Filing loot    0 / %d",#q.groups))
+        q.next_notice=time_global()+1200
+    end
+    q.deadline=deadline()
+    queue=q
+    return true
+end
+
+local function authorize(gui,q,it)
+    for _,id in ipairs(it.ids) do
+        local obj=visible(gui,id,it.sec)
+        if not obj or not gui:Cond_Move(obj,"npc_bag",nil,"actor_bag") then return end
+        if queue~=q or not partner(gui,q) then return end
+    end
+    return source_items(gui,q,it)
+end
+
+local function dispatch(gui,q,it,routed)
+    for _,id in ipairs(it.ids) do
+        if queue~=q or not partner(gui,q) or (routed and not tx.collecting(id)) then return false end
+        local obj=visible(gui,id,it.sec)
+        if not obj then return false end
+        inventory_tetris_loot.forget(id)
+        gui:Action_Move(obj,"npc_bag")
+    end
+    return true
+end
+
+local function step(cc,s,q)
+    local gui,cfg=cc.owner,config()
+    if tx.busy() then return end
+    if q.active then cancel() return end
+    if q.failed or not partner(gui,q) or s.partial or not s.options.distribution then cancel() return end
+    if s.dirty or s.syncing or s.incomplete or access.magazine_busy() or gui.item_in_hold then return end
+    local it=q.groups[q.index]
+    if it then
+        local now=time_global()
+        if q.next_notice and now>=q.next_notice then
+            access.notice(string.format("Filing loot    %d / %d",q.index-1,#q.groups))
+            q.next_notice=now+1200
+        end
+        local loot=source_items(gui,q,it)
+        local target,why
+        if loot then
+            target,why=boxes.file_loot(cc,s,q.targets,it,loot,cfg,nil,true)
+            if why=="waiting" then
+                q.wait=q.wait or now+cfg.target_wait_ms
+                if now<q.wait then return end
+            end
+            if target==nil then cancel() access.notice(why) return end
+        end
+        q.wait=nil
+        q.deadline=deadline()
+        if target then
+            loot=authorize(gui,q,it)
+            if loot then
+                local ok,reason=boxes.file_loot(cc,s,q.targets,it,loot,cfg,target,false)
+                if not ok then cancel() access.notice(reason or "Loot changed.") return end
+                q.active=target.stamp
+                if not dispatch(gui,q,it,true) then cancel() end
+                return
+            end
+        elseif loot then
+            q.loose[#q.loose+1]=it
+        end
+        if not loot then q.skipped=q.skipped+#it.ids end
+        q.index=q.index+1
+        return
+    end
+    -- Send ordinary pickups last. Native equipment changes and stack
+    -- merges cannot invalidate the actor snapshot of a preceding job.
+    local sent=0
+    for _,group in ipairs(q.loose) do
+        if queue~=q or not partner(gui,q) then cancel() return end
+        if authorize(gui,q,group) and dispatch(gui,q,group,false) then sent=sent+#group.ids
+        else q.skipped=q.skipped+#group.ids end
+    end
+    cancel()
+    s.dirty=true
+    if cfg.show_summary then
+        access.notice(string.format("Stored %d    Normal pickup %d    Skipped %d",q.stored,sent,q.skipped))
+    end
+end
+
+function update(cc,s)
+    if not queue then return end
+    local ok,why=pcall(step,cc,s,queue)
+    if not ok then
+        cancel()
+        printf("[Inventory Tetris] Automatic distribution stopped (%s)",tostring(why))
+        access.notice("Loot changed. Check both inventories.")
+    end
+end
+
+-- Never replay the original UI gesture on error. An exception in a
+-- third-party filter must not bypass an item veto or trigger Take All.
+local function claim(gui,index)
+    local ok,result=pcall(begin,gui,index)
+    if ok then return result end
+    cancel()
+    printf("[Inventory Tetris] Automatic loot selection failed (%s)",tostring(result))
+    access.notice("Loot unavailable. Reopen the inventory.")
+    return true
+end
+
+local installed={}
+local function install()
+    local ui=ui_inventory and ui_inventory.UIInventory
+    if not ui then return end
+    local take=ui.LMode_TakeAll
+    if take and not installed.all then
+        installed.all=true
+        ui.LMode_TakeAll=function(gui,...)
+            if store.private(gui.npc_id) or claim(gui) then return true end
+            return inventory_tetris_inventory.bulk_action(gui,take,...)
+        end
+    end
+    local click=ui.On_CC_Mouse1_DB
+    if click and not installed.click then
+        installed.click=true
+        ui.On_CC_Mouse1_DB=function(gui,bag,index,...)
+            if gui.mode=="loot" and store.private(gui.npc_id) then return true end
+            if gui.mode=="loot" and index and (bag=="npc_bag" or bag=="actor_bag") and access.active() then
+                local cc=gui.CC[bag]
+                local ci=cc and cc.cell[index]
+                if ci and (store.guarded(ci.ID,"quick")
+                    or (gui.holding_ctrl and inventory_tetris_inventory.guarded_cell(ci,"quick"))) then
+                    access.notice("Locked. Drag manually or unlock first.")
+                    return true
+                end
+            end
+            if bag=="npc_bag" and index and claim(gui,index) then return true end
+            return click(gui,bag,index,...)
+        end
+    end
+end
+
+function start()
+    install()
+    inventory_tetris_pickups.start()
+    RegisterScriptCallback("actor_on_first_update",install)
+    RegisterScriptCallback("load_state",function() queue=nil end)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        local q=queue
+        if not q or not se then return end
+        if q.source==se.id or q.selected[se.id] then cancel() return end
+        for _,target in ipairs(q.targets) do
+            for _,link in ipairs(target.path) do
+                if link.id==se.id or link.box==se.id then cancel() return end
+            end
+        end
+    end)
+    RegisterScriptCallback("actor_on_update",function()
+        local q=queue
+        if not q then return end
+        if (q.active and not tx.busy()) or not partner(ui_inventory.GUI,q) then cancel()
+        elseif not q.active and time_global()>q.deadline then
+            cancel()
+            access.notice("Loot distribution timed out. Check both inventories.")
+        end
+    end)
+end

@@ -1,0 +1,179 @@
+-- Optional Wearable Devices adapter. WD alone owns attachments, modules,
+-- power, remembered device IDs and save state. Never write these to our save.
+local sockets={"bracer","forearm","wrist"}
+local places
+function start(get_places) places=get_places end
+
+function config()
+    local style=inventory_tetris_profiles.field()
+    if not style or not style.wrist.enabled then return end
+    local b,d=rawget(_G,"d_bracer"),rawget(_G,"wd_slots")
+    if b and d and b.get_worn_object and b.get_worn_id and b.is_bracer_section
+        and b.wear and b.take_off and d.get_slot_of and d.get_mounted
+        and d.get_mounted_object and d.can_mount and d.mount and d.unmount then
+        return style.wrist
+    end
+end
+
+function slot(sec)
+    if not sec or not config() then return end
+    if d_bracer.is_bracer_section(sec) then return "bracer" end
+    local k=wd_slots.get_slot_of(sec)
+    if k=="forearm" or k=="wrist" then return k end
+end
+
+-- A stale ID can point to another tier or even another device on the
+-- same mount. WD's saved section is authoritative during reconciliation.
+local function resolve(k,only)
+    if not (db and db.actor) then return end
+    local id,spec
+    if k=="bracer" then id=d_bracer.get_worn_id()
+    else
+        spec=wd_slots.get_mounted(k)
+        if not spec or not spec.get_id then return end
+        id=spec.get_id()
+    end
+    if not id or (only and only~=id) then return end
+    local o
+    if spec then o=wd_slots.get_mounted_object(k)
+    else o=d_bracer.get_worn_object() end
+    o=o or level.object_by_id(id)
+    if not o or o:id()~=id or slot(o:section())~=k then return end
+    if spec and spec.get_section and spec.get_section()~=o:section() then return end
+    local parent=o:parent()
+    if parent and parent:id()==db.actor:id() then return o end
+end
+
+function object(k)
+    if config() then return resolve(k) end
+end
+
+-- Read WD again on every inventory rebuild or handover. Never cache an
+-- object across frames. Check section as well as ID after a dropped item.
+function mark(equipped)
+    if not config() then return false end
+    local ids={}
+    for i,k in ipairs(sockets) do
+        local o=resolve(k)
+        local id=o and o:id()
+        ids[i]=id or 0
+        if id and equipped then equipped[id]=true end
+    end
+    return table.concat(ids,"/")
+end
+
+function worn(id)
+    if not id or not config() then return false end
+    for _,k in ipairs(sockets) do
+        if resolve(k,id) then return true end
+    end
+    return false
+end
+
+function accepts(k,obj)
+    if not obj or slot(obj:section())~=k then return false end
+    if k=="bracer" then return true end
+    return wd_slots.can_mount(obj:section())==true
+end
+
+-- Reserve all displaced objects together, without moving existing stacks.
+-- A swap may use the incoming device's old footprint. Prefer the actual
+-- drop square when dragging out, then use an available backpack square.
+local function reserve(board,incoming,old,k,col,row,where)
+    local layout=inventory_tetris_layout
+    local grid={cols=board.cols,rows=board.rows,capacity=board.capacity,used=0,map=board.map,cells={}}
+    for y=1,board.rows do
+        local r={}
+        grid.cells[y]=r
+        for x,item in pairs(board.cells[y] or {}) do
+            if item.ids[1]~=incoming then r[x]=item; grid.used=grid.used+1 end
+        end
+    end
+    local out={}
+    for _,obj in ipairs(old) do
+        local sec=obj:section()
+        local w,h=inventory_tetris_inventory.footprint(sec)
+        local it={sec=sec,w=w,h=h,manual=true}
+        if col and slot(sec)==k then
+            if where~="pocket" and where~=true and where~=false then return end
+            if not layout.fits(board,it,col,row,false,where) then return end
+            it.x,it.y,it.rig,it.pocket=col,row,where==true,where=="pocket"
+        else
+            it.x,it.y=layout.vacancy(grid,it,false,false)
+            if not it.x then
+                it.rotated=true
+                it.x,it.y=layout.vacancy(grid,it,true,false)
+            end
+            if not it.x then return end
+        end
+        if not inventory_tetris_layout.location(it) then
+            local w,h=layout.size(it,it.rotated)
+            for y=it.y,it.y+h-1 do
+                for x=it.x,it.x+w-1 do grid.cells[y][x]=it end
+            end
+            grid.used=grid.used+w*h
+        end
+        out[obj:id()]=it
+    end
+    return out
+end
+
+function change(cc,s,k,obj,col,row,where)
+    local inv,access=inventory_tetris_inventory,inventory_tetris_access
+    if not config() or s.partial or s.window or s.syncing or s.dirty or cc.owner.update_info
+        or cc.owner.tg_info or inventory_tetris_transfer.busy() or access.wait_for_magazine()
+        or not inv.current(s,inv.snapshot()) then
+        access.notice("Close storage and open a stable All view first.")
+        return false
+    end
+    local id=obj and obj:id()
+    if id and (not accepts(k,obj) or not inv.loose(obj) or s.members[id]~=obj:section()) then
+        access.notice("Check device compatibility and equip a bracer for Promin.")
+        return false
+    end
+    local prior=object(k)
+    if not prior and not id then return false end
+    local old={}
+    if prior then old[1]=prior end
+    if not id and k=="bracer" then
+        -- WD detaches every non-bare attachment. The patch already
+        -- occupies a normal inventory cell and needs no extra slot.
+        for _,name in ipairs({"forearm","wrist"}) do
+            local spec=wd_slots.get_mounted(name)
+            if spec and not spec.bare then
+                local device=object(name)
+                if not device then return false end
+                old[#old+1]=device
+            end
+        end
+    end
+    local out=reserve(s.board,id,old,k,col,row,where)
+    if not out then access.notice("Free space for the removed devices first.");return false end
+    local function mount(item)
+        if k=="bracer" then return d_bracer.wear(item) end
+        return wd_slots.mount(item,true)
+    end
+    local ok=pcall(function()
+        if obj then mount(obj)
+        elseif k=="bracer" then d_bracer.take_off()
+        else wd_slots.unmount(k) end
+    end)
+    local now=object(k)
+    local done=ok and (now and now:id() or nil)==id
+    if not done then
+        if prior and not now then pcall(mount,prior) end
+        access.notice("Wearable Devices could not complete the change.")
+    end
+    local saved=places()
+    for restored,p in pairs(out) do
+        if not worn(restored) then saved[restored]=p end
+    end
+    for _,name in ipairs(sockets) do
+        local mounted=object(name)
+        if mounted then saved[mounted:id()]=nil end
+    end
+    s.review=nil
+    inventory_tetris_view.end_review(s)
+    s.dirty=true
+    return done
+end

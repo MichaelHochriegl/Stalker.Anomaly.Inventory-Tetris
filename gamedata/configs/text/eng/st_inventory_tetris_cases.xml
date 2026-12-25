@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_it_case_medical"><text>Medical case</text></string>
+    <string id="st_it_case_medical_desc"><text>Four compartments for medicine and first aid supplies. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_ammo"><text>Ammo box</text></string>
+    <string id="st_it_case_ammo_desc"><text>A steel tin for loose ammunition. Magazines must be carried separately. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_ammo_large"><text>Large ammo box</text></string>
+    <string id="st_it_case_ammo_large_desc"><text>A reinforced crate for loose ammunition. Magazines must be carried separately. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_food_small"><text>Small food box</text></string>
+    <string id="st_it_case_food_small_desc"><text>Two bottle slots and a separate compartment for provisions. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_food"><text>Food box</text></string>
+    <string id="st_it_case_food_desc"><text>Twin compartments for food, drinks and meat. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_weapon"><text>Weapon case</text></string>
+    <string id="st_it_case_weapon_desc"><text>A padded hard case for individual weapons. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_weapon_large"><text>Large weapon case</text></string>
+    <string id="st_it_case_weapon_large_desc"><text>A long hard case with space for rifles. Each weapon takes its own space. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_magazine"><text>Magazine box</text></string>
+    <string id="st_it_case_magazine_desc"><text>Three separate 2x3 compartments for detachable magazines. Holds up to 15 kg. Check the round count on each magazine before moving it into your rig. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_parts"><text>Parts box</text></string>
+    <string id="st_it_case_parts_desc"><text>Separate compartments for spare parts. Check the condition shown on each part. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_hip"><text>Field hip pouch</text></string>
+    <string id="st_it_case_hip_desc"><text>A square compartment and two small pockets. Equip in HIP POUCH for direct access to loose rounds and supplies. Magazines and other containers are excluded.</text></string>
+    <string id="st_it_case_pistol"><text>Pistol case</text></string>
+    <string id="st_it_case_pistol_desc"><text>A compact hard case with two 2x2 pockets and two 3x1 slots for longer sidearms. Right-click in your inventory to open. Contents add to carried weight.</text></string>
+    <string id="st_it_case_armor"><text>Armor case</text></string>
+    <string id="st_it_case_armor_desc"><text>For outfits, masks, helmets and stowed rigs. Loaded rigs keep their contents. All stored gear counts toward carried weight. Right-click to open.</text></string>
+    <string id="st_it_case_docs"><text>Documents case</text></string>
+    <string id="st_it_case_docs_desc"><text>File ordinary papers by name. Shift-drag to take one. Withdraw papers before reading them. Protected documents stay with you. Right-click to open.</text></string>
+    <string id="st_it_hip_light"><text>Light hip pouch</text></string>
+    <string id="st_it_hip_light_desc"><text>A light zip pouch with room for one ammunition stack and two small supplies. Equip in HIP POUCH for direct access to loose rounds and supplies. Magazines and other containers are excluded.</text></string>
+    <string id="st_it_hip_cartridge"><text>Cartridge hip pouch</text></string>
+    <string id="st_it_hip_cartridge_desc"><text>Four short sleeves keep different loads separate. Equip in HIP POUCH for direct access to loose rounds and supplies. Magazines and other containers are excluded.</text></string>
+    <string id="st_it_hip_trail"><text>Trail hip pouch</text></string>
+    <string id="st_it_hip_trail_desc"><text>A long tool sleeve, a second compartment for a bottle and three small pockets. Equip in HIP POUCH for direct access to loose rounds and supplies. Magazines and other containers are excluded.</text></string>
+</string_table>

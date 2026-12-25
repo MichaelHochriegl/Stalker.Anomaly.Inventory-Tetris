@@ -1,0 +1,88 @@
+; Restart the game after editing. Values are in X-Ray UI units.
+[field_kit]
+; Enables equipment framing on compatible GAMMA layouts. MCM may opt out.
+equipment = true
+; Use Defaults on Field kit in MCM after changing saved layout preferences.
+; Storage and equipment share a fixed total width on GAMMA Enhanced GUI.
+; Storage width in UI units (316..410). Equipment receives the remainder.
+storage_width = 352
+; Percent of the fitted pitch (70..100), then artwork fill (65..100).
+; Neither changes the number of cells or the clickable footprint.
+grid_scale = 100
+icon_scale = 100
+; Horizontal alignment within spare room, 0 left, 50 centre, 100 right.
+grid_align = 50
+; Inventory Tetris captions, 1 small, 2 regular, 3 large.
+text_size = 2
+; Floating container grid magnification (70..160 percent), bounded to screen.
+window_scale = 100
+; Starting position for new windows. Remembered positions take precedence.
+window_x = 25
+window_y = 122
+; Match the inventory pitch in barter when the native panels have room.
+match_trade_size = true
+; Match both sides of stashes and bodies to the regular Field kit grid.
+; False restores native loot sizes and lets the player grid expand to cell_size.
+match_loot_size = true
+; Item overlays. Defaults on Items & labels reads these settings.
+; 1 automatic, 2 compact at all sizes, 3 original. Threshold and strip
+; height are in physical screen pixels. Each window uses its own zoom.
+overlay_mode = 1
+overlay_threshold = 36
+condition_strips = true
+strip_pixels = 2
+compact_rounds = true
+overlay_inspection = true
+; Allow Pockets beside the rig when the Wrist row needs to wrap.
+; Without a Hip Pouch slot, Wrist can also fit there under Pockets.
+compact_wrist = true
+; One shared cell size. Shrinks to fit the widest grid in the player pane.
+cell_size = 46
+; Both equipment slots use the same square, measured in cells.
+slot_cells = 3
+; Spacing between sections, and inset between distinct compartments.
+section_gap = 9
+compartment_gap = 3
+; Thickness of internal lines. Zero leaves only compartment edges.
+grid_line = 0.95
+; RGB colors, 0 to 255. Contrast controls inner line opacity.
+accent = 222,193,143
+rim = 101,98,84
+surface = 19,19,17
+well = 28,29,26
+text = 236,230,207
+muted = 190,186,165
+contrast = 61
+; Material tints. Metal is the backing, lining is the equipment recess,
+; plate controls the rubbed paint beneath captions and storage headers.
+metal = 52,54,51
+lining = 83,86,81
+plate = 126,119,96
+; Tint vacant squares with the well color. Zero leaves the native background.
+empty_opacity = 232
+
+; Container labels. Defaults on Items & labels includes these settings.
+; Disabling a label or changing its display never erases a saved name.
+labels_enabled = true
+; Show the colour stripe and a shortened name when the grid cell has room.
+label_stripes = true
+label_names = true
+label_loot = true
+; Width of the stripe in UI units (1..5).
+label_width = 3
+; 1 Field kit, 2 vivid, 3 high contrast.
+label_palette = 1
+; Alt + right-click a worn slot, fitted pouch or nested container.
+label_shortcut = true
+
+[wrist]
+; Automatically hidden without Wearable Devices. Only real WD mounts count.
+enabled = true
+; Widths in shared grid cells. No effect on the loose item footprint.
+bracer = 2
+forearm = 2
+wrist = 1
+; Names are shown on free slots. WD still owns compatibility and module state.
+bracer_label = Bracer
+forearm_label = Promin
+wrist_label = Watch

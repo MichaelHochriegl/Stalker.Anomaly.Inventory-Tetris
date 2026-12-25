@@ -1,0 +1,538 @@
+-- Gear and optional Wearable Devices targets. The backpack uses slot 13.
+-- The rig uses a saved actor-owned ID, independent of the outfit slot.
+local gear=inventory_tetris_equipment
+local wrist=inventory_tetris_wrist
+local theme=inventory_tetris_profiles
+local skin=inventory_tetris_skin
+local function device(k) return k=="bracer" or k=="forearm" or k=="wrist" end
+local xml
+local function vec(x,y) return vector2():set(x,y) end
+local function box(w,x,y,width,height)
+    w:SetWndPos(vec(x,y))
+    w:SetWndSize(vec(width,height))
+end
+local function tile(parent)
+    local w=xml:InitStatic("tile",parent)
+    return w
+end
+local function label(parent,right)
+    local w=xml:InitStatic(right and "total" or "caption",parent)
+    local t=w:TextControl()
+    if t.SetVTextAlignment then t:SetVTextAlignment(1) end
+    return w
+end
+local function mount(kind) return kind=="left" or kind=="right" end
+local function worn(kind)
+    if mount(kind) then return gear.mounted_object(kind) end
+    if kind=="rig" then return gear.rig() end
+    if kind=="hip" then return gear.hip() end
+    if device(kind) then return wrist.object(kind) end
+    return db.actor:item_in_slot(13)
+end
+function matches(kind,id,sec)
+    local obj=worn(kind)
+    return obj and obj:id()==id and obj:section()==sec
+end
+
+-- Never leave the previous occupant's texture visible in a pooled slot.
+local function draw_icon(w,obj)
+    local sec=obj and obj:section()
+    local texture=sec and utils_xml.get_icons_texture and utils_xml.get_icons_texture(sec)
+    if not texture or not utils_xml.get_item_axis then
+        w:Show(false)
+        return
+    end
+    w:InitTexture(texture)
+    w:SetTextureRect(Frect():set(utils_xml.get_item_axis(sec,nil,true)))
+    w:SetTextureColor(GetARGB(255,255,255,255))
+    w:SetStretchTexture(true)
+    w:Show(true)
+end
+function sort_button(cc,s,p,label,kind,right,free)
+    local cfg=theme.sort_config()
+    local width=50*s.ratio*theme.text_factor()
+    local visible=cfg.enabled and cfg.show_buttons and cfg[kind] and p.grid.capacity>0
+        and not s.partial and (cc.owner.mode=="inventory" or cc.owner.mode=="loot") and free>=width
+    label:Show(visible)
+    p.sort_x,p.sort_w=nil,nil
+    if not visible then return free end
+    label:TextControl():SetFont(theme.caption_font())
+    p.sort_x,p.sort_w=p.x+right-width,width
+    box(label,right-width,0,width,17)
+    label:TextControl():SetTextColor(theme.color("accent"))
+    label:TextControl():SetText("[SORT]")
+    return free-width
+end
+
+local function paint(cc,s,kind,p)
+    local key="grid_"..kind
+    local u=s.slot_pool[key]
+    if not u then
+        local bg=tile(cc.st)
+        u={bg=bg,edge=tile(cc.st),title=label(bg),name=label(bg),count=label(bg,true)}
+        u.sort=label(bg)
+        u.fill=tile(u.edge)
+        skin.apply(bg,kind=="rig" and "strap" or "band")
+        skin.apply(u.fill,kind=="rig" and "small" or "pack")
+        u.icon=tile(u.fill)
+        if kind=="bag" then u.condition=tile(u.fill) end
+        s.slot_pool[key]=u
+    end
+    local obj=worn(kind)
+    local sec=obj and obj:section()
+    local slot=p.slot
+    u.x,u.y,u.w,u.h=slot.x,slot.y,slot.w,slot.h
+    u.object=obj and obj.id and obj:id() or nil
+    u.sec=sec
+    box(u.bg,p.x,p.y,p.width,17)
+    u.bg:Show(true)
+    box(u.edge,u.x,u.y,u.w,u.h)
+    u.edge:Show(true)
+    u.edge:SetTextureColor(theme.color("rim"))
+    box(u.fill,.7,.9,u.w-1.4,u.h-1.8)
+    local aspect=sec and SYS_GetParam(2,sec,"inv_grid_width",1)/math.max(1,SYS_GetParam(2,sec,"inv_grid_height",1)) or 1
+    local ih=math.max(1,math.min(u.h-6,(u.w-4)/(s.ratio*aspect)))*theme.field().icon_scale/100
+    local iw=ih*aspect*s.ratio
+    box(u.icon,(u.w-1.4-iw)/2,(u.h-1.8-ih)/2,iw,ih)
+    draw_icon(u.icon,obj)
+    if u.condition then
+        local value=obj and obj.condition and obj:condition()
+        u.condition:Show(value~=nil)
+        if value then
+            local f=math.max(0,math.min(1,value))
+            box(u.condition,2,u.h-5,(u.w-5.4)*f,1.5)
+            u.condition:SetTextureColor(f<.25 and GetARGB(230,197,95,71)
+                or f<.6 and GetARGB(230,197,165,90) or GetARGB(220,112,169,114))
+        end
+    end
+
+    local title=kind=="rig" and "TACTICAL RIG" or kind=="hip" and "HIP POUCH" or "BACKPACK"
+    local font=theme.caption_font()
+    u.title:TextControl():SetFont(font)
+    u.count:TextControl():SetFont(font)
+    u.name:TextControl():SetFont(font)
+    local unit=s.ratio*theme.text_factor()
+    local title_width=(kind=="rig" and 101 or 82)*unit
+    local count_width=(kind=="hip" and 48 or 67)*unit
+    local count=p.grid.capacity>0 and (p.grid.used.." / "..p.grid.capacity) or ""
+    if kind=="hip" and obj and theme.hip_config().show_weight and p.width>=196*unit+10 then
+        local kg=inventory_tetris_hip.weight(p.grid.hip_key)
+        local limit=p.grid.hip_policy.max_weight
+        count=string.format("%s   %.2f%s kg",count,kg,limit>0 and "/"..limit or "")
+        count_width=114*unit
+    end
+    local inset=0
+    if kind=="rig" then
+        local mode=cc.owner.mode
+        if s.controls.shortcut_button and (mode=="inventory" or mode=="loot") then
+            if not u.help then
+                u.help=xml:InitStatic("shortcut_button",u.bg)
+                u.help:SetTextureColor(theme.color("accent"))
+                u.help:TextControl():SetTextColor(theme.color("surface"))
+                u.help:TextControl():SetText("?")
+            end
+            p.help_w=22*s.ratio
+            box(u.help,0,0,p.help_w,17)
+            inset=p.help_w
+            if p.width-inset<title_width+count_width+10 then
+                title,title_width="RIG",36*unit
+            end
+        end
+        if u.help then u.help:Show(p.help_w~=nil) end
+    end
+    local free=p.width-inset-title_width-count_width-10
+    free=sort_button(cc,s,p,u.sort,kind=="bag" and "backpack" or kind,p.width-count_width-4,free)
+    box(u.title,inset+4,0,title_width,17)
+    box(u.count,p.width-count_width-4,0,count_width,17)
+    box(u.name,inset+title_width+5,0,math.max(1,free),17)
+    u.title:TextControl():SetTextColor(theme.color("text"))
+    u.title:TextControl():SetText(title)
+    u.count:TextControl():SetTextColor(theme.color("accent"))
+    u.count:TextControl():SetText(count)
+    local name=sec and SYS_GetParam(0,sec,"inv_name_short")
+    name=name and game and game.translate_string(name) or sec
+    name=name or ""
+    local m=inventory_tetris_storage.label(u.object,sec)
+    local tint=theme.label_color(m)
+    u.name:TextControl():SetTextColor(tint or theme.color("muted"))
+    u.name:TextControl():SetText(theme.short_label(m,math.floor(free/(8*unit)))
+        or (name:upper()~=title and #name*7*unit<=free and name or ""))
+    u.normal=tint and theme.field().label_stripes and tint or theme.color("rim")
+    u.edge:SetTextureColor(u.normal)
+    s.targets[kind]=u
+end
+
+local function wrist_slots(cc,s,p)
+    local header=s.slot_pool.wrist_bar
+    if not header then
+        local bg=tile(cc.st)
+        skin.apply(bg,"short")
+        header={bg=bg,title=label(bg),count=label(bg,true)}
+        s.slot_pool.wrist_bar=header
+    end
+    local cfg=wrist.config()
+    local used=0
+    for _,k in ipairs({"bracer","forearm","wrist"}) do
+        local u=s.slot_pool[k]
+        if not u then
+            u={edge=tile(cc.st),bg=label(cc.st)}
+            u.fill=tile(u.edge)
+            skin.apply(u.fill,k=="wrist" and "small" or "wide")
+            u.icon=tile(u.fill)
+            s.slot_pool[k]=u
+        end
+        local r=p.slots[k]
+        local o=worn(k)
+        if o then used=used+1 end
+        u.object,u.sec=o and o:id(),o and o:section()
+        u.x,u.y,u.w,u.h=r.x,r.y,r.w,r.h
+        local locked=k=="forearm" and not wrist.object("bracer")
+        u.normal=theme.color(locked and "surface" or "rim")
+        box(u.edge,r.x,r.y,r.w,r.h)
+        u.edge:SetTextureColor(u.normal)
+        u.edge:Show(true)
+        box(u.fill,.7,.8,r.w-1.4,r.h-1.6)
+        u.fill:SetTextureColor(theme.color(locked and "well" or "lining"))
+        if o then
+            local aspect=SYS_GetParam(2,u.sec,"inv_grid_width",1)/math.max(1,SYS_GetParam(2,u.sec,"inv_grid_height",1))*s.ratio
+            local h=math.max(1,math.min(r.h-3,(r.w-3)/aspect))*theme.field().icon_scale/100
+            box(u.icon,(r.w-1.4-h*aspect)/2,(r.h-1.6-h)/2,h*aspect,h)
+        end
+        draw_icon(u.icon,o)
+        local text=cfg[k.."_label"]
+        if k=="wrist" and o and u.sec:find("vektor",1,true) then text="Vektor" end
+        local width=k=="wrist" and p.x+p.width-r.x or r.w
+        local em=6*s.ratio*theme.text_factor()
+        if #text*em>width then text=text:sub(1,math.max(1,math.floor(width/em))) end
+        box(u.bg,r.x,p.top+p.dy,width,15)
+        u.bg:TextControl():SetFont(theme.caption_font())
+        u.bg:TextControl():SetText(text)
+        u.bg:TextControl():SetTextColor(theme.color(locked and "rim" or "muted"))
+        u.bg:Show(true)
+        s.targets[k]=u
+    end
+    box(header.bg,p.x,p.y,p.width,17)
+    header.title:TextControl():SetFont(theme.caption_font())
+    header.count:TextControl():SetFont(theme.caption_font())
+    header.bg:Show(true)
+    box(header.title,4,0,p.width-4,17)
+    header.title:TextControl():SetText("WRIST")
+    header.title:TextControl():SetTextColor(theme.color("text"))
+    box(header.count,p.width-42,0,39,17)
+    header.count:TextControl():SetText(used.." / 3")
+    header.count:TextControl():SetTextColor(theme.color("accent"))
+end
+
+local function mount_slots(cc,s,rects)
+    for side,r in pairs(rects or {}) do
+        local u=s.slot_pool[side]
+        if not u then
+            local edge=tile(cc.st)
+            u={edge=edge,fill=tile(edge)}
+            skin.apply(u.fill,"small")
+            u.icon=tile(u.fill)
+            u.bg=label(u.fill)
+            s.slot_pool[side]=u
+        end
+        local obj=worn(side)
+        u.object,u.sec=obj and obj:id(),obj and obj:section()
+        u.x,u.y,u.w,u.h=r.x,r.y,r.w,r.h
+        box(u.edge,r.x,r.y,r.w,r.h)
+        box(u.fill,.6,.7,r.w-1.2,r.h-1.4)
+        local m=inventory_tetris_storage.label(u.object,u.sec)
+        u.normal=theme.field().label_stripes and theme.label_color(m) or theme.color(obj and "accent" or "rim")
+        u.edge:SetTextureColor(u.normal)
+        u.edge:Show(obj~=nil or theme.expansion_config().show_empty_mounts)
+        box(u.bg,2,0,r.w-4,r.h-2)
+        u.bg:TextControl():SetFont(theme.caption_font())
+        u.bg:TextControl():SetText(side=="left" and "L" or "R")
+        u.bg:TextControl():SetTextColor(theme.color("muted"))
+        u.bg:Show(not obj)
+        if obj then
+            local w,h=inventory_tetris_inventory.footprint(u.sec)
+            local aspect=w*s.ratio/h
+            local height=math.max(1,math.min(r.h-3,(r.w-3)/aspect))*theme.field().icon_scale/100
+            box(u.icon,(r.w-1.2-height*aspect)/2,(r.h-1.4-height)/2,height*aspect,height)
+        end
+        draw_icon(u.icon,obj)
+        s.targets[side]=u
+    end
+end
+
+function show(cc,s)
+    if not xml then xml=CScriptXmlInit(); xml:ParseFile("inventory_tetris.xml") end
+    s.slot_pool=s.slot_pool or {}
+    s.targets={}
+    paint(cc,s,"rig",s.panes[true])
+    paint(cc,s,"bag",s.panes[false])
+    if s.panes.hip then paint(cc,s,"hip",s.panes.hip) end
+    mount_slots(cc,s,s.panes[true].mounts)
+    if s.panes.wrist then wrist_slots(cc,s,s.panes.wrist) end
+end
+
+function cancel(s)
+    if s.take and s.take.item then inventory_tetris_view.clear_preview(s) end
+    s.take=nil
+    if s.drag_icon then s.drag_icon:Show(false) end
+end
+
+function hide(cc,s,repaint)
+    if s.slot_pool and s.slot_pool.wrist_bar then s.slot_pool.wrist_bar.bg:Show(false) end
+    for _,u in pairs(s.targets or {}) do
+        u.bg:Show(false)
+        u.edge:Show(false)
+    end
+    if s.drag_icon then s.drag_icon:Show(false) end
+    s.targets=nil
+    if not repaint then cancel(s) end
+end
+
+local function rect(w)
+    local r=Frect():set(0,0,0,0)
+    w:GetAbsoluteRect(r)
+    return r
+end
+local function inside(p,r)
+    return p.x>=r.x1 and p.x<r.x2 and p.y>=r.y1 and p.y<r.y2
+end
+function target(cc,s)
+    if not s.targets or not cc:IsCursorOverWindow() then return end
+    local p=GetCursorPosition()
+    if not inside(p,rect(cc.scroll)) then return end
+    local origin=rect(cc.st)
+    local x,y=p.x-origin.x1,p.y-origin.y1
+    for kind,u in pairs(s.targets) do
+        if x>=u.x and x<u.x+u.w and y>=u.y and y<u.y+u.h then return kind end
+    end
+end
+
+function accepts(cc,kind,obj)
+    if not obj or not obj:parent() or obj:parent():id()~=db.actor:id() then return false end
+    if mount(kind) then
+        local rig=gear.rig()
+        return inventory_tetris_pouches.accepts(kind,obj) or (rig and inventory_tetris_profiles.expansion_config().allow_mount_swaps
+            and inventory_tetris_profiles.mount_allowed(rig:section(),kind,obj:section()))
+    end
+    if kind=="hip" then return inventory_tetris_hip.accepts(obj) end
+    if kind=="rig" then return gear.is_rig(obj:section()) end
+    if device(kind) then return wrist.accepts(kind,obj) end
+    return SYS_GetParam(2,obj:section(),"slot",-1)==12 and cc.owner:Cond_Equip(obj,"actor_bag")
+end
+
+-- Recompute the same grabbed cell on preview and release.
+local function landing(cc,s,t)
+    if not s.board or not s.panes or inventory_tetris_window.over(s) then return end
+    local x,y,where,gap=inventory_tetris_view.cursor(cc,s)
+    if not x then return end
+    x,y=x-t.dx,y-t.dy
+    local ok=not where and not gap and not s.dirty and not s.partial and not s.syncing
+        and not cc.sorter and not cc.deferred and not inventory_tetris_transfer.busy()
+        and inventory_tetris_layout.fits(s.board,t.item,x,y,t.rotated,false)
+    if t.kind=="rig" and inventory_tetris_containers.opened() then ok=false end
+    return x,y,where,ok
+end
+
+local function change(cc,s,kind,obj,drag)
+    if s.dirty or cc.sorter or cc.deferred then return end
+    if kind=="hip" then
+        local dest
+        if drag and drag.item then
+            local x,y,_,ok=landing(cc,s,drag)
+            if not ok then return end
+            dest={x=x,y=y,rotated=drag.rotated}
+        end
+        inventory_tetris_hip.change(cc,s,obj,dest)
+        cc.owner.tg_m1=time_global()
+        return
+    end
+    if drag and drag.item then
+        local x,y,where,valid=landing(cc,s,drag)
+        if not valid then return end
+        if mount(kind) then
+            inventory_tetris_pouches.change(cc,s,kind,nil,x,y,where,drag.rotated)
+            return
+        end
+        if not inventory_tetris_rigs.change(cc,s,nil,{sec=drag.item.sec,x=x,y=y,w=drag.item.w,h=drag.item.h,
+            manual=true,rotated=drag.rotated}) then return end
+        s.dirty,s.syncing=true,inventory_tetris_transfer.busy()
+        return
+    end
+    if device(kind) or mount(kind) then
+        local x,y,where,gap
+        if drag then
+            x,y,where,gap=inventory_tetris_view.cursor(cc,s)
+            if not x or gap then return end
+        end
+        if mount(kind) then inventory_tetris_pouches.change(cc,s,kind,obj,x,y,where)
+        else wrist.change(cc,s,kind,obj,x,y,where) end
+        cc.owner.tg_m1=time_global()
+        return
+    end
+    if obj and not accepts(cc,kind,obj) then
+        inventory_tetris_access.notice(kind=="rig" and "Equip a chest rig or a loose magazine pouch" or "Cannot equip that backpack")
+        return
+    end
+    if kind=="rig" then
+        if not inventory_tetris_rigs.change(cc,s,obj) then return end
+        s.syncing=inventory_tetris_transfer.busy()
+    elseif obj then
+        cc.owner:Action_Equip(obj,"actor_bag")
+    else
+        local bag=worn("bag")
+        if not bag then return end
+        cc.owner:Action_UnEquip(bag,"actor_equ")
+    end
+    s.dirty=true
+    cc.owner.tg_m1=time_global()
+end
+
+function equip(cc,s,kind,ci,id)
+    if not (ci and ci.ID==id and ci:IsShown() and not next(ci.childs or {})) then
+        inventory_tetris_access.notice("Separate this stack before equipping")
+        return
+    end
+    local obj=level.object_by_id(id)
+    if obj and obj:section()==ci.section then change(cc,s,kind,obj) end
+end
+
+function mouse(cc,s,key,evt)
+    if not s.targets or (key~=DIK_keys.MOUSE_1 and key~=DIK_keys.MOUSE_2) then return false end
+    local hit=target(cc,s)
+    if evt==ui_events.WINDOW_KEY_PRESSED and hit and not cc.owner.item_in_hold then
+        local u=s.targets[hit]
+        local t={kind=hit,id=u.object,sec=u.sec,key=key}
+        s.take=t
+        if key==DIK_keys.MOUSE_1 and t.id and (hit=="rig" or hit=="hip" or mount(hit)) then
+            local w,h=inventory_tetris_inventory.footprint(u.sec)
+            t.item={ids={t.id},sec=u.sec,w=w,h=h,container=true}
+            t.rotated=false
+            if mount(hit) then t.mount={side=hit,id=t.id} end
+            local p,root=GetCursorPosition(),rect(cc.st)
+            -- The icon is centered within a larger clickable slot.
+            -- Padding grabs the nearest edge of the item.
+            local function offset(delta,size)
+                return math.max(0,math.min(.999999,.5+delta/size))
+            end
+            inventory_tetris_layout.grab(t,offset(p.x-root.x1-u.x-u.w/2,u.icon:GetWidth()),
+                offset(p.y-root.y1-u.y-u.h/2,u.icon:GetHeight()))
+            local gui=cc.owner
+            if hit=="rig" and gui.mode=="loot" and theme.loot_config().rig_slot_transfers then
+                local kind,npc,key=inventory_tetris_external.classify(gui,gui.npc_id)
+                if npc then t.source={kind=kind,id=npc:id(),sec=npc:section(),key=key} end
+            end
+        end
+        return true
+    elseif s.take and key==s.take.key then
+        if evt==ui_events.WINDOW_KEY_RELEASED then
+            local t=s.take
+            cancel(s)
+            local obj=worn(t.kind)
+            if t.item and (not obj or obj:id()~=t.id or obj:section()~=t.sec) then return true end
+            local panel=cc.owner.CC.npc_bag
+            if t.source and panel and panel:IsShown() and panel:IsCursorOverWindow()
+                and inside(GetCursorPosition(),rect(panel.scroll)) and not panel.sorter and not panel.deferred
+                and not inventory_tetris_window.over(s) then
+                local src=inventory_tetris_storage.public_ref(t.source)
+                if src and inventory_tetris_rigs.change(cc,s,nil,nil,src) then s.syncing=true end
+                cc.owner.tg_m1=time_global()
+                return true
+            end
+            if key==DIK_keys.MOUSE_1 and mount(t.kind) and mount(hit) and t.kind~=hit and obj and t.id==obj:id() then
+                inventory_tetris_mounts.move(cc,s,{side=t.kind,id=t.id},{side=hit})
+            end
+            local remove=(key==DIK_keys.MOUSE_2 and hit==t.kind)
+                or (key==DIK_keys.MOUSE_1 and not hit and cc:IsCursorOverWindow() and inside(GetCursorPosition(),rect(cc.scroll)))
+            if remove and obj and t.id and obj:id()==t.id then change(cc,s,t.kind,nil,key==DIK_keys.MOUSE_1 and t) end
+            cc.owner.tg_m1=time_global()
+        end
+        return true
+    end
+    return false
+end
+
+-- Preview the hardware restrictions only. The transaction still checks
+-- cargo, ownership, permissions and available space on release.
+function dragged_pouch(s)
+    local d=(s.window and s.window.drag) or s.drag or s.loot
+    if d and d.item and theme.pouch(d.item.sec) then
+        local origin=d.mount
+        local path=origin and origin.view and origin.view.path
+        return d.item.sec,d.item.ids[1],path and path[#path].sec,origin and origin.side
+    end
+    local t=s.take
+    if t and t.key==DIK_keys.MOUSE_1 and t.id and mount(t.kind) and s.targets then
+        local u=s.targets[t.kind]
+        if u and u.object==t.id then return u.sec,t.id,s.targets.rig.sec,t.kind end
+    end
+end
+
+function mount_fit(sec,side,other,id,item,drag_id,origin,from)
+    if not item or (id and id==drag_id) then return end
+    local cfg=theme.expansion_config()
+    if from and not cfg.allow_mount_transfers then return false end
+    if id and (not cfg.allow_mount_swaps or (from and not theme.mount_allowed(origin,from,other))) then
+        return false
+    end
+    return theme.mount_allowed(sec,side,item)
+end
+
+function mount_color(ok)
+    return ok and GetARGB(255,119,213,147) or GetARGB(255,225,96,79)
+end
+
+function update(cc,s)
+    if not s.targets then return end
+    local hit=target(cc,s)
+    local held=cc.hold.idx and cc.cell[cc.hold.idx]
+    local item,id,origin,from=dragged_pouch(s)
+    for kind,u in pairs(s.targets) do
+        local fit
+        if mount(kind) then
+            if not u.object then u.edge:Show(theme.expansion_config().show_empty_mounts or item~=nil) end
+            fit=mount_fit(s.targets.rig.sec,kind,u.sec,u.object,item,id,origin,from)
+            if s.loot and item then fit=false end
+        end
+        local color=u.normal or theme.color("rim")
+        if fit~=nil and (hit==kind or theme.expansion_config().highlight_mounts) then color=mount_color(fit)
+        elseif hit==kind then
+            if kind=="rig" and s.loot then
+                color=mount_color(inventory_tetris_loot.rig_target(cc,s,s.loot))
+            elseif held then
+                color=mount_color(accepts(cc,kind,level.object_by_id(held.ID)))
+            else color=theme.color("accent") end
+        end
+        u.edge:SetTextureColor(color)
+    end
+    local t=s.take
+    if t and t.key==DIK_keys.MOUSE_1 and t.id and hit~=t.kind then
+        if not s.drag_icon then s.drag_icon=tile(cc.owner) end
+        local obj=worn(t.kind)
+        if not obj or obj:id()~=t.id or obj:section()~=t.sec or not s.targets[t.kind] then cancel(s);return end
+        if t.item then
+            local x,y,where,ok=landing(cc,s,t)
+            local p=GetCursorPosition()
+            local pane=s.panes[false]
+            local left,top=inventory_tetris_geometry.free_origin(t,p,pane.dx,pane.dy,theme.field().icon_scale/100)
+            if x then
+                pane=s.panes[where]
+                local origin=rect(cc.st)
+                left,top=origin.x1+pane.left+(x-1)*pane.dx,origin.y1+pane.top+(y-1)*pane.dy
+                inventory_tetris_view.preview(cc,s,t,x,y,ok,where)
+            else inventory_tetris_view.clear_preview(s) end
+            if t.mount and inventory_tetris_window.over(s) then s.drag_icon:Show(false)
+            else inventory_tetris_window.art(s.drag_icon,t.item,t.rotated,left,top,pane.dx,pane.dy,190,theme.field().icon_scale/100) end
+            s.last_icon=nil
+            return
+        end
+        if not s.drag_icon:IsShown() or s.last_icon~=t.id then
+            draw_icon(s.drag_icon,obj)
+            s.last_icon=t.id
+        end
+        local p=GetCursorPosition()
+        local target=s.targets[t.kind]
+        box(s.drag_icon,p.x-target.w/2,p.y-target.h/2,target.w,target.h)
+    elseif s.drag_icon then
+        s.drag_icon:Show(false)
+        if t and t.item then inventory_tetris_view.clear_preview(s) end
+    end
+end

@@ -1,0 +1,453 @@
+-- Storage save boundary. Work only on a private copy of primitive data.
+-- No level objects, locker wakes or transfers during deserialization.
+local REVISION=2
+
+function fresh()
+    return {version=2,revision=REVISION,serial=0,records={},lost={}}
+end
+
+local function require_field(ok,reason)
+    if not ok then error(reason,0) end
+end
+
+local function number(n)
+    return type(n)=="number" and n>=0 and n<math.huge and n==math.floor(n)
+end
+
+local function object(id)
+    return number(id) and id>0 and id<65535
+end
+
+local function batch(items)
+    require_field(type(items)=="table","missing inventory")
+    for id,p in pairs(items) do
+        require_field(object(id) and type(p)=="table" and type(p.sec)=="string","invalid stored item")
+    end
+end
+
+local function validate_record(r)
+    require_field(object(r.id) and object(r.box) and r.id~=r.box and number(r.key)
+        and type(r.kind)=="string" and type(r.sec)=="string" and number(r.count)
+        and type(r.weight)=="number" and (r.stationary or type(r.base)=="number"),"invalid locker record")
+    batch(r.items)
+    local mounted={}
+    for _,p in pairs(r.items) do
+        if p.mount then
+            require_field(r.kind=="rig" and (p.mount=="left" or p.mount=="right") and not mounted[p.mount]
+                and number(p.mount_key) and p.mount_key>0 and not p.x and not p.y,"invalid or duplicate rig mount")
+            mounted[p.mount]=true
+        end
+    end
+    if r.recovery_invalid then require_field(object(r.recovery_invalid),"invalid quarantine history") end
+    if r.stationary then
+        require_field(r.kind=="release" and object(r.pack) and type(r.section)=="string","invalid release record")
+        batch(r.cargo)
+        if r.outbound then
+            batch(r.outbound)
+            for id,p in pairs(r.outbound) do
+                require_field(p.dest==(id==r.pack and r.box or r.id),"invalid release destination")
+            end
+        end
+    end
+    if r.arrivals then batch(r.arrivals) end
+    if r.forward then
+        batch(r.forward)
+        for _,link in pairs(r.forward) do
+            if link.public then
+                require_field(object(link.public.id) and number(link.public.stamp),"invalid public receipt")
+            else
+                require_field(object(link.id) and object(link.box) and number(link.key),"invalid private receipt")
+            end
+        end
+    end
+    for id,sec in pairs(r.awaiting or {}) do
+        require_field(object(id) and type(sec)=="string","invalid receipt set")
+    end
+end
+
+-- Versions 1..5 identify the original snapshot / active journal shape.
+-- The independent revision advances even on saves with no active job.
+local upgrades={}
+upgrades[0]=function(s)
+    s.lost=s.lost or {}
+    local j=s.job
+    if not j then return end
+    -- Pre-beta saves tracked the actor-bound side of a reversal. Never
+    -- interpret a forward equipment retrieval as a reverse request.
+    if j.phase=="rollback" and not j.compensation and j.old and j.returns then
+        local old=s.records[j.old.id]
+        j.compensation={}
+        for id,owner in pairs(j.returns) do
+            if (owner==j.old.box and j.outgoing[id]) or (j.kind=="release" and old
+                and old.key==j.old.key and owner==old.id and old.cargo[id]) then
+                j.compensation[id]=true
+            end
+        end
+    end
+    if not j.returns and j.new and j.phase=="retrieve" and not (j.kind=="cargo" and j.context.public) then
+        j.returns={}
+        for id in pairs(j.incoming) do j.returns[id]=j.new.box end
+    end
+    j.private_retry,j.resume_return=nil,nil
+end
+
+local function endpoint_valid(link)
+    return type(link)=="table" and object(link.id) and type(link.sec)=="string" and link.sec~=""
+        and number(link.key) and (link.box==nil or (object(link.box) and link.box~=link.id))
+end
+
+-- Revision 2 reserves tagged mount entries in otherwise ordinary rig
+-- manifests. Revision 1 had no mounts, so leave all existing IDs intact.
+upgrades[1]=function() end
+
+local function path_matches(path,endpoint)
+    local seen={}
+    for _,link in ipairs(path) do
+        if not endpoint_valid(link) or not link.box or seen[link.id] then return false end
+        seen[link.id]=true
+    end
+    local leaf=path[#path]
+    return leaf and endpoint and leaf.id==endpoint.id and leaf.sec==endpoint.sec
+        and leaf.key==endpoint.key and leaf.box==endpoint.box
+end
+
+local phases={pickup=true,prepare=true,store=true,retrieve=true,rollback=true,cancel=true}
+local function mount_journal(j,state)
+    local c=j.context
+    require_field(type(c)=="table" and type(c.owners)=="table" and type(c.paths)=="table"
+        and (j.phase=="prepare" and not j.started or j.started and (j.phase=="store" or j.phase=="rollback")),
+        "invalid pouch exchange")
+    batch(c.moves)
+    require_field(next(c.moves)~=nil,"empty pouch exchange")
+    if c.rig then
+        require_field(object(c.rig) and type(c.sec)=="string" and type(c.before)=="table"
+            and type(c.after)=="table","invalid worn rig")
+        for _,slots in ipairs({c.before,c.after}) do
+            for side,ref in pairs(slots) do
+                require_field((side=="left" or side=="right") and endpoint_valid(ref),"invalid worn pouch")
+            end
+        end
+    end
+    if c.public or c.source then
+        require_field(c.source and object(c.source.id) and number(c.source.stamp)
+            and type(c.source.sec)=="string","invalid loot source")
+    end
+    local owners={[0]=true,[-1]=c.public}
+    local anchors={}
+    local function matching_source(src)
+        return c.source and c.source.id==src.id and c.source.sec==src.sec
+            and c.source.key==src.key and c.source.kind==src.kind
+    end
+    for id,link in pairs(c.owners) do
+        require_field(endpoint_valid(link) and link.id==id and link.box and number(link.depth),"invalid pouch locker")
+        local r=state.records[id]
+        require_field(j.invalid or (r and not r.stationary and r.kind==link.kind and r.key==link.key
+            and r.sec==link.sec and r.box==link.box),"changed pouch locker")
+        owners[id]=true
+    end
+    for _,path in ipairs(c.paths) do
+        require_field(#path>0 and path_matches(path,c.owners[path[#path].id]),"invalid rig path")
+        if path[1].source then require_field(matching_source(path[1].source),"changed rig loot source") end
+        for _,link in ipairs(path) do
+            anchors[link.id]=true
+            local r=c.owners[link.id]
+            require_field(r and link.box==r.box and link.key==r.key and link.sec==r.sec,"invalid rig ancestor")
+        end
+    end
+    local shells,before,after={},{},{}
+    local function mount(owner,p,id,worn,seen)
+        if not p.mount then return end
+        local slots=seen[owner] or {}
+        require_field(not slots[p.mount] and not p.x and not p.y,"duplicate or misplaced pouch")
+        slots[p.mount]=id
+        seen[owner]=slots
+        if owner==0 then
+            local ref=worn and worn[p.mount]
+            require_field(c.rig and ref and ref.id==id and ref.sec==p.sec and ref.key==p.mount_key,
+                "mismatched worn attachment")
+        else
+            require_field(anchors[owner] and c.owners[owner].kind=="rig","missing rig for attachment")
+        end
+    end
+    for id,m in pairs(c.moves) do
+        require_field(owners[m.src] and owners[m.dst] and type(m.before)=="table" and type(m.after)=="table"
+            and m.before.sec==m.sec and m.after.sec==m.sec and (not m.issued or (j.started and m.src~=m.dst)),
+            "invalid pouch movement")
+        require_field(m.issued==nil or m.issued==true,"invalid pouch request")
+        if m.src>0 and not j.invalid then
+            local claim=state.records[m.src].items[id]
+            require_field(claim and claim.sec==m.sec and claim.mount==m.before.mount
+                and claim.mount_key==m.before.mount_key,"changed pouch origin")
+        end
+        mount(m.src,m.before,id,c.before,before)
+        mount(m.dst,m.after,id,c.after,after)
+        for _,p in ipairs({m.before,m.after}) do
+            if p.mount then
+                require_field((p.mount=="left" or p.mount=="right") and number(p.mount_key)
+                    and p.mount_key>0 and p.mount_key<=state.serial and (not shells[id] or shells[id]==p.mount_key),"invalid pouch identity")
+                shells[id]=p.mount_key
+            end
+        end
+    end
+    require_field(next(shells)~=nil,"missing pouch shell")
+    -- A stationary sibling on an unaffected socket is also a claim.
+    local function unchanged(owner,side,id)
+        local taken=after[owner] and after[owner][side]
+        require_field(not taken or taken==id,"occupied pouch destination")
+    end
+    for id in pairs(anchors) do
+        local r=state.records[id]
+        if r and r.kind=="rig" then
+            for child,p in pairs(r.items) do
+                if p.mount and not c.moves[child] then unchanged(id,p.mount,child) end
+            end
+        end
+    end
+    for side,ref in pairs(c.before or {}) do
+        if not c.moves[ref.id] then
+            local dst=c.after[side]
+            require_field(dst and dst.id==ref.id and dst.key==ref.key and dst.sec==ref.sec,"changed worn sibling")
+        end
+    end
+    for side,ref in pairs(c.after or {}) do
+        local src=c.before[side]
+        require_field((after[0] and after[0][side]==ref.id) or
+            (src and not c.moves[ref.id] and ref.id==src.id),"unexpected worn attachment")
+    end
+    for id,owner in pairs(c.owners) do
+        require_field(anchors[id] or (shells[id] and owner.kind=="case" and owner.sec==c.moves[id].sec),
+            "unrelated pouch locker")
+    end
+    for id,sent in pairs(j.compensation or {}) do
+        require_field(j.phase=="rollback" and sent==true and c.moves[id] and c.moves[id].issued,"invalid pouch reversal")
+    end
+end
+
+-- The public marker, private locker and original shell are three separate
+-- identities. A saved request must never authorize the other pack of a pair.
+local function release_journal(j,state)
+    local link=j.old or j.new
+    local r=state.records[link.id]
+    require_field(not (j.old and j.new) and link.box and
+        (j.old and not next(j.incoming) or j.new and not next(j.outgoing)),"invalid release direction")
+    if j.invalid and not r then return end -- deleted endpoint, no dispatch
+    require_field(r and r.stationary and r.kind=="release" and r.sec==link.sec
+        and r.key==link.key and r.box==link.box,"changed release endpoint")
+    local shell=j.old and j.outgoing or j.incoming
+    for id,p in pairs(shell) do
+        require_field(id==r.pack and p.sec==r.section,"wrong released backpack")
+    end
+    require_field(not j.started or j.removed or shell[r.pack],"missing released backpack")
+    for id,owner in pairs(j.returns or {}) do
+        require_field((id==r.pack and owner==r.box) or
+            (j.old and owner==r.id and (r.cargo[id] or j.removed)),"invalid release receipt")
+    end
+end
+
+local function journal(j,adapters,state)
+    if j.kind=="mount" and adapters.mount then return mount_journal(j,state) end
+    require_field(adapters[j.kind] and phases[j.phase] and (j.old or j.new),"unknown transfer")
+    require_field((j.old==nil or endpoint_valid(j.old)) and (j.new==nil or endpoint_valid(j.new)),
+        "invalid transfer endpoint")
+    batch(j.outgoing)
+    batch(j.incoming)
+    for id,issued in pairs(j.compensation or {}) do
+        require_field(object(id) and issued==true,"invalid reversal")
+    end
+    for id,owner in pairs(j.returns or {}) do
+        require_field(object(id) and object(owner),"invalid return map")
+    end
+    if j.pending_mount then
+        require_field((j.kind=="case" or j.kind=="rig" or j.kind=="hip") and type(j.pending_mount)=="table","invalid pending pouch batch")
+        for id,issued in pairs(j.pending_mount) do
+            require_field(object(id) and issued==true and (j.outgoing[id] or j.incoming[id])
+                and not (j.compensation and j.compensation[id]),"invalid pouch receipt")
+        end
+    end
+    if j.old and j.new then require_field(j.old.id~=j.new.id,"identical transfer endpoints") end
+    if j.kind~="cargo" then
+        require_field(j.phase~="pickup","invalid equipment pickup")
+        if j.kind=="release" then release_journal(j,state) end
+        if j.kind=="rig" and j.context then
+            local c=j.context
+            if c.source then
+                require_field(object(c.source.id) and number(c.source.stamp) and type(c.source.sec)=="string"
+                    and (c.source.kind=="stash" or c.source.kind=="corpse" or c.source.kind=="release")
+                    and (not j.old or not j.new) and not c.destination
+                    and (not c.sent or (c.sent==true and j.old and j.phase=="retrieve" and j.started)),
+                    "invalid rig handover")
+            else
+                local d=c.destination
+                require_field(not c.sent and j.old and not j.new and d and d.sec==j.old.sec
+                    and number(d.x) and number(d.y) and number(d.w) and number(d.h),"invalid rig placement")
+            end
+        end
+        if j.kind=="hip" then
+            local c=j.context
+            require_field(type(c)=="table" and (not j.started or j.pending_mount),"missing hip journal")
+            for _,side in ipairs({"old","new"}) do
+                local link=j[side]
+                local key=side=="old" and c.before or nil
+                if side=="new" then key=c.after end
+                local r=link and state.records[link.id]
+                require_field((not link and not key) or (link and number(key) and key>0 and key<=state.serial
+                    and (not link.box or j.invalid or (r and r.kind=="case" and r.sec==link.sec
+                    and r.key==link.key and r.box==link.box))),"invalid hip endpoint")
+            end
+            local d=c.destination
+            require_field((not j.old and not d and not next(j.outgoing)) or (j.old and d
+                and d.sec==j.old.sec and number(d.x) and number(d.y) and number(d.w) and number(d.h)
+                and not (d.rig or d.pocket or d.hip)),"invalid hip destination")
+            require_field((not next(j.incoming) or (j.new and j.new.box)) and
+                (not next(j.outgoing) or (j.old and j.old.box)),"missing hip locker")
+            for id in pairs(j.incoming) do require_field(not j.outgoing[id],"duplicate hip cargo") end
+        end
+        if j.kind=="case" then
+            local c=j.context
+            require_field(type(c)=="table" and object(c.rig) and type(c.sec)=="string" and number(c.key)
+                and (c.side=="left" or c.side=="right") and number(c.offset)
+                and type(c.before)=="table" and type(c.after)=="table" and (not j.new or not j.old),"invalid pouch exchange")
+        end
+        return
+    end
+    local ctx=j.context
+    if ctx.loot or j.phase=="pickup" then
+        require_field(type(ctx.loot)=="table" and j.old and not j.new and ctx.request and type(ctx.request.ids)=="table",
+            "invalid loot request")
+    end
+    require_field(path_matches(ctx.path,j.old or j.new) and type(ctx.player)=="table","cargo endpoint mismatch")
+    if ctx.from_path or (j.old and j.new) then
+        require_field(j.old and j.new and not ctx.public and path_matches(ctx.from_path,j.new),"cargo source mismatch")
+        for id,p in pairs(j.incoming) do
+            require_field(j.outgoing[id] and p.sec==j.outgoing[id].sec,"unmatched reverse ID")
+        end
+        for id in pairs(j.outgoing) do require_field(j.incoming[id],"missing reverse ID") end
+    end
+    if ctx.public then
+        local origin=ctx.path[1].source
+        require_field(origin and origin.id==ctx.public.id and origin.sec==ctx.public.sec
+            and origin.key==ctx.public.key and origin.kind==ctx.public.kind and not ctx.loot
+            and not next(ctx.player),"public source mismatch")
+    end
+end
+
+-- Cosmetic metadata is optional, even on a saved, in-flight transfer.
+-- Bad labels must never suspend the inventory registry.
+local function clean_labels(s)
+    if s.labels==nil then return end
+    local labels={}
+    if type(s.labels)=="table" then
+        for id,m in pairs(s.labels) do
+            if object(id) and type(m)=="table" and type(m.sec)=="string" and m.sec~=""
+                and number(m.key) and m.key>0 and m.key<=s.serial
+                and valid_label(m.name,m.color) and (m.name~="" or m.color>0) then
+                labels[id]={key=m.key,sec=m.sec,name=m.name,color=m.color}
+            end
+        end
+    end
+    s.labels=next(labels) and labels or nil
+end
+
+-- X-Ray edit boxes return strings in the game's local code page. Keep
+-- user text on one line and reject control / inline formatting sequences.
+function valid_label(name,color)
+    return type(name)=="string" and #name<=24 and not name:find("[%c%%\\]")
+        and number(color) and color<=8
+end
+
+function decode(s,adapters)
+    require_field(number(s.version) and s.version>=1 and s.version<=5,"unsupported storage version")
+    local rev=s.revision or 0
+    require_field(number(rev) and rev<=REVISION,"unsupported storage revision")
+    while rev<REVISION do
+        upgrades[rev](s)
+        rev=rev+1
+    end
+    s.version,s.revision=2,REVISION
+    require_field(number(s.serial) and type(s.records)=="table" and type(s.lost)=="table","invalid storage index")
+    for id,r in pairs(s.records) do
+        validate_record(r)
+        require_field(r.id==id and r.key<=s.serial,"invalid host identity")
+        if r.return_pending then r.request=nil end
+    end
+    for key,r in pairs(s.lost) do
+        validate_record(r)
+        require_field(key==r.key and key<=s.serial,"invalid quarantine identity")
+    end
+    for _,marks in ipairs({s.locks or {},s.routes or {}}) do
+        batch(marks)
+        for _,mark in pairs(marks) do
+            require_field(number(mark.key) and mark.key<=s.serial,"invalid item mark")
+        end
+    end
+    clean_labels(s)
+    if s.job then journal(s.job,adapters,s) end
+    return s
+end
+
+-- Isolate conflicting trees. A handover can briefly appear in both
+-- manifests if one locker streamed out before its peer was reconciled.
+local function handover(a,b,id)
+    local link=a.forward and a.forward[id]
+    return link and link.id==b.id and link.key==b.key and link.box==b.box
+        and link.sec==a.items[id].sec and link.sec==b.items[id].sec
+end
+
+function conflicts(records)
+    local issues,boxes,claims,visited,active={},{},{},{},{}
+    local parents,releases={},{}
+    local function conflict(a,b,reason)
+        issues[a.id],issues[b.id]=reason,reason
+    end
+    local function visit(r)
+        if active[r.id] then issues[r.id]="cyclic storage path" end
+        if visited[r.id] then return end
+        active[r.id],visited[r.id]=true,true
+        local other=boxes[r.box]
+        if other then conflict(r,other,"shared locker") end
+        boxes[r.box]=r
+        -- Cleanup may still watch late public cargo after the original
+        -- backpack was returned and deployed under a different stamp.
+        if r.stationary and not r.pack_removed and (r.phase~="cleanup" or r.return_pending
+            or (r.outbound and r.outbound[r.pack])) then
+            if r.pack==r.id or r.pack==r.box or r.pack_key~=r.key or r.cargo[r.pack] then
+                issues[r.id]="invalid release identity"
+            end
+            local prior=releases[r.pack]
+            if prior then conflict(prior,r,"shared released backpack #"..r.pack) end
+            releases[r.pack]=r
+        end
+        for id,p in pairs(r.items) do
+            local prior=claims[id]
+            if prior and not handover(prior,r,id) and not handover(r,prior,id) then
+                conflict(prior,r,"duplicate child #"..id)
+            end
+            claims[id]=r
+            local child=records[id]
+            if child then
+                parents[id]=parents[id] or {}
+                parents[id][r.id]=true
+                if child.stationary or p.sec~=child.sec then conflict(r,child,"changed child #"..id) end
+                visit(child)
+            end
+        end
+        active[r.id]=nil
+    end
+    for _,r in pairs(records) do visit(r) end
+    -- A second root can reveal a conflict in an already visited branch.
+    -- Propagate only upwards so unrelated siblings remain verifiable.
+    local queue={}
+    for id in pairs(issues) do queue[#queue+1]=id end
+    local i=1
+    while i<=#queue do
+        local id=queue[i]
+        for parent in pairs(parents[id] or {}) do
+            if not issues[parent] then
+                issues[parent]=issues[id]
+                queue[#queue+1]=parent
+            end
+        end
+        i=i+1
+    end
+    return issues
+end

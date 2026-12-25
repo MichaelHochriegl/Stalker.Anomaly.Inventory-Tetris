@@ -1,0 +1,1727 @@
+-- Non-modal storage windows, independent of both native inventory lists.
+-- Nothing here creates a fake cell, opens a second loot GUI or equips gear.
+local containers,layout=inventory_tetris_containers,inventory_tetris_layout
+local view,access=inventory_tetris_view,inventory_tetris_access
+local cases=inventory_tetris_cases
+local theme=inventory_tetris_profiles
+local routing=inventory_tetris_distribution
+local skin=inventory_tetris_skin
+local overlays=inventory_tetris_overlays
+local xml
+local function rect(win,x,y,w,h)
+    win:SetWndPos(vector2():set(x,y))
+    win:SetWndSize(vector2():set(w,h))
+end
+
+local function create(gui)
+    if not xml then
+        xml=CScriptXmlInit()
+        xml:ParseFile("inventory_tetris.xml")
+    end
+    local root=xml:InitStatic("tile",gui)
+    skin.apply(root,"sheet")
+    local ui={root=root,pools={},head=xml:InitStatic("tile",root),foot=xml:InitStatic("tile",root)}
+    skin.apply(ui.head,"band")
+    skin.apply(ui.foot,"strap")
+    -- Separate layers give reused icons and labels stable draw order.
+    for _,key in ipairs({"frame","liner","base","icon","counter","label","highlight"}) do
+        local layer=xml:InitStatic("tile",root)
+        layer:SetTextureColor(GetARGB(0,0,0,0))
+        ui.pools[key]={parent=layer,n=0}
+    end
+    root:Show(false)
+    return ui
+end
+
+-- X-Ray draws statics in creation order. Keep the roots in that order
+-- and move logical windows between their widget pools when raising one.
+-- The single drag icon is always created last, above every window.
+local function layers(gui)
+    local result={}
+    -- Keep one pool across changes to the window limit. The ghost must remain last.
+    for i=1,4 do result[i]=create(gui) end
+    result.ghost=xml:InitStatic("tile",gui)
+    result.ghost:Show(false)
+    for _,ui in ipairs(result) do ui.ghost=result.ghost end
+    return result
+end
+
+local positions={}
+function start()
+    RegisterScriptCallback("load_state",function() positions={} end)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if se then positions[se.id]=nil end
+    end)
+end
+
+local function draw(w,layer,x,y,width,height)
+    local pool=w.ui.pools[layer]
+    pool.n=pool.n+1
+    local win=pool[pool.n]
+    if not win then
+        local text=layer=="label"
+        win=xml:InitStatic(text and "caption" or "tile",pool.parent)
+        if layer=="liner" then skin.init_row(win) end
+        pool[pool.n]=win
+    end
+    if layer=="label" then win:TextControl():SetFont(theme.caption_font()) end
+    rect(win,x,y,width,height)
+    win:Show(true)
+    return win
+end
+
+local function tile(w,x,y,width,height,color)
+    draw(w,"base",x,y,width,height):SetTextureColor(color)
+end
+
+local function label(w,x,y,width,text,color)
+    local win=draw(w,"label",x,y,width,17)
+    local t=win:TextControl()
+    local limit=math.max(4,math.floor(width/(7*w.ratio*theme.text_factor())))
+    if #text>limit then text=text:sub(1,limit-3).."..." end
+    t:SetText(text)
+    t:SetTextColor(color or theme.color("text"))
+    return win
+end
+
+local function name(sec)
+    local key=SYS_GetParam(0,sec,"inv_name_short")
+    local short=key and game.translate_string(key)
+    if short and short~="" and short~="default" then return short end
+    key=SYS_GetParam(0,sec,"inv_name")
+    return key and game.translate_string(key) or sec
+end
+
+local function display_name(it)
+    local m=it.container and inventory_tetris_storage.label(it.ids[1],it.sec)
+    return theme.label_title(m,name(it.sec))
+end
+
+function art(win,it,turned,x,y,dx,dy,alpha,factor)
+    local tex=utils_xml.get_icons_texture and utils_xml.get_icons_texture(it.sec)
+    if not (tex and utils_xml.get_item_axis) then win:Show(false) return false end
+    win:InitTexture(tex)
+    win:SetTextureRect(Frect():set(utils_xml.get_item_axis(it.sec,nil,true)))
+    win:SetStretchTexture(true)
+    win:SetTextureColor(GetARGB(alpha,255,255,255))
+    win:EnableHeading(turned)
+    win:SetHeading(turned and -math.pi/2 or 0)
+    -- Inset the artwork about the centre of the oriented footprint. Keep
+    -- the board, grab coordinates and highlight at full target pitch.
+    if factor and factor~=1 then
+        local w,h=layout.size(it,turned)
+        x,y=x+w*dx*(1-factor)/2,y+h*dy*(1-factor)/2
+        dx,dy=dx*factor,dy*factor
+    end
+    if turned then
+        -- Unlike the native cell icon, tile is positioned by its top
+        -- left. X-Ray turns the texture about the unrotated window centre.
+        local width,height=it.w*dy,it.h*dy
+        rect(win,x+(it.h*dx-width)/2,y+(it.w*dy-height)/2,width,height)
+    else
+        rect(win,x,y,it.w*dx,it.h*dy)
+    end
+    win:Show(true)
+    return true
+end
+
+-- A transparent group inside Anomaly's native item information frame.
+-- Reuse the same atlas/HD override path as the inventory and a bounded
+-- per-dialog pool. These pictures never participate in inventory input.
+function compatibility_title(groups,heading,side)
+    local title=game.translate_string(heading)
+    if side~="both" or groups.left or groups.right then
+        title=title.."  /  "..game.translate_string("st_it_mount_"..side)
+    end
+    return title
+end
+
+function compatibility(info,pool,groups,heading,size,top)
+    if not xml then xml=CScriptXmlInit() xml:ParseFile("inventory_tetris.xml") end
+    local ratio=utils_xml.screen_ratio()
+    local width=info.frame:GetWidth()
+    local span=width-24*ratio
+    if span<=0 then return end
+    if not pool.root then
+        pool.root=xml:InitStatic("group",info.dialog)
+        pool.labels,pool.icons={},{}
+    end
+    pool.root:Show(false)
+    local y,labels,icons=0,0,0
+    local function take(list,i,kind)
+        if not list[i] then list[i]=xml:InitStatic(kind,pool.root) end
+        local win=list[i]
+        win:Show(true)
+        return win
+    end
+    local step=(size+12)*ratio
+    local cols=math.max(1,math.floor(span/step))
+    for _,side in ipairs({"both","left","right"}) do
+        local items=groups[side]
+        if items then
+            table.sort(items)
+            local title=compatibility_title(groups,heading,side)
+            labels=labels+1
+            local caption=take(pool.labels,labels,"caption")
+            rect(caption,0,y,span,18)
+            caption:TextControl():SetText(title)
+            caption:TextControl():SetTextColor(GetARGB(255,176,174,169))
+            y=y+22
+            for i,sec in ipairs(items) do
+                local col=(i-1)%cols
+                if col==0 and i>1 then y=y+size+4 end
+                local w,h=inventory_tetris_inventory.footprint(sec)
+                local scale=math.min(size/h,math.min(size,span/ratio)/w)
+                icons=icons+1
+                local win=take(pool.icons,icons,"tile")
+                if not art(win,{sec=sec,w=w,h=h},false,col*step+(math.min(step,span)-w*scale*ratio)/2,
+                    y+(size-h*scale)/2,scale*ratio,scale,255) then return end
+            end
+            y=y+size+8
+        end
+    end
+    for i=labels+1,#pool.labels do pool.labels[i]:Show(false) end
+    for i=icons+1,#pool.icons do pool.icons[i]:Show(false) end
+    if top+y>764 then return end
+    rect(pool.root,12*ratio,top,span,y)
+    return top+y
+end
+
+local function position(w,x,y)
+    w.x=math.max(4,math.min(1020-w.width,x))
+    w.y=math.max(4,math.min(764-w.height,y))
+    rect(w.ui.root,w.x,w.y,w.width,w.height)
+end
+
+local page_size=5
+local amber
+local function description(row)
+    local text=row.badge
+    if row.mark and row.mark~="" then text=text.."  ["..tostring(row.mark).."]" end
+    if row.mixed then text=text.."  mixed" end
+    if type(row.ammo)=="string" then text=text.."  "..name(row.ammo) end
+    return text
+end
+
+-- Reuse the popup and its pools. Even a very large parts stack needs
+-- only five clickable rows. Selection is tied to this exact board.
+local function picker(w,list)
+    label(w,10,37,w.width-20,name(list.item.sec).."    x"..#list.rows,amber)
+    for i=1,page_size do
+        local row=list.rows[list.first+i-1]
+        if not row then break end
+        local y=60+(i-1)*25
+        tile(w,8,y,w.width-16,23,GetARGB(255,36,43,43))
+        label(w,13,y+3,w.width-26,"#"..row.id.."    "..description(row))
+    end
+    if list.first>1 then label(w,10,190,62,"< Prev",amber) end
+    local page=math.ceil(list.first/page_size).." / "..math.ceil(#list.rows/page_size)
+    label(w,w.width/2-29,190,68,page)
+    if list.first+page_size<=#list.rows then label(w,w.width-53,190,50,"Next >",amber) end
+end
+
+-- These are display hints only. w.details also controls selection and
+-- withdrawal, so never put a plain item's condition in that table.
+local function compact_value(w,it,row,x,y,width,height,inset)
+    if not w.strip or it.container or it.rounds then return end
+    local f=theme.field()
+    if it.mag then
+        if not f.compact_rounds then return end
+        local mag=row or cases.magazine_info(it,it.ids[1])
+        if not mag then return end
+        local value,cap=overlays.magazine_lines(mag.badge,width,height,w.ratio)
+        local function line(text,top)
+            local span=math.min(width-w.ratio,(#text*6+3)*w.ratio)
+            local label=draw(w,"label",x+w.ratio,top,span,12):TextControl()
+            label:SetFont(overlays.small_font())
+            label:SetText(text)
+            label:SetTextColor(amber)
+        end
+        line(value,y+1)
+        if cap then line(cap,y+13) end
+        w.readouts[it]=mag.badge
+        return true
+    end
+    if not f.condition_strips then return end
+    local value=row and row.value
+    if not value and SYS_GetParam(1,it.sec,"use_condition",false) and not (IsItem and IsItem("multiuse",it.sec)) then
+        local obj=level.object_by_id(it.ids[1])
+        if obj and obj:section()==it.sec then value=obj:condition() end
+    end
+    local stat=overlays.condition(it.sec,value)
+    if not stat then return end
+    local left,top=x+inset*w.ratio,y+height-inset-w.strip
+    local span=width-2*inset*w.ratio
+    draw(w,"counter",left,top,span,w.strip):SetTextureColor(GetARGB(237,55,56,52))
+    if value>0 then draw(w,"counter",left,top,span*value,w.strip):SetTextureColor(stat.color) end
+    w.readouts[it]=row and row.badge or stat.text
+    return true
+end
+
+local function grid(w,b)
+    local f=theme.field()
+    local line,edge=theme.color("muted",f.contrast),theme.color("rim")
+    local empty=skin.empty_color()
+    for _,part in ipairs(b.profile.parts) do
+        local x,y=w.left+(part.x-1)*w.dx,w.top+(part.y-1)*w.dy
+        local width,height=part.w*w.dx,part.h*w.dy
+        if height>0 then
+            local pad=b.map and math.min(f.compartment_gap*.5,w.dy*.08) or 0
+            draw(w,"frame",x+pad*w.ratio,y+pad,width-2*pad*w.ratio,height-2*pad):SetTextureColor(part.side and theme.color("accent") or edge)
+            local inset=pad+1
+            draw(w,"frame",x+inset*w.ratio,y+inset,width-2*inset*w.ratio,height-2*inset):SetTextureColor(theme.color("surface"))
+            -- Unlike the actor pane, container windows own the draw order.
+            -- Paint the liner once beneath each row, then the occupied areas.
+            if f.empty_opacity>0 then
+                for j=0,part.h-1 do
+                    local t=j==0 and inset or 0
+                    local u=j==part.h-1 and w.dy-inset or w.dy
+                    local row=draw(w,"liner",x+inset*w.ratio,y+j*w.dy+t,width-2*inset*w.ratio,u-t)
+                    skin.row(row,part.x-1,part.w,part.y-1+j,t/w.dy,u/w.dy)
+                    row:SetTextureColor(empty)
+                end
+            end
+            if f.grid_line>0 then
+                for i=1,part.w-1 do tile(w,x+i*w.dx,y+inset,f.grid_line*w.ratio,height-2*inset,line) end
+                for i=1,part.h-1 do tile(w,x+inset*w.ratio,y+i*w.dy,width-2*inset*w.ratio,f.grid_line,line) end
+            end
+        end
+    end
+    for _,it in ipairs(b.items) do
+        local x,y=w.left+(it.x-1)*w.dx,w.top+(it.y-1)*w.dy
+        local cols,rows=layout.size(it,it.rotated)
+        local width,height=cols*w.dx,rows*w.dy
+        local inset=1+(b.map and math.min(f.compartment_gap*.5,w.dy*.08) or 0)
+        tile(w,x+inset*w.ratio,y+inset,width-2*inset*w.ratio,height-2*inset,
+            it.excess and GetARGB(200,111,45,33) or theme.color("well"))
+        local win=draw(w,"icon",x,y,width,height)
+        if art(win,it,it.rotated,x,y,w.dx,w.dy,255,f.icon_scale/100) then w.icons[it]=win
+        else label(w,x+2,y,width-2,name(it.sec)) end
+        local badge,row
+        if not it.rounds and b.policy and b.policy.display~="count" then
+            local rows=cases.ranked(b.policy,it,false)
+            row=rows and rows[1]
+            if w.pick_item==it and rows then
+                for _,entry in ipairs(rows) do if entry.id==w.pick then row=entry break end end
+            end
+            if row then w.details[it]=description(row) end
+        end
+        local compact=compact_value(w,it,row,x,y,width,height,inset)
+        if row and not compact then
+            label(w,x+2,y,width,row.badge,w.pick_item==it and amber or nil)
+        end
+        if it.container then
+            local count=inventory_tetris_storage.count(it.ids[1])
+            local mark=routing.marker(it.ids[1],it.sec)
+            if count>0 or mark~="" then badge=mark..(count>0 and "+"..count or "") end
+            local m=inventory_tetris_storage.label(it.ids[1],it.sec)
+            if m then
+                local tint=theme.label_color(m)
+                local bar=tint and f.label_stripes and f.label_width*w.ratio or 0
+                local space=width-bar-4*w.ratio
+                if inventory_tetris_storage.lock_marker(it)~="" then space=space-20*w.ratio end
+                if bar>0 then
+                    draw(w,"counter",x+width-bar,y,bar,height):SetTextureColor(tint)
+                end
+                local title=f.label_names and height>=(badge and 34 or 21) and
+                    theme.short_label(m,math.floor(space/(8*w.ratio*theme.text_factor())))
+                if title then
+                    local span=math.min(space,(#title*8+2)*w.ratio*theme.text_factor())
+                    draw(w,"counter",x,y,span+2*w.ratio,16):SetTextureColor(theme.color("surface",228))
+                    label(w,x+w.ratio,y,span,title,tint)
+                end
+            end
+        elseif it.rounds then
+            -- Keep the number readable on bright ammo art. Unlike names,
+            -- never shorten a large count to an ellipsis in a narrow cell.
+            local small=w.strip and f.compact_rounds
+            local text=(small and "" or "x")..it.rounds
+            local span=math.min(width-2*w.ratio,(small and #text*6+3 or #text*7+6)*w.ratio)
+            draw(w,"counter",x+w.ratio,y+1,span,small and 12 or 14):SetTextureColor(theme.color("surface",218))
+            local count=draw(w,"label",x+(small and 2 or 3)*w.ratio,y,span,small and 13 or 16):TextControl()
+            if small then count:SetFont(overlays.small_font()) end
+            count:SetText(text)
+            count:SetTextColor(theme.color("text"))
+        elseif #it.ids>1 then badge="x"..#it.ids end
+        if badge and (not w.details[it] or height>=34) then
+            label(w,x+2,y+height-17,width,badge,GetARGB(255,255,221,151))
+        end
+        local lock=inventory_tetris_storage.lock_marker(it)
+        if lock~="" then
+            local span=(#lock*7+5)*w.ratio
+            local bottom=it.rounds or (compact and it.mag) or (w.details[it] and not compact)
+            local top=bottom and y+math.max(0,height-16) or y+1
+            draw(w,"counter",x+width-span,top,span,14):SetTextureColor(theme.color("surface",225))
+            label(w,x+width-span+w.ratio,top-1,span,lock,amber)
+        end
+    end
+end
+
+-- Row hit targets stay stationary when the file under the cursor slides.
+local function files(w,b)
+    w.sheets={}
+    for row=1,b.draw_rows do
+        local it=b.cells[row] and b.cells[row][1]
+        local x,y=w.left,w.top+(row-1)*w.dy
+        if it then
+            local color=it.excess and GetARGB(255,107,48,38)
+                or (row%2==1 and GetARGB(255,66,61,49) or GetARGB(255,54,51,43))
+            local sheet=draw(w,"base",x,y,w.dx,w.dy-1)
+            sheet:SetTextureColor(color)
+            local lock=inventory_tetris_storage.lock_marker(it)
+            label(w,x+7,y+1,w.dx-67,(lock~="" and lock.."   " or "")..name(it.sec),theme.color("text"))
+            label(w,x+w.dx-51,y+1,50,"x"..(it.rounds or #it.ids),amber)
+            w.sheets[it]={win=sheet,color=color,y=y}
+        else
+            tile(w,x,y,w.dx,w.dy-1,theme.color("well"))
+            label(w,x+6,y+1,32,string.format("%02d",row),theme.color("muted"))
+        end
+    end
+end
+
+local function mount_row(w,b,path)
+    local f=theme.expansion_config()
+    w.mounts=nil
+    if not b or w.list or not b.profile.mounts or not f.enabled or not f.allow_stowed_mounts
+        or (#path>1 and not f.allow_nested_mounts) or (path[1].source and not f.allow_external_mounts) then return end
+    local r=inventory_tetris_storage.record(path[#path].id)
+    local slots=inventory_tetris_pouches.mounts(r and r.items)
+    if not slots then return end
+    local width=(w.width-26)/2
+    for i,side in ipairs({"left","right"}) do
+        local ref=slots[side]
+        if b.profile.mounts[side] then
+            w.mounts=w.mounts or {}
+            local m={side=side,x=10+(i-1)*(width+6),y=37,w=width,h=40}
+            if ref then
+                local dx,dy=inventory_tetris_inventory.footprint(ref.sec)
+                m.id,m.key,m.item=ref.id,ref.key,{sec=ref.sec,w=dx,h=dy,ids={ref.id},container=true}
+            end
+            w.mounts[side]=m
+        end
+    end
+    if w.mounts then w.height,w.top=w.height+46,w.top+46 end
+end
+
+local function draw_mounts(w)
+    for _,m in pairs(w.mounts or {}) do
+        local rim=draw(w,"frame",m.x,m.y,m.w,m.h)
+        m.rim,m.normal=rim,m.id and amber or theme.color("rim")
+        rim:SetTextureColor(m.normal)
+        local well=draw(w,"frame",m.x+1,m.y+1,m.w-2,m.h-2)
+        well:SetTextureColor(theme.color("surface"))
+        local x=m.x+6
+        if m.item then
+            local dy=32/math.max(m.item.w,m.item.h)
+            art(draw(w,"icon",x,m.y,32,32),m.item,false,x,m.y+(40-m.item.h*dy)/2,dy*w.ratio,dy,255)
+            x=x+36*w.ratio
+        end
+        local width=m.w-(x-m.x)-3
+        local side=label(w,x,m.y+3,width,m.side=="left" and "LEFT" or "RIGHT",theme.color("muted"))
+        local mark=m.item and inventory_tetris_storage.label(m.id,m.item.sec)
+        local title=label(w,x,m.y+19,width,m.item and display_name(m.item) or "Empty mount",theme.label_color(mark))
+        if not m.id and not theme.expansion_config().show_empty_mounts then m.widgets={rim,well,side,title} end
+    end
+end
+
+local function mount_at(w,p)
+    if not w or w.board~=w.view.board then return end
+    for _,m in pairs(w.mounts or {}) do
+        local x,y=p.x-w.x-m.x,p.y-w.y-m.y
+        if not m.hidden and x>=0 and x<m.w and y>=0 and y<m.h then return m end
+    end
+end
+
+local function paint(w,s)
+    local b=w.view.board
+    local path=w.view.path
+    if b~=w.board then w.list,w.pick,w.pick_item=nil,nil,nil end
+    w.details,w.readouts,w.inspection,w.inspected={},{},nil,nil
+    w.board,w.ratio=b,s.ratio or utils_xml.screen_ratio()
+    containers.leave(w.drag)
+    w.drag,w.icons,w.hidden=nil,{},nil
+    local cols,rows=b and b.draw_cols or 1,b and b.draw_rows or 1
+    w.files=b and b.policy and b.policy.files or false
+    w.sheets,w.over_file=nil,nil
+    local f=theme.field()
+    local zoom=f.window_scale/100
+    local pitch=s.panes and s.panes[false].dy or f.cell_size
+    w.source_pitch=pitch
+    w.dy=math.min(pitch*zoom,438*zoom/(cols*w.ratio),560/math.max(1,rows))
+    w.dx=w.dy*w.ratio
+    if w.files then w.dx,w.dy=math.max(256,375*w.ratio*zoom),math.min(math.max(18,23*zoom),670/math.max(1,rows)) end
+    w.width=math.max(270,340*w.ratio,cols*w.dx+22)
+    w.height=math.max(114,rows*w.dy+75)
+    if w.list then w.height,w.width=242,math.max(w.width,400*w.ratio) end
+    w.left,w.top=(w.width-cols*w.dx)/2,40
+    w.strip=not w.files and not w.list and overlays.measure(w.dy)
+    mount_row(w,b,path)
+    position(w,w.x or f.window_x,w.y or f.window_y)
+    w.ui.root:Show(true)
+    for _,pool in pairs(w.ui.pools) do
+        pool.n=0
+        rect(pool.parent,0,0,w.width,w.height)
+    end
+    amber=theme.color("accent")
+    rect(w.ui.head,1,1,w.width-2,30)
+    local start=10
+    if w.list or #path>w.view.root_depth then
+        label(w,9,7,47,"< Back",amber)
+        start=56
+    end
+    local leaf=path[#path]
+    local tag=inventory_tetris_storage.label(leaf.id,leaf.sec)
+    local title=theme.label_title(tag,name(leaf.sec))
+    local owner=inventory_tetris_external.title(path)
+    if owner then title=owner.." / "..title end
+    if #s.windows>1 then title=string.format("%02d   %s",w.number,title) end
+    w.can_mark=b and not path[1].source and not w.list and routing.eligible(leaf.sec)
+    if w.can_mark then
+        local mode=inventory_tetris_storage.route(leaf.id,leaf.sec) or "manual"
+        label(w,w.width-119,7,32,"["..mode:sub(1,1):upper().."]",amber)
+    end
+    label(w,start,7,w.width-start-(w.can_mark and 120 or 90),title,theme.label_color(tag) or (w==s.window and amber or nil))
+    label(w,w.width-19,7,18,"X",amber)
+    if b then
+        draw_mounts(w)
+        label(w,w.width-86,7,62,b.used.." / "..b.capacity,amber)
+        if w.list then picker(w,w.list) elseif w.files then files(w,b) else grid(w,b) end
+    else label(w,12,52,w.width-24,"Opening...") end
+    local bottom=w.height-25
+    rect(w.ui.foot,1,bottom-1,w.width-2,25)
+    local kg_width=math.max(64,112*w.ratio)
+    local cfg=theme.sort_config()
+    w.sort_w=b and b.count>0 and not w.list and cfg.show_buttons and containers.sortable(w.view,cfg)
+        and 50*w.ratio or nil
+    local offset=w.sort_w or 0
+    w.hint_width=w.width-kg_width-14-offset
+    w.return_zone=draw(w,"base",1,bottom-1,w.width-2,25)
+    w.return_zone:SetTextureColor(GetARGB(76,132,108,66))
+    w.return_zone:Show(false)
+    if w.sort_w then label(w,9,bottom+4,w.sort_w,"[SORT]",amber) end
+    w.hint=draw(w,"label",9+offset,bottom+4,w.hint_width,17):TextControl()
+    w.hint:SetTextColor(theme.color("muted"))
+    w.hint:SetText("")
+    -- The label pool may assign either control to a different role on paint.
+    w.last_hint,w.last_kg,w.last_cap=nil,nil,nil
+    if w.strip and f.overlay_inspection and w.left>=64*w.ratio+8 and rows*w.dy>=50 then
+        w.inspection=draw(w,"icon",0,0,1,1)
+        w.inspection:Show(false)
+    end
+    w.kg=draw(w,"label",w.width-kg_width,bottom+4,kg_width,17):TextControl()
+    w.kg:SetTextColor(amber)
+    w.mark=draw(w,"highlight",0,0,1,1)
+    if w.ui.merge_badge then view.merge_badge(w.ui.merge_badge) end
+    w.mark:Show(false)
+    for _,pool in pairs(w.ui.pools) do
+        for i=pool.n+1,#pool do pool[i]:Show(false) end
+    end
+end
+
+local function hit(s,p)
+    if not s.windows then return end
+    for i=#s.windows,1,-1 do
+        local w=s.windows[i]
+        if w.width and p.x>=w.x and p.x<w.x+w.width and p.y>=w.y and p.y<w.y+w.height then return w end
+    end
+end
+
+function sort_target(s,button)
+    local p=GetCursorPosition()
+    local w=hit(s,p)
+    if w then
+        local on_button=w.sort_w and p.x>=w.x+9 and p.x<w.x+9+w.sort_w
+            and p.y>=w.y+w.height-21 and p.y<w.y+w.height-4
+        return w,w.board and not w.list and (not button or on_button)
+    end
+end
+
+function over(s)
+    return s.window~=nil and hit(s,GetCursorPosition())~=nil
+end
+
+local function render_order(s)
+    for i,ui in ipairs(s.container_ui) do
+        local w=s.windows[i]
+        if w then
+            w.ui=ui
+            paint(w,s)
+        else ui.root:Show(false) end
+    end
+end
+
+local function focus(s,w,raise)
+    local list=s.windows
+    if w==s.window and (not raise or w==list[#list]) then return end
+    if raise then
+        for i,child in ipairs(list) do
+            if child==w then table.remove(list,i) break end
+        end
+        list[#list+1]=w
+    end
+    s.window=w
+    render_order(s)
+end
+
+function cycle(s,step)
+    if not s.windows or #s.windows<2 then return false end
+    local numbered={}
+    for i,w in ipairs(s.windows) do numbered[i]=w end
+    table.sort(numbered,function(a,b) return a.number<b.number end)
+    for i,w in ipairs(numbered) do
+        if w==s.window then
+            focus(s,numbered[(i-1+step)%#numbered+1],true)
+            return true
+        end
+    end
+end
+
+local function display(cc,s,v)
+    if not v then return end
+    s.windows=s.windows or {}
+    if not s.container_ui then s.container_ui=layers(cc.owner) end
+    local taken={}
+    for _,w in ipairs(s.windows) do
+        if w.view==v then focus(s,w,true) return end
+        taken[w.number]=true
+    end
+    if not containers.read(v) then containers.close(v) return end
+    local link=v.path[#v.path]
+    local cfg=theme.windows_config()
+    local pos=cfg.remember_positions and positions[link.id]
+    local offset=#s.windows*cfg.cascade_offset
+    local number=1
+    while taken[number] do number=number+1 end
+    local f=theme.field()
+    local w={view=v,number=number,x=f.window_x+offset,y=f.window_y+offset}
+    if pos and pos.sec==link.sec then w.x,w.y=pos.x,pos.y end
+    focus(s,w,true)
+end
+
+local function between(s,w,d)
+    return s.window~=w and s.window.drag==d
+end
+
+local function cell(w,p)
+    if w.list then return end
+    local x=math.floor((p.x-w.x-w.left)/w.dx)+1
+    local y=math.floor((p.y-w.y-w.top)/w.dy)+1
+    local row=w.board and w.board.cells[y]
+    return x,y,row and row[x]
+end
+
+-- A window always masks the panels behind it, including its blank cells.
+function tooltip_hit(s)
+    local p=GetCursorPosition()
+    local w=hit(s,p)
+    if not w then return end
+    if w.board and w.board==w.view.board and not w.list then
+        local m=mount_at(w,p)
+        if m then return w,nil,m end
+        local _,_,it=cell(w,p)
+        return w,it
+    end
+    return w
+end
+
+-- Reuse the Field kit materials and icon renderer. This layer has no
+-- buttons and is never registered as an open window or transfer target.
+function tooltip_panel(cc,s,data,cfg)
+    if not s.container_ui then s.container_ui=layers(cc.owner) end
+    local ratio=s.ratio or utils_xml.screen_ratio()
+    local w=s.tip_panel
+    if not w then
+        w={ui=create(cc.owner)}
+        s.tip_panel=w
+    end
+    -- Reserve a separate row budget for each mounted pouch so even a
+    -- full rig cannot push one of its mounts out of the preview.
+    local lines,more={},0
+    local function section(group,title,limit)
+        if title then lines[#lines+1]={heading=title,group=group} end
+        local n=cfg.show_contents and math.min(#group.rows,limit) or 0
+        for i=1,n do lines[#lines+1]=group.rows[i] end
+        more=more+#group.rows-n
+    end
+    if data.mounts then
+        section(data,"Rig",cfg.max_rows)
+        for _,side in ipairs({"left","right"}) do
+            local group=data.mounts[side]
+            if group then
+                local title=(side=="left" and "L   " or "R   ")..theme.label_title(group.label,name(group.sec))
+                section(group,title,cfg.max_pouch_rows)
+            end
+        end
+    else
+        section(data,nil,cfg.max_rows)
+    end
+    local accent,muted=theme.color("accent"),theme.color("muted")
+    local units_w=data.mounts and 392 or 334
+    local width=units_w*ratio
+    w.width,w.height,w.ratio=width,86+#lines*23,ratio
+    local ui=w.ui
+    ui.root:SetWndSize(vector2():set(width,w.height))
+    for _,pool in pairs(ui.pools) do
+        pool.n=0
+        rect(pool.parent,0,0,width,w.height)
+    end
+    rect(ui.head,1,1,width-2,24)
+    rect(ui.foot,1,w.height-23,width-2,22)
+    local title=theme.label_title(data.label,name(data.sec))
+    local flags=data.flags
+    if flags~="" then title="["..flags.."]  "..title end
+    label(w,10*ratio,4,width-20*ratio,title,theme.label_color(data.label))
+    local units=data.files and " files" or " cells"
+    local usage=(data.used or "?").." / "..data.capacity..units
+    local kg=not data.weight and "" or data.limit>0 and string.format("%.2f / %g kg",data.weight,data.limit)
+        or string.format("%.2f kg",data.weight)
+    label(w,10*ratio,30,162*ratio,usage,accent)
+    label(w,width-151*ratio,30,145*ratio,kg,accent)
+    local span=width-20*ratio
+    tile(w,10*ratio,50,span,2,theme.color("rim"))
+    if data.used and data.used>0 and data.capacity>0 then
+        tile(w,10*ratio,50,span*math.min(1,data.used/data.capacity),2,accent)
+    end
+    for i,row in ipairs(lines) do
+        local y=57+(i-1)*23
+        if row.heading then
+            local g=row.group
+            local cells=(g.base_used or g.used).." / "..(g.base_capacity or g.capacity)
+            local mass=g~=data and g.weight and string.format("%.2f kg",g.weight)
+            tile(w,6*ratio,y,width-12*ratio,22,theme.color("well"))
+            label(w,10*ratio,y+2,238*ratio,row.heading,theme.label_color(g.label) or accent)
+            label(w,250*ratio,y+2,69*ratio,cells,muted)
+            if mass then label(w,320*ratio,y+2,69*ratio,mass,muted) end
+        else
+            if not data.mounts and i%2==1 then tile(w,6*ratio,y,width-12*ratio,22,theme.color("well")) end
+            local offset=10
+            if cfg.show_icons then
+                local iw,ih=inventory_tetris_inventory.footprint(row.sec)
+                local step=math.min(34/iw,20/ih)
+                local icon=draw(w,"icon",0,0,1,1)
+                art(icon,{sec=row.sec,w=iw,h=ih},false,(27-iw*step/2)*ratio,y+11-ih*step/2,step*ratio,step,255)
+                offset=50
+            end
+            local column=units_w-math.max(74,10+7*#row.quantity)
+            label(w,offset*ratio,y+2,(column-offset-7)*ratio,theme.label_title(row.label,name(row.sec)),theme.label_color(row.label))
+            label(w,column*ratio,y+2,(units_w-column-3)*ratio,row.quantity,accent)
+        end
+    end
+    local note=data.saved and "Saved contents" or "Contents"
+    if data.unverified then note="Saved positions unavailable"
+    elseif (data.excess or 0)>0 then note="Refit required"
+    elseif not data.mounts and #data.rows==0 then note="Empty"
+    elseif more>0 and cfg.show_contents then note=note.."   +"..more.." more"
+    elseif more>0 then note=note.."   "..more..(more==1 and " entry" or " entries") end
+    label(w,10*ratio,w.height-21,width-20*ratio,note,muted)
+    for _,pool in pairs(ui.pools) do
+        for i=pool.n+1,#pool do pool[i]:Show(false) end
+    end
+    return w
+end
+
+-- The native panel handles its own scrolling, grouping and item sizes.
+-- Never infer a slot from an index or treat a header as loose space.
+local function panel_hit(gui)
+    local panel=gui.CC.npc_bag
+    if not panel or not panel:IsShown() or not panel:IsCursorOverWindow() or not panel.GetCell_Focused
+        or panel.sorter or panel.deferred or panel.ignore_scroll then return end
+    local ci=panel:GetCell_Focused(true)
+    if ci then return ci end
+    local groups=panel.inv_sections
+    for _,h in ipairs(groups and groups.pool or {}) do
+        if h.bg and h.bg:IsShown() and h.bg:IsCursorOverWindow() then return end
+    end
+    return false
+end
+
+-- Resolve the topmost window before any underlying player or loot cell.
+-- Do not raise it here. The previously focused window is the destination.
+function shortcut_hit(cc,s)
+    local p=GetCursorPosition()
+    local w=hit(s,p)
+    if w then
+        local _,_,it=cell(w,p)
+        return it,w
+    end
+    local ci=view.hit(cc,s)
+    if ci then return s.board.by_index[ci.indx] end
+    if cc.owner.mode=="loot" then
+        local loot=panel_hit(cc.owner)
+        if loot and loot.ID then return nil,nil,loot end
+    end
+end
+
+local function public_target(gui,d)
+    local cfg=theme.same_source_config()
+    if not cfg.enabled or not cfg.loose_to_container or not cfg.closed_containers or gui.npc_is_companion then return end
+    local ci=panel_hit(gui)
+    if not ci or not ci.ID or ci.ID==d.stack[1] or not ci:IsShown() or not ci.area
+        or not containers.kind(ci.section) or not inventory_tetris_external.classify(gui,gui.npc_id) then return end
+    local t=d.native
+    if not t or not rawequal(t.ci,ci) or t.ids[1]~=ci.ID or t.sec~=ci.section then
+        t={public=true,ci=ci,sec=ci.section,ids={ci.ID},w=ci.area.w,h=ci.area.h,container=true}
+        d.native=t
+    end
+    return {shell=t,local_move=true}
+end
+
+function public_mark(cc,s,aim)
+    if not aim or not theme.same_source_config().highlight_destinations then
+        if s.public_mark then s.public_mark:Show(false) end
+        return
+    end
+    if not s.public_mark then
+        if not xml then xml=CScriptXmlInit() xml:ParseFile("inventory_tetris.xml") end
+        s.public_mark=xml:InitStatic("tile",cc.owner)
+    end
+    local r=Frect():set(0,0,0,0)
+    aim.shell.ci.cell:GetAbsoluteRect(r)
+    rect(s.public_mark,r.x1,r.y1,r.x2-r.x1,r.y2-r.y1)
+    s.public_mark:SetTextureColor(aim.pending and GetARGB(100,214,164,72)
+        or aim.ok and GetARGB(105,98,195,131) or GetARGB(120,222,72,49))
+    s.public_mark:Show(true)
+end
+
+-- A floating window owns its entire rectangle, including the header,
+-- a picker or a still loading board. Never aim through it at the player.
+function loot_target(cc,s,d)
+    local p=GetCursorPosition()
+    local w=hit(s,p)
+    if w then
+        local aim={window=w,board=w.board,local_move=w.view.path[1].source~=nil}
+        if w.list or not w.board or w.view.board~=w.board then return aim end
+        local m=mount_at(w,p)
+        if m then aim.mount=m.side return aim end
+        local x,y,it=cell(w,p)
+        if it and it.container then
+            aim.shell=it
+        elseif x>=1 and y>=1 and x<=w.board.cols and y<=w.board.rows then
+            local merge=cases.stack_target(w.board,d.item,x,y,false)
+            if merge then x,y=merge.x,merge.y
+            elseif not w.files then x,y=x-d.dx,y-d.dy end
+            aim.x,aim.y=x,y
+        end
+        return aim
+    end
+    local aim=public_target(cc.owner,d)
+    if aim then return aim end
+    if not s.board or not s.panes or inventory_tetris_slots.target(cc,s) then return end
+    local shell=view.deposit_target(cc,s)
+    if shell and shell.container then return {shell=shell,board=s.board} end
+end
+
+local function split(s,w,d)
+    if d==s.drag then return w.board.policy and d.shift and #d.item.ids>1 end
+    if between(s,w,d) then return d.chosen and #d.item.ids>1 end
+    return d.one
+end
+
+local function target(cc,s,w,d)
+    if w.list or not w.board or w.board~=w.view.board then return end
+    if over(s) then
+        local x,y=cell(w,GetCursorPosition())
+        local merge=cases.stack_target(w.board,d.physical or d.item,x,y,false)
+        local turned=d.rotated
+        if merge then x,y,turned=merge.x,merge.y,merge.rotated
+        elseif not w.files then x,y=x-d.dx,y-d.dy end
+        local ok,reason,first
+        if between(s,w,d) then
+            ok,reason,first=containers.between(cc,s,d,w,x,y,false)
+        else
+            ok,reason,first=containers.preview(w.view,d.item,x,y,turned,d==s.drag,split(s,w,d))
+        end
+        return x,y,ok,false,true,reason,first or (ok and merge),turned
+    end
+    if d~=w.drag or not s.board or s.partial or s.dirty then return end
+    local x,y,where,gap=view.cursor(cc,s)
+    if not x or gap then return end
+    local physical=d.physical or d.item
+    local merge=cases.stack_target(s.board,physical,x,y,where)
+    if merge then x,y=merge.x,merge.y else x,y=x-d.dx,y-d.dy end
+    local valid=merge or layout.fits(s.board,physical,x,y,d.rotated,where)
+    local reason
+    if valid then valid,reason=inventory_tetris_external.allowed(w.view.path,nil) end
+    if valid then valid,reason=containers.outgoing(w.board,d.item,where,d.shift,d.chosen) end
+    if valid and where=="hip" then
+        valid,reason=inventory_tetris_hip.allows(physical,valid,x,y,merge and merge.rotated or d.rotated,s.hip_key)
+    end
+    return x,y,not not valid,where,false,reason,merge,merge and merge.rotated
+end
+
+-- Keep the ghost and hit test on the very same cells, even when crossing
+-- into a smaller player pane or a scrolled, offset inventory.
+local function ghost(cc,s,w,d,p,x,y,inside,where,first)
+    local dx,dy=w.dx,w.dy
+    if w.files then
+        if inside then w.ui.ghost:Show(false) return end
+        dx,dy=s.panes[false].dx,s.panes[false].dy
+    end
+    local left,top=inventory_tetris_geometry.free_origin(d,p,dx,dy,theme.field().icon_scale/100)
+    if x then
+        if inside then
+            left,top=w.x+w.left,w.y+w.top
+        else
+            local pane=s.panes[where]
+            local root=Frect():set(0,0,0,0)
+            cc.st:GetAbsoluteRect(root)
+            left,top=root.x1+pane.left,root.y1+pane.top
+            dx,dy=pane.dx,pane.dy
+        end
+        left,top=left+(x-1)*dx,top+(y-1)*dy
+    end
+    local turned=d.rotated
+    if first then turned=first.rotated end
+    art(w.ui.ghost,d.physical or d.item,turned,left,top,dx,dy,190,theme.field().icon_scale/100)
+end
+
+local function reveal(w)
+    if w.hidden then w.hidden:Show(true) w.hidden=nil end
+end
+
+local function dismiss(s,w)
+    if s.capture and s.capture.window==w then
+        s.cancelled_key=s.capture.key
+        s.capture=nil
+    end
+    containers.leave(w.drag)
+    containers.close(w.view)
+    for i,child in ipairs(s.windows) do
+        if child==w then table.remove(s.windows,i) break end
+    end
+    if s.window==w then s.window=s.windows[#s.windows] end
+    w.ui.ghost:Show(false)
+    view.clear_preview(s)
+    render_order(s)
+end
+
+local function back(s,w)
+    local moved,existing=containers.back(w.view)
+    if moved then return end
+    dismiss(s,w)
+    -- An in-place parent may have been reopened in another window.
+    if existing then
+        for _,other in ipairs(s.windows) do
+            if other.view==existing then focus(s,other,true) return end
+        end
+    end
+end
+
+function close(s)
+    if not s.windows then return end
+    for _,w in ipairs(s.windows) do
+        containers.leave(w.drag)
+        w.ui.root:Show(false)
+    end
+    containers.leave(s.drag)
+    containers.close()
+    s.window,s.windows,s.capture=nil,nil,nil
+    if s.container_ui then s.container_ui.ghost:Show(false) end
+    view.clear_preview(s)
+end
+
+local function direct(cc,s,w,d,inside,commit)
+    local shell
+    if inside then
+        local _,_,it=cell(w,GetCursorPosition())
+        shell=it
+    elseif d==w.drag then
+        shell=view.deposit_target(cc,s)
+    end
+    local handled,ok,pending,reason=containers.direct(cc,s,d,shell,inside,commit,w)
+    if not handled or commit then return handled end
+    w.ui.ghost:Show(false)
+    if not inside then
+        view.deposit_preview(cc,s,shell,ok,pending)
+    elseif theme.deposits_config().highlight_targets then
+        local width,height=layout.size(shell,shell.rotated)
+        rect(w.mark,w.left+(shell.x-1)*w.dx,w.top+(shell.y-1)*w.dy,width*w.dx,height*w.dy)
+        w.mark:SetTextureColor(pending and GetARGB(110,214,164,72)
+            or ok and GetARGB(115,98,195,131) or GetARGB(125,222,72,49))
+        w.mark:Show(true)
+    end
+    return true,reason or (ok and "Store in " or "Unavailable    ")..display_name(shell)
+end
+
+local function mark_cells(w,x,y,width,height,ok,pending,merge)
+    local left,top=math.max(1,x),math.max(1,y)
+    local right,bottom=math.min(w.board.draw_cols+1,x+width),math.min(w.board.draw_rows+1,y+height)
+    if right<=left or bottom<=top then return end
+    rect(w.mark,w.left+(left-1)*w.dx,w.top+(top-1)*w.dy,(right-left)*w.dx,(bottom-top)*w.dy)
+    w.mark:SetTextureColor(pending and GetARGB(110,214,164,72)
+        or ok and merge and GetARGB(145,20,184,218)
+        or ok and GetARGB(115,98,195,131) or GetARGB(125,222,72,49))
+    if ok and merge and not pending then
+        w.ui.merge_badge=w.ui.merge_badge or {}
+        view.merge_badge(w.ui.merge_badge,w.mark,(right-left)*w.dx,(bottom-top)*w.dy,w.ratio,true)
+    end
+    w.mark:Show(true)
+end
+
+local destinations={stash="Return to stash",corpse="Return to body",release="Return to release stash"}
+local function unpack_target(cc,s,w,d,p)
+    if w~=s.window or w.drag~=d or not w.view.path[1].source then return end
+    local front=hit(s,p)
+    if front then
+        if front==w and theme.same_source_config().show_return_target and p.y>=w.y+w.height-26 then
+            return "footer"
+        end
+    elseif panel_hit(cc.owner)==false then
+        return "panel"
+    end
+end
+
+local function set_hint(w,text)
+    if w.last_hint~=text then
+        w.hint:SetText(text)
+        w.last_hint=text
+    end
+end
+
+local function status(cc,s,w,p,inside,d)
+    local cap=w.board and w.board.policy and w.board.policy.max_weight or 0
+    local kg=w.view.weight or 0
+    if w.last_kg~=kg or w.last_cap~=cap then
+        w.kg:SetText(cap>0 and string.format("%.2f / %g kg",kg,cap) or string.format("%.2f kg",kg))
+        w.last_kg,w.last_cap=kg,cap
+    end
+    if not w.drag then reveal(w) end
+    if inside and cc.owner.item_info and cc.owner.item_info.Update then cc.owner.item_info:Update() end
+    local _,_,it=cell(w,p)
+    if not inside then it=nil end
+    if w.inspection then
+        local target=not d and not w.drag and it and it.w<=2 and it.h<=2 and it or nil
+        if w.inspected~=target then
+            w.inspected=target
+            w.inspection:Show(false)
+            if target then
+                local step=math.min(56/it.h,(w.left-8)/w.ratio/it.w,(w.height-w.top-32)/it.h)
+                art(w.inspection,it,false,(w.left-it.w*step*w.ratio)/2,w.top,step*w.ratio,step,255)
+            end
+        end
+    end
+    if w.sheets and w.over_file~=it then
+        local prev=w.sheets[w.over_file]
+        if prev then
+            rect(prev.win,w.left,prev.y,w.dx,w.dy-1)
+            prev.win:SetTextureColor(prev.color)
+        end
+        local cur=w.sheets[it]
+        if cur then
+            rect(cur.win,w.left-5,cur.y,w.dx+5,w.dy-1)
+            cur.win:SetTextureColor(GetARGB(255,89,80,61))
+        end
+        w.over_file=it
+    end
+    local hint=w.files and "File papers here    Shift-drag one" or "Drag to move    R rotate"
+    if it then hint=display_name(it) end
+    if it and w.readouts[it] then hint=w.readouts[it].."   "..hint end
+    if it and it.rounds then hint="x"..it.rounds.."    "..hint end
+    if it and w.board.policy and #it.ids>1 then
+        hint=(it.rounds and "Shift-drag one pack    " or "Shift-drag one    ")..hint
+    end
+    if it and w.details[it] then
+        local prefix=w.pick_item==it and ("#"..w.pick.."  ") or "RMB select  "
+        hint=prefix..w.details[it].."   x"..#it.ids
+    end
+    if w.list then hint="Choose one, then drag its stack"
+    elseif w.pick and not it then hint="Selected #"..w.pick.."    Drag stack" end
+    if it and it.container then hint="Right-click to open    "..hint end
+    if it and it.excess then hint="Remove item to refit" end
+    w.mark:Show(false)
+    if w.ui.merge_badge then view.merge_badge(w.ui.merge_badge) end
+    local mount=inside and mount_at(w,p)
+    if mount or (d and d.mount) then
+        w.return_zone:Show(false)
+        if d and d~=s.drag then
+            local x,y
+            if d.mount and not mount and inside and w.view.path[#w.view.path].kind=="pack" then
+                x,y=cell(w,p)
+            elseif d.mount and not inside and not inventory_tetris_slots.target(cc,s) then
+                local where,gap
+                x,y,where,gap=view.cursor(cc,s)
+                if where or gap then x=nil end
+            end
+            if x then
+                x,y=x-d.dx,y-d.dy
+                local ok=layout.fits(inside and w.board or s.board,d.item,x,y,d.rotated,false)
+                if inside then
+                    local width,height=layout.size(d.item,d.rotated)
+                    mark_cells(w,x,y,width,height,ok)
+                else view.preview(cc,s,d,x,y,ok,false) end
+            end
+            ghost(cc,s,w,d,p,x,y,inside,false)
+        end
+        if mount then
+            hint=mount.id and "Drag to move    RMB detach" or "Drop pouch here"
+            if mount.fit~=nil or (d and not d.mount) or s.loot then
+                local valid=mount.fit
+                hint=valid and (mount.id and "Exchange pouches" or "Attach pouch") or "Incompatible mount"
+                if s.loot_hint and not s.loot_hint.ok then valid=false; hint=s.loot_hint.hint end
+                rect(w.mark,mount.x,mount.y,mount.w,mount.h)
+                w.mark:SetTextureColor(valid and GetARGB(78,202,166,100) or GetARGB(125,222,72,49))
+                w.mark:Show(true)
+            end
+        else
+            hint="Choose mount or backpack"
+        end
+        set_hint(w,hint)
+        return
+    end
+    local shown,status
+    if d and not w.list and w.board then
+        local src=w.view.path[1].source
+        local cfg=theme.same_source_config()
+        local dest=unpack_target(cc,s,w,d,p)
+        if dest then
+            local cached=d.unpack
+            if not cached or cached.board~=w.board or time_global()>=cached.expiry then
+                local ok,why=containers.unpack_loot(cc,s,w,d,false)
+                cached={ok=ok,reason=why,board=w.board,expiry=time_global()+120}
+                d.unpack=cached
+            end
+            local ok,reason=cached.ok,cached.reason
+            shown=true
+            status=ok and destinations[src.kind] or cfg.show_rejection_reason and reason or "Unavailable"
+            if cfg.highlight_destinations then
+                rect(w.mark,1,w.height-26,w.width-2,25)
+                w.mark:SetTextureColor(ok and GetARGB(105,98,195,131) or GetARGB(125,222,72,49))
+                w.mark:Show(true)
+            end
+        else
+            shown,status=direct(cc,s,w,d,inside,false)
+        end
+    end
+    local aim=inside and s.loot_hint
+    if aim and aim.window==w and aim.board==w.board and w.board and not w.list then
+        hint=aim.hint
+        if aim.ok and aim.x and not aim.shell and not w.files and s.loot then
+            ghost(cc,s,w,s.loot,p,aim.x,aim.y,true,nil,{rotated=aim.turned})
+            if w.ui.ghost:IsShown() then
+                s.loot.snap=true
+                cc.owner.CC.npc_bag.hold.ico:Show(false)
+            end
+        end
+        local cfg=aim.local_move and theme.same_source_config() or theme.loot_config()
+        if aim.x and cfg.highlight_destinations then
+            local merge=not aim.shell and w.board.cells[aim.y] and w.board.cells[aim.y][aim.x]
+            mark_cells(w,aim.x,aim.y,aim.width,aim.height,aim.ok,aim.pending,merge)
+        end
+    elseif shown then hint=status
+    elseif d and not w.list and w.board then
+        local x,y,ok,where,local_grid,reason,first=target(cc,s,w,d)
+        if first and local_grid then x,y=first.x,first.y end
+        ghost(cc,s,w,d,p,x,y,local_grid,where,first)
+        if d==s.drag and w.ui.ghost:IsShown() then cc.hold.ico:Show(false) end
+        local one=split(s,w,d)
+        hint=reason or (one and "Move one    " or "")..display_name(d.item).."    R rotate"
+        if d.chosen and not reason and (one or not local_grid) then
+            hint="#"..d.chosen.."   "..(d.detail or name(d.item.sec))
+        end
+        local merging=ok and first and (not local_grid or w.board.cells[y] and w.board.cells[y][x])
+        if merging then hint="Top up stack    "..name(d.item.sec) end
+        if x and local_grid and (not between(s,w,d) or theme.transfers_config().highlight_destinations) then
+            local width,height=layout.size(d.physical or d.item,d.rotated)
+            if first then width,height=layout.size(first,first.rotated) end
+            if w.files then width,height=1,1 end
+            mark_cells(w,x,y,width,height,ok,false,merging)
+        elseif x and not local_grid then view.preview(cc,s,d,x,y,ok,where,first) end
+    end
+    local returning=w.drag and w.view.path[1].source and theme.same_source_config().show_return_target
+        and inventory_tetris_external.local_allowed(w.view.path,false)
+    w.return_zone:Show(not not returning)
+    if returning and not shown then
+        hint=destinations[w.view.path[1].source.kind].."   |   "..hint
+    end
+    local limit=math.floor(w.hint_width/(7*w.ratio))
+    set_hint(w,#hint>limit and hint:sub(1,limit-3).."..." or hint)
+end
+
+function update(cc,s,abort_drag)
+    if not s.window then return end
+    if cc.owner.mode~="inventory" and cc.owner.mode~="loot" then close(s) return end
+    local snapshot={}
+    local moving=s.window.drag
+    local hovered=(s.drag or s.loot or s.take or moving) and hit(s,GetCursorPosition())
+    for i=#s.windows,1,-1 do
+        local w=s.windows[i]
+        if not containers.read(w.view,snapshot) then
+            -- A vanished destination must not expose another window or
+            -- a native player slot to the pending release.
+            if w==hovered then
+                if moving then moving.stale=true end
+                if s.take then s.take=nil; if s.drag_icon then s.drag_icon:Show(false) end end
+                if s.loot then s.loot.stale=true end
+                if s.drag and abort_drag then abort_drag(cc,s) end
+            end
+            dismiss(s,w)
+        elseif not w.hint or w.view.board~=w.board or (s.ratio and s.ratio~=w.ratio)
+            or (not (moving or s.take or s.drag or s.loot) and s.panes and s.panes[false].dy~=w.source_pitch) then
+            paint(w,s)
+        end
+    end
+    local active=s.window
+    if not active then return end
+    local p=GetCursorPosition()
+    if active.moving then position(active,p.x-active.moving.x,p.y-active.moving.y) end
+    local front=hit(s,p)
+    local d=active.drag or s.drag or (s.take and s.take.mount and s.take)
+    if active.drag then view.clear_preview(s) end
+    active.ui.ghost:Show(false)
+    local slots=inventory_tetris_slots
+    local item,id,origin,from=slots.dragged_pouch(s)
+    for _,w in ipairs(s.windows) do
+        if w.mounts then
+            local path=w.view.path
+            for _,m in pairs(w.mounts) do
+                local fit=slots.mount_fit(path[#path].sec,m.side,m.item and m.item.sec,m.id,item,id,origin,from)
+                if s.loot and item and (not path[1].source or path[1].source.id~=s.loot.source) then fit=false end
+                if m.fit~=fit then
+                    m.fit=fit
+                    m.rim:SetTextureColor(fit~=nil and theme.expansion_config().highlight_mounts
+                        and slots.mount_color(fit) or m.normal)
+                end
+                if m.widgets and m.hidden~=not item then
+                    m.hidden=not item
+                    for _,widget in ipairs(m.widgets) do widget:Show(not m.hidden) end
+                end
+            end
+        end
+        local selected=w==front or (not front and w==active and active.drag)
+        status(cc,s,w,p,w==front,selected and d or nil)
+    end
+end
+
+local function mount_drop(cc,s,d)
+    local p=GetCursorPosition()
+    local dst=hit(s,p)
+    local m=mount_at(dst,p)
+    local side=not dst and inventory_tetris_slots.target(cc,s)
+    if not m and side~="left" and side~="right" and not d.mount then return false end
+    local from=d.mount or {id=d.item.ids[1]}
+    if not d.mount and d~=s.drag then from.view=s.window.view end
+    local to={}
+    if m then
+        to.view,to.side=dst.view,m.side
+    elseif dst then
+        if not dst.board or dst.board~=dst.view.board or dst.view.path[#dst.view.path].kind~="pack" then return true end
+        to.view=dst.view
+        to.x,to.y=cell(dst,p)
+    elseif side=="left" or side=="right" then to.side=side
+    elseif not side then
+        local x,y,where,gap=view.cursor(cc,s)
+        if not x or where or gap then return true end
+        to.x,to.y=x,y
+    else return true end
+    if to.x and d.mount then to.x,to.y=to.x-(d.dx or 0),to.y-(d.dy or 0) end
+    to.rotated=d.rotated
+    inventory_tetris_mounts.move(cc,s,from,to)
+    return true
+end
+
+local function drop(cc,s,w,d)
+    if d.stale or not w.board or w.board~=w.view.board or w.list then containers.leave(d) return end
+    if mount_drop(cc,s,d) then return end
+    if unpack_target(cc,s,w,d,GetCursorPosition()) then
+        local ok,why=containers.unpack_loot(cc,s,w,d,true)
+        if not ok and theme.same_source_config().show_rejection_reason then access.notice(why or "Cannot unpack here.") end
+        return
+    end
+    if not w.list and direct(cc,s,w,d,over(s),true) then return end
+    local x,y,ok,where,inside,why,_,turned=target(cc,s,w,d)
+    if turned==nil then turned=d.rotated end
+    local deposit=d==s.drag
+    if not ok then
+        if x then access.notice(why or "Cannot place that item here.") end
+        return
+    end
+    if inside and between(s,w,d) then
+        local moved,reason=containers.between(cc,s,d,w,x,y,true)
+        if not moved and reason then access.notice(reason) end
+    elseif inside and not deposit then
+        if containers.move(w.view,d.item,x,y,turned,d.one,d.one and d.chosen) then w.board=nil end
+    else
+        local one=d.shift
+        if deposit then one=w.board.policy and d.shift or false end
+        local moved,reason=containers.transfer(cc,s,w.view,d.item,deposit,x,y,turned,where,one,d.chosen)
+        if not moved and reason then access.notice(reason) end
+    end
+end
+
+-- Own both edges of each mouse gesture. In particular a release outside
+-- the popup must never click the underlying loot or equipment slot.
+function enter_item(cc,s,w,it)
+    local cfg=theme.windows_config()
+    local child=containers.enter(w.view,it,cfg.open_nested_separately and cfg.max_open>1)
+    if child and child~=w.view then display(cc,s,child) end
+    return child~=nil
+end
+
+function select_member(s,w,it)
+    if w.board~=w.view.board or not w.details[it] then return end
+    local rows=cases.ranked(w.board.policy,it,false)
+    if rows then
+        focus(s,w,true)
+        w.pick,w.pick_item=nil,nil
+        w.list={item=it,rows=rows,first=1}
+        paint(w,s)
+        return true
+    end
+end
+
+function key(cc,s,key,event,cancel,end_hold,abort_drag)
+    local w=s.window
+    if not w then return end
+    local gui=cc.owner
+    if gui.item_props and gui.item_props:IsShown() then return end
+    local down=event==ui_events.WINDOW_KEY_PRESSED
+    local up=event==ui_events.WINDOW_KEY_RELEASED
+    -- In loot mode the native Shift+Take/Put branch can consume the
+    -- modifier release. A later plain drag must still take the full stack.
+    if key==DIK_keys.DIK_LSHIFT and up then gui.holding_shift=false end
+    if key==DIK_keys.DIK_ESCAPE then
+        if up then
+            if s.drag then
+                abort_drag(cc,s)
+                w.ui.ghost:Show(false)
+                for _,other in ipairs(s.windows) do other.mark:Show(false) end
+            elseif w.drag or w.moving then
+                reveal(w)
+                containers.leave(w.drag)
+                w.drag,w.moving=nil,nil
+                w.ui.ghost:Show(false)
+                view.clear_preview(s)
+                if w.pick then
+                    w.pick,w.pick_item=nil,nil
+                    paint(w,s)
+                end
+            elseif w.list or w.pick then
+                w.list,w.pick,w.pick_item=nil,nil,nil
+                paint(w,s)
+            elseif not theme.windows_config().close_focused_on_escape then close(s)
+            else back(s,w) end
+        end
+        return true
+    end
+    local left=key==DIK_keys.MOUSE_1
+    if not left and key~=DIK_keys.MOUSE_2 then return end
+    if not left and (w.drag or w.moving or s.drag) then return true end
+    local under=hit(s,GetCursorPosition())
+    if left and up and under and s.take and (s.take.kind=="left" or s.take.kind=="right") then
+        local t=s.take
+        inventory_tetris_slots.cancel(s)
+        w.ui.ghost:Show(false)
+        if t.mount then mount_drop(cc,s,t) end
+        return true
+    end
+    if down and under then
+        if w.drag or w.moving then return true end
+        focus(s,under,theme.windows_config().focus_on_click)
+        w=under
+        s.capture={window=w,key=key}
+    end
+    local captured=s.capture and s.capture.key==key and s.capture
+    if up and captured then
+        local owner=s.capture.window
+        s.capture=nil
+        if owner~=w then return true end
+    end
+    if left and up and w.drag then
+        reveal(w)
+        drop(cc,s,under or w,w.drag)
+        containers.leave(w.drag)
+        w.drag=nil
+        if w.pick then
+            w.pick,w.pick_item=nil,nil
+            paint(w,s)
+        end
+        w.ui.ghost:Show(false)
+        view.clear_preview(s)
+        return true
+    end
+    if left and up and w.moving then
+        w.moving=nil
+        local link=w.view.path[w.view.root_depth]
+        if theme.windows_config().remember_positions then
+            positions[link.id]={sec=link.sec,x=w.x,y=w.y}
+        end
+        return true
+    end
+    if not under then
+        if up then w.button=nil end
+        return captured and true
+    end
+    local p=GetCursorPosition()
+    if left and up and (cc.hold.idx or gui.item_in_hold) then
+        local source=cc.hold.idx and cc or gui.CC[gui.item_in_hold]
+        if s.drag and cc.hold.idx==s.drag.item.index then drop(cc,s,under,s.drag) end
+        cancel(s)
+        w.ui.ghost:Show(false)
+        if source and source.hold and source.hold.idx then end_hold(source) end
+        gui.tg_m1=time_global()
+        return true
+    end
+    if w~=under then w.button=nil return true end
+    if w.list and (not left or p.y>=w.y+31) then
+        if up and captured and w.board==w.view.board then
+            local list,px,py=w.list,p.x-w.x,p.y-w.y
+            if not left then w.list=nil
+            elseif py>=60 and py<60+25*page_size and px>=8 and px<w.width-8 then
+                local row=list.rows[list.first+math.floor((py-60)/25)]
+                if row then w.pick_item,w.pick,w.list=list.item,row.id,nil end
+            elseif py>=185 and py<215 then
+                if px<70 and list.first>1 then list.first=list.first-page_size
+                elseif px>w.width-70 and list.first+page_size<=#list.rows then list.first=list.first+page_size end
+            end
+            w.button=nil
+            paint(w,s)
+        end
+        return true
+    end
+    local m=mount_at(w,p)
+    if m and m.id then
+        local spec={view=w.view,side=m.side,id=m.id}
+        if left and down then
+            w.drag={mount=spec,item=m.item,rotated=false}
+            local dy=32/math.max(m.item.w,m.item.h)
+            layout.grab(w.drag,(p.x-w.x-m.x-6)/(dy*w.ratio*m.item.w),
+                .5+(p.y-w.y-m.y-20)/(dy*m.item.h))
+        elseif not left and down then w.detach=m
+        elseif not left and up and captured and w.detach==m then
+            w.detach=nil
+            inventory_tetris_mounts.move(cc,s,spec,{public=w.view.path[1].source})
+        end
+        return true
+    end
+    w.detach=nil
+    local x,y,it=cell(w,p)
+    if not left and down and captured then captured.item=it end
+    if left and down then
+        if p.y<w.y+31 then
+            if p.x>=w.x+w.width-29 then w.button="close"
+            elseif w.can_mark and p.x>=w.x+w.width-122 and p.x<w.x+w.width-87 then w.button="route"
+            elseif (w.list or #w.view.path>w.view.root_depth) and p.x<w.x+53 then w.button="back"
+            else w.moving={x=p.x-w.x,y=p.y-w.y} end
+        elseif it and w.board==w.view.board and not s.drag then
+            if containers.locked(it.ids[1]) then
+                access.notice("Close this container first.")
+                return true
+            end
+            local policy=w.board.policy
+            local pick=w.pick_item==it and w.pick or nil
+            local shift=policy and gui.holding_shift or false
+            local one=(pick or (shift and policy.withdraw_shift~="stack")) and #it.ids>1
+            -- Freeze the ranked ID on press. The preview and release
+            -- still recheck membership but never sort 999 parts per frame.
+            local ids,reason,row=cases.withdrawal(policy,it,shift,pick)
+            if not ids then access.notice(reason); return true end
+            w.drag={item=it,rotated=it.rotated,one=one,shift=shift,pick=pick,
+                chosen=#ids==1 and ids[1] or nil,detail=row and description(row) or w.details[it]}
+            if w.files then
+                w.drag.physical=containers.external(w.board,it)
+                layout.grab(w.drag)
+            else
+                layout.grab_grid(w.drag,(p.x-w.x-w.left)/w.dx,(p.y-w.y-w.top)/w.dy)
+            end
+            if not one and w.icons[it] then
+                w.hidden=w.icons[it]
+                w.hidden:Show(false)
+            end
+        end
+    elseif left and up and w.button and captured then
+        local button=w.button
+        w.button=nil
+        if p.y<w.y+31 then
+            if button=="close" and p.x>=w.x+w.width-29 then dismiss(s,w)
+            elseif button=="route" and w.can_mark and p.x>=w.x+w.width-122 and p.x<w.x+w.width-87 then
+                local leaf=containers.player_case(w.view)
+                if leaf then
+                    local mode=inventory_tetris_storage.route(leaf.id,leaf.sec)
+                    routing.assign(s,leaf.id,leaf.sec,mode=="automatic" and "preferred" or mode=="preferred" and "manual" or "automatic")
+                end
+            elseif button=="back" and p.x<w.x+53 then
+                if w.list then w.list=nil; paint(w,s) else back(s,w) end
+            end
+        end
+    elseif not left and up and captured and not w.drag and it and captured.item==it and w.board==w.view.board then
+        if it.container then
+            enter_item(cc,s,w,it)
+        elseif w.details[it] then
+            select_member(s,w,it)
+        elseif s.controls.window_actions then
+            inventory_tetris_actions.window_item(cc,s,w,it)
+        end
+    end
+    return true
+end
+
+local function eligible(gui,obj,source)
+    if (gui.mode~="loot" and gui.mode~="inventory") or not obj then return false end
+    local cc=gui.CC.actor_bag
+    local s=cc and cc.inventory_tetris_state
+    if not s or not s.live or s.filtered or s.dirty or s.syncing or not s.board or inventory_tetris_transfer.busy()
+        or s.staged or routing.pending() or inventory_tetris_inventory.initializing(gui)
+        or (game and game.only_movekeys_allowed and game.only_movekeys_allowed())
+        or not containers.kind(obj:section()) or inventory_tetris_ground.protected(obj:section()) then return false end
+    if source=="npc_bag" then
+        if s.partial then return false end
+        local origin=inventory_tetris_external.source(gui,obj)
+        return origin~=nil,origin
+    end
+    if source~="actor_bag" then return false end
+    local it=s.board.by_index[cc.indx_id[obj:id()]]
+    return it and it.ids[1]==obj:id() and it.sec==obj:section() and inventory_tetris_inventory.loose(obj)
+        and (not s.incomplete or inventory_tetris_inventory.interactive(s,it,nil,true))
+end
+
+local modes={"automatic","preferred","manual"}
+
+local function can_label(gui,obj,source)
+    return source=="actor_bag" and theme.field().labels_enabled and not inventory_tetris_storage.blocked()
+        and eligible(gui,obj,source)
+end
+
+local function permitted(cc,s,t)
+    local gui=cc.owner
+    if not s.live or s.syncing or s.dirty or s.staged or not s.board or s.filtered or s.take or s.drag
+        or s.loot or s.quick_press or gui.item_in_hold or not gui:IsShown() or not db.actor:alive()
+        or (s.window and (s.window.drag or s.window.moving))
+        or (gui.mode~="inventory" and gui.mode~="loot") or inventory_tetris_transfer.busy() or routing.pending()
+        or inventory_tetris_storage.blocked() or inventory_tetris_inventory.initializing(gui)
+        or not theme.field().labels_enabled or inventory_tetris_ground.protected(t.sec) then return false end
+    if t.view then return containers.label_member(t.view,t.id,t.sec) end
+    if t.slot then return inventory_tetris_slots.matches(t.slot,t.id,t.sec) end
+    local obj=level.object_by_id(t.id)
+    return obj and obj:section()==t.sec and can_label(gui,obj,"actor_bag")
+end
+
+-- Wait until the native property menu has hidden its own dialog.
+local function launch(cc,s,t)
+    if not permitted(cc,s,t) then return end
+    local edit=inventory_tetris_storage.edit_label(t.id,t.sec)
+    if not edit then return end
+    inventory_tetris_tooltip.hide(s)
+    inventory_tetris_label_editor.open(cc.owner,s,name(t.sec),edit.original,function(text,color)
+        if not permitted(cc,s,t) or not inventory_tetris_storage.apply_label(edit,text,color) then return false end
+        -- Repaint existing projections only. No calls to pack, sort,
+        -- invalidate a container tree, or write new saved positions.
+        s.label_refresh=t.id
+        return true
+    end)
+end
+
+function update_labels(cc,s)
+    if s.label_refresh then
+        local id=s.label_refresh
+        s.label_refresh=nil
+        for _,w in ipairs(s.windows or {}) do w.hint=nil end
+        if s.board and not s.dirty then
+            local it=s.board.by_index[cc.indx_id[id]]
+            if it and it.ci and it.ids[1]==id then view.draw_item(s,it) end
+            inventory_tetris_slots.show(cc,s)
+        end
+    end
+    if s.label_request and not (cc.owner.item_props and cc.owner.item_props:IsShown()) then
+        local t=s.label_request
+        s.label_request=nil
+        local ok,err=pcall(launch,cc,s,t)
+        if not ok then
+            if s.label_editor then pcall(s.label_editor.cancel,s.label_editor) end
+            printf("[Inventory Tetris] Label editor unavailable (%s)",tostring(err))
+        end
+    end
+end
+
+local function label_target(cc,s)
+    local p=GetCursorPosition()
+    local w=hit(s,p)
+    local alt=theme.field().label_shortcut and inventory_tetris_shortcuts.mask(cc.owner,s)==4
+    if w then
+        if not w.board or w.board~=w.view.board or w.list or w.view.path[1].source then return end
+        if p.y<w.y+31 and p.x<w.x+w.width-(w.can_mark and 122 or 87)
+            and (#w.view.path==w.view.root_depth or p.x>=w.x+53) then
+            local leaf=w.view.path[#w.view.path]
+            return {id=leaf.id,sec=leaf.sec,view=w.view}
+        end
+        if alt then
+            local m=mount_at(w,p)
+            local _,_,it=cell(w,p)
+            if m and m.item then it=m.item end
+            if it and it.container then return {id=it.ids[1],sec=it.sec,view=w.view} end
+        end
+    elseif alt then
+        local slot=inventory_tetris_slots.target(cc,s)
+        local u=slot and s.targets[slot]
+        if u and u.object and containers.kind(u.sec) then return {id=u.object,sec=u.sec,slot=slot} end
+        if not slot then
+            local ci=view.hit(cc,s)
+            local it=ci and s.board.by_index[ci.indx]
+            if it and it.container then return {id=it.ids[1],sec=it.sec} end
+        end
+    end
+end
+
+function label_click(cc,s,event)
+    local down=event==ui_events.WINDOW_KEY_PRESSED
+    local held=s.label_press
+    if not down and not held then return end
+    if not down and event~=ui_events.WINDOW_KEY_RELEASED then return true end
+    s.label_press=nil
+    if not theme.field().labels_enabled or not s.board or s.take or s.drag or s.loot
+        or (s.window and (s.window.drag or s.window.moving)) or cc.owner.item_in_hold
+        or (cc.owner.item_props and cc.owner.item_props:IsShown())
+        or (cc.owner.mode~="inventory" and cc.owner.mode~="loot") then return held~=nil end
+    local t=label_target(cc,s)
+    if down then
+        s.label_press=t
+        return t~=nil
+    end
+    if t and t.id==held.id and t.sec==held.sec and t.view==held.view and t.slot==held.slot then
+        s.label_request=t
+    end
+    return true
+end
+
+-- A failed optional predicate must not abort the host's whole property
+-- list. Keep the second (owner) result of eligible private to IT_Open.
+local function can_mark(gui,obj,source,_,mode)
+    if source~="actor_bag" or not obj or not routing.eligible(obj:section())
+        or not eligible(gui,obj,source) then return false end
+    return (inventory_tetris_storage.route(obj:id(),obj:section()) or "manual")~=mode
+end
+
+local function predicate(fn,...)
+    local ok,result=pcall(fn,...)
+    if not ok then printf("[Inventory Tetris] Container menu check failed (%s)",tostring(result)) end
+    return ok and result==true
+end
+
+-- A callback may rebuild the list, open a picker, or change owners.
+-- Re-resolve the physical item after each call into the host UI.
+local function clicked_container(cc,s,it,id,sec)
+    local gui=cc.owner
+    if not gui:IsShown() or gui.item_in_hold or not cc:IsShown() or not s.live or not s.board
+        or s.board.by_index[it.index]~=it or not rawequal(view.hit(cc,s),it.ci) then return end
+    local obj=level.object_by_id(id)
+    if obj and obj:section()==sec and gui:IT_CanOpen(obj,"actor_bag") then return obj end
+end
+
+-- The native bag resolves right-click on release. Let it run first so
+-- equip, drop, move and other mods' actions keep their normal dispatch.
+-- Some property lists return without showing a dialog. Only in that case
+-- offer our own non-destructive actions through the same list widget.
+function container_click(cc,s,it,keyboard,...)
+    local gui,menu=cc.owner,cc.owner.item_props
+    if not menu or menu:IsShown() or not menu.Reset or s.drag or s.loot or s.dirty
+        or cc.disable_callback.On_CC_Mouse2 or over(s) or inventory_tetris_slots.target(cc,s)
+        or (gui.mode~="inventory" and gui.mode~="loot") then
+        return keyboard(gui,...)
+    end
+    local id,sec=it.ids[1],it.sec
+    local ok,result=pcall(keyboard,gui,...)
+    if not ok then printf("[Inventory Tetris] Right-click %s #%d failed (%s)",sec,id,tostring(result)) end
+    if menu:IsShown() then
+        if s.options.logging then printf("[Inventory Tetris] Native container menu %s #%d",sec,id) end
+        if ok then return result end
+        return
+    end
+    local obj=clicked_container(cc,s,it,id,sec)
+    if not obj then
+        if s.options.logging then printf("[Inventory Tetris] Container menu unavailable %s #%d",sec,id) end
+        if ok then return result end
+        return
+    end
+    if ok and result==true and gui.InitProperties then
+        -- The stock keyboard handler returns true before it dispatches
+        -- to any bags. Ask the host for the complete menu once.
+        if s.options.logging then printf("[Inventory Tetris] Retrying container properties %s #%d",sec,id) end
+        local built,err=pcall(gui.InitProperties,gui,obj,"actor_bag")
+        if not built then printf("[Inventory Tetris] Container properties failed (%s)",tostring(err)) end
+        if menu:IsShown() then return true end
+        obj=clicked_container(cc,s,it,id,sec)
+        if not obj then return true end
+    end
+    local actions,names,params={},{},{}
+    if containers.can_open(sec) then
+        actions[1],names[1],params[1]="IT_Open","st_it_open",{id,"actor_bag","IT_Open"}
+    end
+    if gui:IT_CanSend(obj,"actor_bag") then
+        gui:IT_SendName(id,"actor_bag")
+        actions[#actions+1],names[#names+1],params[#params+1]="IT_Send","st_it_send",{id,"actor_bag","IT_Send"}
+    end
+    if gui:IT_CanLabel(obj,"actor_bag") then
+        actions[#actions+1],names[#names+1],params[#params+1]="IT_Label","st_it_label",{id,"actor_bag","IT_Label"}
+    end
+    for _,mode in ipairs(modes) do
+        if gui:IT_CanMark(obj,"actor_bag",nil,mode) then
+            actions[#actions+1]="IT_Mark"
+            names[#names+1]="st_it_"..mode
+            params[#params+1]={id,"actor_bag","IT_Mark",mode}
+        end
+    end
+    if #actions==0 then return true end
+    printf("[Inventory Tetris] Recovering container menu %s #%d",sec,id)
+    local shown,why=pcall(menu.Reset,menu,GetCursorPosition(),actions,names,params)
+    if not shown then printf("[Inventory Tetris] Container menu reset failed (%s)",tostring(why)) end
+    return true
+end
+
+function attach(gui)
+    if not gui.properties then return end
+    gui.properties.it_send=nil
+    -- GAMMA inserts custom functors after the base game's 25 actions.
+    -- Allocate after all installed providers, even on a reused GUI.
+    local last=0
+    for key,prop in pairs(gui.properties) do
+        if key~="it_open" and key~="it_label" and key~="it_automatic" and key~="it_preferred" and key~="it_manual"
+            and type(prop.index)=="number" then last=math.max(last,prop.index) end
+    end
+    for i,mode in ipairs(modes) do
+        gui.properties["it_"..mode]={index=last+1+i,name="st_it_"..mode,mode={inventory=true,loot=true},
+            cont={actor_bag=true},precondition1={"IT_CanMark",mode},action={"IT_Mark",mode}}
+    end
+    gui.properties.it_label={index=last+2+#modes,name="st_it_label",mode={inventory=true,loot=true},
+        cont={actor_bag=true},precondition1={"IT_CanLabel"},action={"IT_Label"}}
+    gui.IT_CanLabel=function(...) return predicate(can_label,...) end
+    gui.IT_Label=function(self,id,source)
+        local obj=level.object_by_id(id)
+        if self:IT_CanLabel(obj,source) then
+            self.CC.actor_bag.inventory_tetris_state.label_request={id=id,sec=obj:section()}
+        end
+    end
+    gui.IT_CanMark=function(...) return predicate(can_mark,...) end
+    gui.IT_Mark=function(self,id,source,_,mode)
+        local obj=level.object_by_id(id)
+        if self:IT_CanMark(obj,source,nil,mode) then
+            routing.assign(self.CC.actor_bag.inventory_tetris_state,id,obj:section(),mode)
+        end
+    end
+    gui.properties.it_open={index=last+1,name="st_it_open",mode={inventory=true,loot=true},
+        cont={actor_bag=true,npc_bag=true},precondition1={"IT_CanOpen"},action={"IT_Open"}}
+    gui.properties.it_send={index=last+3+#modes,name="st_it_send",mode={inventory=true,loot=true},
+        cont={actor_bag=true,npc_bag=true},precondition1={"IT_CanSend"},
+        name_func={"IT_SendName"},action={"IT_Send"}}
+    gui.IT_CanSend=function(...) return predicate(inventory_tetris_actions.allowed,...) end
+    gui.IT_SendName=inventory_tetris_actions.subject
+    gui.IT_Send=inventory_tetris_actions.request
+    gui.IT_CanOpen=function(self,obj,...)
+        return obj and containers.can_open(obj:section()) and predicate(eligible,self,obj,...) or false
+    end
+    gui.IT_Open=function(self,id,source)
+        local obj=level.object_by_id(id)
+        local can_open,origin=eligible(self,obj,source)
+        if not can_open then return end
+        local s=self.CC.actor_bag.inventory_tetris_state
+        local v=containers.open(id,obj:section(),origin)
+        if not v then return end
+        local ok,err=pcall(function()
+            display(self.CC.actor_bag,s,v)
+            update(self.CC.actor_bag,s)
+        end)
+        if not ok then
+            containers.close()
+            close(s)
+            printf("[Inventory Tetris] Container window failed (%s)",tostring(err))
+        end
+    end
+end

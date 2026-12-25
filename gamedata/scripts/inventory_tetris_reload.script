@@ -1,0 +1,290 @@
+-- Integrate at selection time, before an animation, ejection or ammo change.
+-- Mags Reloaded owns magazine data, weapon state and the actual reload.
+local access=inventory_tetris_access
+local installed
+local function active()
+    local actor=db and db.actor
+    return actor and (actor:active_item() or actor:item_in_slot(actor:active_slot()))
+end
+
+local function field()
+    return access.enabled("reloads") and not access.inventory_open()
+end
+
+local function ammo_types(wpn)
+    local u=rawget(_G,"utils_item")
+    local types=u and u.get_ammo and u.get_ammo(nil,wpn:id())
+    if types and types[1] then return types end
+    local config=SYS_GetParam(0,wpn:section(),"ammo_class")
+    local list={}
+    if config then
+        for sec in config:gmatch("[^,%s]+") do list[#list+1]=sec end
+    end
+    return list
+end
+
+local function detachable(wpn)
+    local mb=rawget(_G,"magazine_binder")
+    return mb and mb.is_supported_weapon and mb.is_supported_weapon(wpn)
+end
+
+local function exempt(wpn)
+    if not wpn or not IsWeapon(wpn) or wpn:weapon_in_grenade_mode() then return true end
+    local jams=rawget(_G,"arti_jamming")
+    local mags=rawget(_G,"magazines")
+    return (jams and jams.get_jammed and jams.get_jammed(wpn:id()))
+        or (mags and mags.is_jammed_weapon and mags.is_jammed_weapon(wpn))
+end
+
+-- Engine-fed weapons choose the actual box internally. Check for compatible
+-- nonempty rig ammunition, or the specific type if the player selected one.
+local function loose(wpn,index,selected)
+    if inventory_tetris_transfer.busy() then return false end
+    local types=ammo_types(wpn)
+    if access.enabled("strict_loose") then
+        -- Native reload_weapon() takes no source object. Under the
+        -- optional strict policy, every possible source must be ready.
+        local allowed={}
+        for i,sec in ipairs(types) do
+            if (not index or i==index) and (not selected or sec==selected) then allowed[sec]=true end
+        end
+        local items,stable=inventory_tetris_inventory.snapshot()
+        if not stable or not next(allowed) then return false end
+        local ready=false
+        for _,obj in pairs(items) do
+            if allowed[obj:section()] and obj:ammo_get_count()>0 then
+                if not access.accessible(obj) then
+                    access.notice("Put reserve rounds in a case or move them to the rig, hip pouch or pockets.")
+                    return false
+                end
+                ready=true
+            end
+        end
+        if not ready then access.notice("Move compatible ammunition to a pocket, hip pouch or rig") end
+        return ready
+    end
+    if not types[1] then return true end
+    if index then
+        if types[index] and access.find(types[index],true) then return true end
+    else
+        for _,sec in ipairs(types) do
+            if access.find(sec,true) then return true end
+        end
+    end
+    access.notice("Move compatible ammunition to a pocket, hip pouch or rig")
+    return false
+end
+
+local function permit(wpn,index)
+    if inventory_tetris_transfer.busy() then return false end
+    if not field() or exempt(wpn) then return true end
+    if not detachable(wpn) then return loose(wpn,index) end
+    local m=rawget(_G,"magazines")
+    if not m or not m.find_magazine then return true end
+    local mag=m.find_magazine(wpn,index and ammo_types(wpn)[index])
+    if mag and access.ready_mag(mag) then return true end
+    access.notice("No compatible magazine available in the rig")
+    return false
+end
+
+function key(key,bind,dis,flags)
+    if not (flags and field() and key_bindings and bind==key_bindings.kWPN_RELOAD) then return end
+    local wpn=active()
+    -- Detachable magazines are handled by the Mags callback even when the
+    -- engine key is consumed. Filtering its candidates covers either order.
+    if not exempt(wpn) and not detachable(wpn) and not loose(wpn) then flags.ret_value=false end
+end
+
+local function wrap(module,name,make)
+    local base=module and module[name]
+    if type(base)=="function" then module[name]=make(base) end
+end
+
+local function hook_mags(m)
+    inventory_tetris_ejection.install(m)
+    -- A transfer may continue after the window closes. Protect the
+    -- reverse direction as well, before Priler starts an action.
+    for _,name in ipairs({"func_unload_ammo","loadout_func","fast_load_magazine","fast_unload_magazine"}) do
+        wrap(m,name,function(base)
+            return function(...)
+                if inventory_tetris_transfer.busy() then return false end
+                return base(...)
+            end
+        end)
+    end
+    -- This alias fills a caller-owned copy. Priler ranks loaded magazines
+    -- first and can still insert a compatible magazine with zero rounds.
+    wrap(m,"get_carried_mags",function(base)
+        return function(out,...)
+            if access.enabled("reloads") then access.sync_magazines() end
+            local result=base(out,...)
+            if access.enabled("reloads") then
+                for id,data in pairs(out) do
+                    if not data or not access.ready_mag(level.object_by_id(id),data) then
+                        out[id]=nil
+                    end
+                end
+            end
+            return result
+        end
+    end)
+    wrap(m,"actor_on_weapon_reload",function(base)
+        return function(actor,wpn,...)
+            if permit(wpn or active()) then return base(actor,wpn,...) end
+        end
+    end)
+    -- Quick Action Wheel and Priler's direct-load shortcut both enter here.
+    local field_load
+    local function clear()
+        field_load=nil
+    end
+    RegisterScriptCallback("load_state",clear)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        local f=field_load
+        if f and se and (se.id==f.mag or se.id==f.box) then f.invalid=true end
+    end)
+    wrap(m,"begin_mag_load",function(base)
+        return function(mag,ammo,...)
+            if inventory_tetris_transfer.busy() then return false end
+            if not field() then
+                if not (m.action_in_progress and m.action_in_progress()) then clear() end
+                return base(mag,ammo,...)
+            end
+            if inventory_tetris_retrieval.pending() or inventory_tetris_release.pending() then return false end
+            if not access.ready_mag(mag) then access.notice("Move the magazine to the rig") return false end
+            local box=ammo and access.find(ammo:section(),true)
+            if not box then access.notice("Move matching ammunition to a pocket, hip pouch or rig") return false end
+            if m.action_in_progress and m.action_in_progress() then return false end
+            field_load={mag=mag:id(),sec=mag:section(),box=box:id(),ammo=box:section(),spent={}}
+            local result=base(mag,box,...)
+            if not result or not (m.is_loading_mag and m.is_loading_mag()) then clear() end
+            return result
+        end
+    end)
+    wrap(m,"fast_load_magazine",function(base)
+        return function(mag,box,one,...)
+            -- The unrestricted fast path iterates the entire inventory.
+            if field_load and mag:id()==field_load.mag then one=true end
+            return base(mag,box,one,...)
+        end
+    end)
+    wrap(m,"find_next_box",function(base)
+        return function(sec,skip,...)
+            local f=field_load
+            if f then
+                -- Priler asks for the next source *before* releasing the
+                -- previous one. ALife may still expose several spent IDs.
+                if f.invalid or not skip or not access.enabled("reloads") or sec~=f.ammo or skip~=f.box then return end
+                f.spent[skip]=true
+                local next_box=access.find(sec,true,f.spent)
+                f.box=next_box and next_box:id()
+                return next_box
+            end
+            return base(sec,skip,...)
+        end
+    end)
+    wrap(m,"do_interrupt",function(base)
+        return function(...)
+            clear()
+            return base(...)
+        end
+    end)
+    wrap(m,"load_magazine",function(base)
+        return function(mag,...)
+            -- The animated driver can still be running after the inventory
+            -- reopens. Stop before taking the next round if either item moved.
+            local f=field_load
+            if f then
+                local box=f.box and level.object_by_id(f.box)
+                local live=level.object_by_id(f.mag)
+                if f.invalid or not access.enabled("reloads") or not live or live:section()~=f.sec
+                    or not mag or mag:id()~=f.mag or not access.ready_mag(live)
+                    or (f.box and (not box or box:section()~=f.ammo or not access.accessible(box)
+                        or box:ammo_get_count()<=0)) then
+                    m.do_interrupt()
+                    return true
+                end
+            end
+            return base(mag,...)
+        end
+    end)
+end
+
+local function wheel_mag(obj)
+    return not field() or access.ready_mag(obj)
+end
+
+local function wheel_ammo(option)
+    if not field() then return true end
+    if inventory_tetris_transfer.busy() then return false end
+    -- Haru closes the dialog before unloading the weapon. Refresh its
+    -- cached ammo index if the weapon or fire mode changed in the meantime.
+    local wpn=db.actor:active_item()
+    if not wpn or not IsWeapon(wpn) then return false end
+    if option.UpdateCanLoad then
+        option:UpdateCanLoad()
+        if not option.can_load_in_weapon or option.is_loaded then return false end
+    end
+    if exempt(wpn) then return true end
+    local sec=option.section
+    if access.enabled("strict_loose") then return loose(wpn,nil,sec) end
+    if access.find(sec,true) then return true end
+    access.notice("Move matching ammunition to a pocket, hip pouch or rig")
+    return false
+end
+
+function install_wheel()
+    local qaw=rawget(_G,"haru_quick_action_wheel_mcm")
+    if qaw and qaw.TAB_MANAGER then
+        inventory_tetris_wheel.install(qaw.TAB_MANAGER,wheel_mag,wheel_ammo)
+    end
+end
+
+local function hook_ammo_menu(class)
+    wrap(class,"OnAmmo",function(base)
+        return function(self,n,...)
+            if not self.avail or not self.avail[n] or permit(active(),n) then
+                return base(self,n,...)
+            end
+            self:Close()
+        end
+    end)
+    wrap(class,"SwitchNextAmmo",function(base)
+        return function(self,...)
+            local wpn=active()
+            if field() and self.avail and not exempt(wpn) then
+                local current=wpn:get_ammo_type()+1
+                for step=1,self.ammo_max-1 do
+                    local i=(current-1+step)%self.ammo_max+1
+                    if self.avail[i] then
+                        if not permit(wpn,i) then self:Close() return end
+                        break
+                    end
+                end
+            end
+            return base(self,...)
+        end
+    end)
+end
+
+function install()
+    install_wheel()
+    if installed then return end
+    installed=true
+    hook_mags(rawget(_G,"magazines"))
+    local okr=rawget(_G,"ammo_check_onekey_mcm")
+    wrap(okr,"try_reload_weapon",function(base)
+        return function(...)
+            local wpn=active()
+            if not field() or exempt(wpn) or detachable(wpn) or loose(wpn) then return base(...) end
+        end
+    end)
+    wrap(okr,"try_switch_to_ammo_type",function(base)
+        return function(wpn,n,...)
+            if permit(wpn,n) then return base(wpn,n,...) end
+            return false
+        end
+    end)
+    local patches=rawget(_G,"mags_patches")
+    hook_ammo_menu(patches and patches.UIWheelAmmoWuut)
+end

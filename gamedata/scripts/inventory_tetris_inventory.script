@@ -1,0 +1,404 @@
+-- Native cell lists are projections. During a loot refresh they can be
+-- empty, or still include a stack that has already changed owners.
+function slot(index)
+    local obj=db.actor:item_in_slot(index)
+    return obj and obj.id and obj:id() or nil
+end
+
+function initializing(gui)
+    return gui.mode=="loot" and gui.box_init_update and gui.box_init_update.state
+end
+
+-- Looting Takes Time can reserve the full HD texture rectangle in npc_bag.
+-- Compute unrotated cells from the icon definition, never divide a native
+-- area by scale (it may already be in cells). Match HD Icons' override rules.
+function footprint(sec,fallback)
+    local hd=rawget(_G,"aaa_rax_icon_override_mcm")
+    local icons=hd and hd.icon_override
+    local w,h,scale
+    if icons and icons:section_exist(sec) then
+        w=icons:r_float_ex(sec,"inv_grid_width")
+        h=icons:r_float_ex(sec,"inv_grid_height")
+        scale=icons:r_float_ex(sec,"inv_grid_scale") or 1
+    end
+    w=w or SYS_GetParam(2,sec,"inv_grid_width")
+    h=h or SYS_GetParam(2,sec,"inv_grid_height")
+    scale=math.max(1,scale or SYS_GetParam(2,sec,"inv_grid_scale",1))
+    return w and math.max(1,math.ceil(w/scale)) or (fallback and fallback.w) or 1,
+           h and math.max(1,math.ceil(h/scale)) or (fallback and fallback.h) or 1
+end
+
+-- Even when a sorter uses texture units, compare its actual reservation
+-- with the one captured at the start of the gesture.
+function same_area(ci,it)
+    local a=ci.area
+    return a and a.w==it.source_w and a.h==it.source_h
+end
+
+local function owned(actor,obj,sec)
+    local owner=obj:parent()
+    if not owner or owner:id()~=actor:id() or sec=="items_anm_dummy" then return false end
+    local se=alife_object and alife_object(obj:id())
+    return not se or (se.parent_id==actor:id() and se:section_name()==sec)
+end
+
+function belongs(actor,obj)
+    return owned(actor,obj,obj:section())
+end
+
+-- Share the slot exclusions within one synchronous inventory walk only.
+function equipped_ids()
+    local equipped,pack={},nil
+    inventory_tetris_wrist.mark(equipped)
+    for i=1,13 do
+        local id=slot(i)
+        if id then equipped[id]=true end
+        if i==13 then pack=id end
+    end
+    return equipped,pack
+end
+
+-- For individual field actions. A weapon in a slot still has the actor
+-- as its parent, as do belt items.
+function loose(obj,equipped)
+    local actor=db and db.actor
+    if not actor or not obj or not belongs(actor,obj) then return false end
+    local id=obj:id()
+    if equipped then
+        if equipped[id] then return false end
+    else
+        if inventory_tetris_wrist.worn(id) then return false end
+        for i=1,13 do if slot(i)==id then return false end end
+    end
+    return not (actor.is_on_belt and actor:is_on_belt(obj))
+end
+
+-- One scan per rebuild or transaction poll. Never retain client objects
+-- across frames. Contradictory ownership is a reason to postpone writes.
+function snapshot(expected,missing,parked,members)
+    local actor=db.actor
+    local items,equipped,rejected={},equipped_ids(),missing or {}
+    actor:iterate_ruck(function(_,obj)
+        local id=obj:id()
+        local sec=obj:section()
+        if equipped[id] or sec=="items_anm_dummy" or
+            (actor.is_on_belt and actor:is_on_belt(obj)) then
+            -- Worn WD items still occupy native actor_bag cells. Carry them
+            -- through Reinit only, never into the transferable cargo map.
+            if parked then
+                local live=level.object_by_id(id)
+                local parent=live and live:parent()
+                local se=alife_object and alife_object(id)
+                if parent and parent:id()==actor:id() and live:section()==sec
+                    and (not se or se.parent_id==actor:id() and se:section_name()==sec) then
+                    parked[id]=live
+                end
+            end
+            return
+        end
+        local live=level.object_by_id(id)
+        if items[id] or rejected[id] or not live or live:section()~=sec or not owned(actor,live,sec) then
+            -- Never let one good occurrence authorize a duplicate ID.
+            rejected[id]=sec
+            items[id]=nil
+            if members then members[id]=nil end
+        else
+            items[id]=live
+            -- Only immutable section names leave this walk with the board.
+            if members then members[id]=sec end
+        end
+    end,nil)
+    -- If both lists omit an item that still belongs to the player,
+    -- an apparently empty "All" window is not a deletion receipt.
+    if expected then
+        for id,p in pairs(expected) do
+            if not items[id] and not equipped[id] and not rejected[id] then
+                local obj=level.object_by_id(id)
+                local se=alife_object and alife_object(id)
+                if (obj and obj:section()==p.sec and loose(obj))
+                    or (not obj and se and se.parent_id==actor:id() and se:section_name()==p.sec) then
+                    rejected[id]=p.sec
+                    if not missing then break end
+                end
+            end
+        end
+    end
+    return items,next(rejected)==nil
+end
+
+-- Taking an item can put it straight into an empty slot. It has
+-- arrived, but it may never be used as a ruck transfer source.
+function receipts(items,batch)
+    local result={}
+    for id,p in pairs(batch) do
+        if items[id] then result[id]=items[id]
+        else
+            local actor=db.actor
+            local obj=level.object_by_id(id)
+            if obj and obj:section()==p.sec and belongs(actor,obj) then
+                if actor.is_on_belt and actor:is_on_belt(obj) then result[id]=obj end
+                for i=1,13 do
+                    if slot(i)==id then result[id]=obj break end
+                end
+            end
+        end
+    end
+    return result
+end
+
+function same(expected,items)
+    for id,sec in pairs(expected) do
+        if not items[id] or items[id]:section()~=sec then return false end
+    end
+    for id in pairs(items) do if not expected[id] then return false end end
+    return true
+end
+
+function equipment_matches(s)
+    return s.hip_key==inventory_tetris_equipment.hip_key() and s.pack==slot(13) and s.outfit==slot(7) and s.worn==inventory_tetris_equipment.rig_id()
+        and (s.wrist_key==nil or s.wrist_key==inventory_tetris_wrist.mark())
+end
+
+-- The representative may have been promoted or its pooled cell reused
+-- since the last paint. Check every child in both directions.
+local function matches(it)
+    local ci=it.ci
+    if not ci or not rawequal(ci,ci.container.cell[it.index]) or ci.ID~=it.ids[1] or ci.section~=it.sec
+        or not ci.cell:IsShown() or not same_area(ci,it) then return false end
+    local count=1
+    for id in pairs(ci.childs or {}) do
+        if type(id)=="number" and id~=ci.ID then count=count+1 end
+    end
+    if count~=#it.ids then return false end
+    for _,id in ipairs(it.ids) do
+        if ci.container.indx_id[id]~=it.index or (id~=ci.ID and not ci.childs[id]) then return false end
+    end
+    return true
+end
+
+function current(s,items,stable)
+    if not stable or s.incomplete or s.dirty or not s.board or not equipment_matches(s)
+        or not same(s.members,items) then return false end
+    for _,it in ipairs(s.board.items) do
+        if it.ci and not matches(it) then return false end
+    end
+    return true
+end
+
+-- A missing cell elsewhere is not evidence that the clicked stack moved.
+-- Only for individual grid gestures. Transactions still require current().
+function interactive(s,it,other,require_stable)
+    if not it or not s.board or s.dirty or s.staged or s.syncing or not equipment_matches(s) then return false end
+    local items,stable=snapshot()
+    if require_stable and not stable then return false end
+    local function present(item)
+        if s.board.by_index[item.index]~=item or not matches(item) then return false end
+        for _,id in ipairs(item.ids) do
+            if id==s.worn or inventory_tetris_equipment.reserved(id) or s.members[id]~=item.sec or not items[id] or items[id]:section()~=item.sec then return false end
+        end
+        return true
+    end
+    return present(it) and (not other or present(other))
+end
+
+-- The native Move All loop enumerates the whole actor bag, even the
+-- parked rig. Keep its weight checks, favorites and callbacks intact.
+local bulk,wrapped
+local function reserved(id)
+    local obj=id and level.object_by_id(id)
+    return obj and inventory_tetris_access.consuming(id,obj:section())
+end
+local function projected(gui,bag,obj)
+    local cc=gui.CC[bag]
+    local s=cc and cc.inventory_tetris_state
+    if not (s and s.live) then return true end
+    if not obj or not s.board or s.syncing or s.incomplete or initializing(gui) then return false end
+    local id,sec=obj:id(),obj:section()
+    if inventory_tetris_access.action_locked(sec) or inventory_tetris_containers.locked(id) or (bulk and bulk[id]~=sec) then return false end
+    local it=s.board.by_index[cc.indx_id[id]]
+    local ci=it and it.ci
+    if not ci or not rawequal(cc.cell[it.index],ci) or ci.ID~=it.ids[1] or ci.section~=sec
+        or s.members[id]~=sec or not ci.cell:IsShown() then return false end
+    if ci.ID~=id then
+        if not (ci.childs and ci.childs[id]) then return false end
+        local found=false
+        for _,child in ipairs(it.ids) do if child==id then found=true break end end
+        if not found then return false end
+    end
+    return loose(obj)
+end
+
+-- Some menus check only the first stack member and dispatch the rest
+-- by numeric ID. Recheck each item, including open loot-side ancestors.
+function guarded_cell(ci,action)
+    if not ci or not ci.ID then return false end
+    if reserved(ci.ID) or inventory_tetris_storage.guarded(ci.ID,action) then return true end
+    for id in pairs(ci.childs or {}) do
+        if type(id)=="number" and (reserved(id) or inventory_tetris_storage.guarded(id,action)) then return true end
+    end
+    return false
+end
+
+function bulk_action(gui,fn,...)
+    local old=gui.it_bulk
+    gui.it_bulk=true
+    local ok,result=pcall(fn,gui,...)
+    gui.it_bulk=old
+    if not ok then error(result) end
+    return result
+end
+
+local function protected_move(gui,value,bag)
+    if gui.mode=="loot" and inventory_tetris_storage.private(gui.npc_id) then return true end
+    if not inventory_tetris_access.active() then return false end
+    local id=type(value)=="number" and value or value and value:id()
+    if not id then return false end
+    if bag~="npc_bag" and reserved(id) then return true end
+    if (bulk or gui.it_bulk) and inventory_tetris_storage.guarded(id,"bulk") then return true end
+    return gui.mode=="trade" and (bag=="actor_trade_bag" or bag=="actor_equ" or bag=="actor_bag")
+        and inventory_tetris_storage.guarded(id,"sell")
+end
+
+local function protect_actions(class)
+    local function locked_loot(gui,value,bag)
+        if bag~="npc_bag" or gui.mode~="loot" then return false end
+        if inventory_tetris_storage.private(gui.npc_id) then return true end
+        local id=type(value)=="number" and value or value and value:id()
+        return id and (inventory_tetris_containers.locked(id) or inventory_tetris_transfer.using(id))
+    end
+    local function protect_drop(name)
+        local drop=class[name]
+        if not drop then return end
+        class[name]=function(gui,value,bag,...)
+            if locked_loot(gui,value,bag) then return false end
+            if inventory_tetris_access.active() then
+                local id=type(value)=="number" and value or value and value:id()
+                local cc=gui.CC and gui.CC[bag]
+                local ci=name=="Action_Drop_All" and cc and cc.GetCell_ID and cc:GetCell_ID(id)
+                if inventory_tetris_equipment.reserved(id) or reserved(id) then return false end
+                if inventory_tetris_storage.guarded(id,"drop") or guarded_cell(ci,"drop") or guarded_cell(ci,"bulk") then
+                    inventory_tetris_access.notice("Unlock the item or its contents before dropping.")
+                    return false
+                end
+            end
+            if bag=="actor_bag" and inventory_tetris_access.active() then
+                local s=gui.CC.actor_bag.inventory_tetris_state
+                if s and s.live then
+                    local obj=value
+                    if type(value)=="number" then obj=level.object_by_id(value) end
+                    if inventory_tetris_transfer.busy() or not projected(gui,bag,obj)
+                        or not current(s,snapshot()) then return false end
+                end
+            end
+            return drop(gui,value,bag,...)
+        end
+    end
+    protect_drop("Action_Drop")
+    protect_drop("Action_Drop_All")
+    local all=class.Action_Move_All
+    if all then
+        class.Action_Move_All=function(gui,value,bag,...)
+            if gui.mode=="loot" and inventory_tetris_storage.private(gui.npc_id) then return false end
+            local cc=gui.CC and gui.CC[bag]
+            local id=type(value)=="number" and value or value and value:id()
+            if inventory_tetris_access.active() and id and (reserved(id) or inventory_tetris_equipment.reserved(id) or inventory_tetris_storage.guarded(id,"bulk")
+                or (cc and cc.GetCell_ID and guarded_cell(cc:GetCell_ID(id),"bulk"))) then return false end
+            return bulk_action(gui,all,value,bag,...)
+        end
+    end
+    -- Some trade UI add-ons place offers directly in the sale list.
+    -- Refuse the whole sale before GAMMA calculates the price.
+    local sell=class.TMode_Sell
+    if sell then
+        class.TMode_Sell=function(gui,...)
+            local offer=gui.CC and gui.CC.actor_trade
+            if offer and inventory_tetris_access.active() then
+                for id in pairs(offer.indx_id or {}) do
+                    if reserved(id) then return false end
+                    if inventory_tetris_equipment.reserved(id) then
+                        inventory_tetris_access.notice("Remove the mounted pouch from the offer first.")
+                        return false
+                    end
+                    if inventory_tetris_storage.guarded(id,"sell") then
+                        inventory_tetris_access.notice("Remove locked items from the offer first.")
+                        return false
+                    end
+                end
+            end
+            return sell(gui,...)
+        end
+    end
+    local cond=class.Cond_Move
+    if cond then
+        class.Cond_Move=function(gui,value,bag,...)
+            if protected_move(gui,value,bag) then return false end
+            return cond(gui,value,bag,...)
+        end
+    end
+    local move=class.Action_Move
+    if not move then return end
+    class.Action_Move=function(gui,value,bag,...)
+        if locked_loot(gui,value,bag) or protected_move(gui,value,bag) then return false end
+        if bag=="npc_bag" and gui.mode=="loot" then inventory_tetris_pickups.moving(gui,value) end
+        if inventory_tetris_access.active() and (bag=="actor_bag" or bag=="actor_trade_bag" or bag=="actor_equ") then
+            local obj=value
+            if type(value)=="number" then obj=level.object_by_id(value) end
+            if obj and bag=="actor_bag" and gui.mode=="loot" and inventory_tetris_rigs.consume_dispatch(gui,obj:id()) then
+                return move(gui,value,bag,...)
+            end
+            if not obj or inventory_tetris_transfer.busy() or inventory_tetris_equipment.equipped(obj:id()) or inventory_tetris_wrist.worn(obj:id())
+                or obj:id()==slot(13) or (gui.mode=="trade" and inventory_tetris_storage.count(obj:id())>0)
+                or not projected(gui,bag,obj) then return false end
+        end
+        return move(gui,value,bag,...)
+    end
+end
+
+local function install()
+    local class=ui_inventory and ui_inventory.UIInventory
+    local put=class and class.LMode_PutAll
+    if not class or wrapped then return end
+    wrapped=true
+    protect_actions(class)
+    if not put then return end
+    class.LMode_PutAll=function(gui,...)
+        if inventory_tetris_storage.private(gui.npc_id) or inventory_tetris_distribution.pending() then return false end
+        local cc=gui.CC and gui.CC.actor_bag
+        local s=cc and cc.inventory_tetris_state
+        if not (s and s.live and inventory_tetris_access.active()) then return put(gui,...) end
+        if inventory_tetris_access.wait_for_magazine() then return false end
+        if bulk or initializing(gui) or gui.update_info or gui.tg_info or s.syncing or s.incomplete
+            or cc.sorter or cc.deferred or inventory_tetris_transfer.busy() or not current(s,snapshot()) then
+            inventory_tetris_access.notice("Wait for the inventory to refresh.")
+            return false
+        end
+        local allowed={}
+        for _,it in ipairs(s.board.items) do
+            if it.ci and not inventory_tetris_layout.location(it) and not inventory_tetris_storage.guarded_stack(it,"bulk") then
+                for _,id in ipairs(it.ids) do allowed[id]=it.sec end
+            end
+        end
+        bulk=allowed
+        local ok,result=pcall(put,gui,...)
+        bulk=nil
+        if not ok then error(result) end
+        return result
+    end
+end
+
+function start()
+    install()
+    RegisterScriptCallback("actor_on_first_update",install)
+    RegisterScriptCallback("ActorMenu_on_item_before_move",function(flags,npc,obj,mode,bag)
+        if not obj or not inventory_tetris_access.active() then return end
+        if inventory_tetris_wrist.worn(obj:id()) or inventory_tetris_access.consuming(obj:id(),obj:section()) then
+            flags.ret_value=false
+            return
+        end
+        if mode~="loot" then return end
+        local gui=ui_inventory and ui_inventory.GUI
+        if gui and not inventory_tetris_external.private_check(obj:id())
+            and (bulk or (bag and gui.bag_id and bag==gui.bag_id.actor_bag))
+            and not projected(gui,"actor_bag",obj) then flags.ret_value=false end
+    end)
+end

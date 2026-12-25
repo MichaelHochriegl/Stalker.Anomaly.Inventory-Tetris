@@ -1,0 +1,60 @@
+Inventory Tetris License 1.0
+
+Copyright (c) 2026 MichaelHochriegl
+
+1. Scope and permissions
+
+This license covers the original Inventory Tetris mod, its source code,
+configuration, documentation, tests and tools (the "Work"). It grants no
+rights to the game, other mods or third-party materials.
+
+Subject to the conditions below, the copyright holders grant you a
+worldwide, non-exclusive, royalty-free license to use, copy, modify and
+distribute the Work, in whole or in part, with or without changes.
+
+You may make private changes without publishing them. You may install the
+mod alongside other mods for your own use.
+
+2. Sharing copies and modifications
+
+The following conditions apply when you distribute the Work or a modified
+version to anyone else.
+
+- Keep the original copyright notices and attribution, and include a
+  complete, unchanged copy of this license.
+- License the Work, including your changes to it, under this same Inventory
+  Tetris License 1.0. You may not relicense it or impose additional
+  restrictions on the rights this license grants recipients.
+- Give every recipient the complete editable source for the version you
+  distribute, together with the copy and at no additional charge. Include
+  the scripts, configuration and any build files needed to produce that
+  version. Files already distributed in their preferred form for editing
+  satisfy this requirement. Compiled or obfuscated files alone do not.
+- If you changed the Work, clearly identify the version as modified and
+  describe your changes.
+
+These conditions apply to the Work and changes to it. Independently
+created mods do not become subject to this license merely because they
+are used alongside Inventory Tetris.
+
+3. Modpacks
+
+You must obtain prior written permission from the original author,
+MichaelHochriegl, before including the Work or any modified version in
+a modpack. This applies to free and paid modpacks alike.
+
+A modpack is a collection of mods offered to others for installation or
+use together. This includes bundles that contain the files and installers
+or manifests that automatically download the mod as part of the collection.
+
+Permission to include the mod in a modpack does not waive the source,
+attribution or other requirements of this license.
+
+4. Other rights and disclaimer
+
+All rights not expressly granted are reserved. Nothing in this license
+limits rights you have under applicable law without a license.
+
+To the extent permitted by law, the Work is provided "as is", without
+warranties of any kind. The authors and copyright holders are not liable
+for damages arising from its use or distribution.

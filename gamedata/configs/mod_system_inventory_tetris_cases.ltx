@@ -1,0 +1,233 @@
+; Portable storage shells. Filters and cargo limits live in inventory_tetris/containers.ltx.
+
+[it_case_medical]:af_base
+repair_type = it_fabric
+$spawn = "artefacts\af_kevlar"
+class = II_ATTCH
+kind = i_attach
+visual = dynamics\equipments\case.ogf
+icons_texture = ui\inventory_tetris_cases
+dont_stack = true
+belt = false
+auto_attach = false
+attach_bone_name = bip01_r_hand
+attach_angle_offset = 0,0,0
+attach_position_offset = 0,0,0
+jump_height = 0
+af_rank = 0
+lights_enabled = false
+trail_light_color = 0,0,0
+trail_light_range = 0
+health_restore_speed = 0
+radiation_restore_speed = 0
+satiety_restore_speed = 0
+power_restore_speed = 0
+bleeding_restore_speed = 0
+description = st_it_case_medical_desc
+inv_name = st_it_case_medical
+inv_name_short = st_it_case_medical
+inv_weight = 1.6
+cost = 7500
+inv_grid_x = 0
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 2
+
+[it_case_ammo]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_ammo_desc
+inv_name = st_it_case_ammo
+inv_name_short = st_it_case_ammo
+inv_weight = 2.4
+cost = 3200
+inv_grid_x = 2
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 1
+
+[it_case_ammo_large]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_ammo_large_desc
+inv_name = st_it_case_ammo_large
+inv_name_short = st_it_case_ammo_large
+inv_weight = 3.8
+cost = 6800
+inv_grid_x = 4
+inv_grid_y = 0
+inv_grid_width = 3
+inv_grid_height = 2
+tier = 2
+
+[it_case_food_small]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_food_small_desc
+inv_name = st_it_case_food_small
+inv_name_short = st_it_case_food_small
+inv_weight = 0.8
+cost = 2200
+inv_grid_x = 0
+inv_grid_y = 2
+inv_grid_width = 2
+inv_grid_height = 1
+tier = 1
+
+[it_case_food]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_food_desc
+inv_name = st_it_case_food
+inv_name_short = st_it_case_food
+inv_weight = 2
+cost = 5300
+inv_grid_x = 2
+inv_grid_y = 2
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 2
+
+[it_case_weapon]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_weapon_desc
+inv_name = st_it_case_weapon
+inv_name_short = st_it_case_weapon
+inv_weight = 3.2
+cost = 10500
+inv_grid_x = 4
+inv_grid_y = 2
+inv_grid_width = 3
+inv_grid_height = 2
+tier = 2
+
+[it_case_weapon_large]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_weapon_large_desc
+inv_name = st_it_case_weapon_large
+inv_name_short = st_it_case_weapon_large
+inv_weight = 5.5
+cost = 16700
+inv_grid_x = 0
+inv_grid_y = 4
+inv_grid_width = 5
+inv_grid_height = 2
+tier = 2
+
+[it_case_magazine]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_magazine_desc
+inv_name = st_it_case_magazine
+inv_name_short = st_it_case_magazine
+inv_weight = 2.2
+cost = 6500
+inv_grid_x = 0
+inv_grid_y = 6
+inv_grid_width = 3
+inv_grid_height = 2
+tier = 2
+
+[it_case_parts]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_parts_desc
+inv_name = st_it_case_parts
+inv_name_short = st_it_case_parts
+inv_weight = 2.4
+cost = 7800
+inv_grid_x = 3
+inv_grid_y = 6
+inv_grid_width = 3
+inv_grid_height = 2
+tier = 2
+
+[it_case_hip]:it_case_medical
+repair_type = it_fabric
+description = st_it_case_hip_desc
+inv_name = st_it_case_hip
+inv_name_short = st_it_case_hip
+inv_weight = 0.4
+cost = 3000
+inv_grid_x = 6
+inv_grid_y = 6
+inv_grid_width = 2
+inv_grid_height = 1
+tier = 1
+
+[it_case_pistol]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_pistol_desc
+inv_name = st_it_case_pistol
+inv_name_short = st_it_case_pistol
+inv_weight = 2
+cost = 7200
+inv_grid_x = 8
+inv_grid_y = 6
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 2
+
+[it_case_armor]:it_case_medical
+repair_type = it_hardware
+description = st_it_case_armor_desc
+inv_name = st_it_case_armor
+inv_name_short = st_it_case_armor
+inv_weight = 3
+cost = 13500
+inv_grid_x = 7
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 2
+
+[it_case_docs]:it_case_medical
+repair_type = it_fabric
+description = st_it_case_docs_desc
+inv_name = st_it_case_docs
+inv_name_short = st_it_case_docs
+inv_weight = 0.6
+cost = 2700
+inv_grid_x = 9
+inv_grid_y = 0
+inv_grid_width = 1
+inv_grid_height = 2
+tier = 1
+
+[it_hip_light]:it_case_hip
+repair_type = it_fabric
+description = st_it_hip_light_desc
+inv_name = st_it_hip_light
+inv_name_short = st_it_hip_light
+icons_texture = ui\inventory_tetris_hips
+inv_weight = 0.20
+cost = 1600
+inv_grid_x = 0
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 1
+tier = 1
+
+[it_hip_cartridge]:it_case_hip
+repair_type = it_fabric
+description = st_it_hip_cartridge_desc
+inv_name = st_it_hip_cartridge
+inv_name_short = st_it_hip_cartridge
+icons_texture = ui\inventory_tetris_hips
+inv_weight = 0.50
+cost = 4800
+inv_grid_x = 2
+inv_grid_y = 0
+inv_grid_width = 3
+inv_grid_height = 1
+tier = 1
+
+[it_hip_trail]:it_case_hip
+repair_type = it_fabric
+description = st_it_hip_trail_desc
+inv_name = st_it_hip_trail
+inv_name_short = st_it_hip_trail
+icons_texture = ui\inventory_tetris_hips
+inv_weight = 0.60
+cost = 5000
+inv_grid_x = 5
+inv_grid_y = 0
+inv_grid_width = 3
+inv_grid_height = 1
+tier = 1

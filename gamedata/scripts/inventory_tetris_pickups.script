@@ -1,0 +1,211 @@
+-- Native ground pickups and GAMMA Fast Transfer can finish asynchronously.
+-- Observe the gesture, then require a take callback for the very same ID.
+-- Never send a pickup here. Only the subsequent private deposit is journaled.
+local config=inventory_tetris_profiles.distribution_config
+local boxes,store=inventory_tetris_containers,inventory_tetris_storage
+local route,tx=inventory_tetris_distribution,inventory_tetris_transfer
+local hover,tracked={},{}
+local quiet_until=0
+
+function clear_hover() hover={} end
+
+function forget(id)
+    hover[id]=nil
+    local p=tracked[id]
+    tracked[id]=nil
+    if p and p.targets then boxes.release_targets(p.targets) end
+end
+
+function received(source)
+    for _,p in pairs(tracked) do
+        if p.taken and (not source or source==p.source) then return true end
+    end
+    return false
+end
+
+function status()
+    local waiting,ready=0,0
+    for _,p in pairs(tracked) do
+        if p.taken then ready=ready+1 else waiting=waiting+1 end
+    end
+    if ready+waiting>0 then return string.format("native pickups waiting=%d received=%d",waiting,ready) end
+end
+
+local function enabled(source)
+    if not config().enabled or not db.actor or not db.actor:alive() then return false end
+    local opt=inventory_tetris_mcm.settings()
+    return opt.enabled and opt.distribution and (not source or opt[source])
+end
+
+local function observe(obj,kind,source)
+    if not obj then return end
+    local id,sec=obj:id(),obj:section()
+    if tracked[id] or tx.collecting(id) or inventory_tetris_loot.requested(id) or store.guarded(id,"automatic")
+        or boxes.kind(sec) or inventory_tetris_ground.protected(sec) then return end
+    -- A later reassignment must not redirect an earlier pickup.
+    local marks={}
+    for target,m in store.routes() do
+        local policy=inventory_tetris_profiles.case(m.sec)
+        if policy and policy.priority and policy.accepts(sec) then marks[target]=m.key end
+    end
+    if not next(marks) then return end
+    tracked[id]={id=id,sec=sec,kind=kind,source=source,marks=marks,
+        expires=time_global()+inventory_tetris_profiles.loot_config().pickup_timeout_ms}
+    if inventory_tetris_mcm.settings().logging then
+        printf("[Inventory Tetris] Watching %s pickup %s #%d",kind,sec,id)
+    end
+end
+
+local function ground(obj)
+    if not obj or obj:parent() then return end
+    local se=alife_object(obj:id())
+    if se and se.parent_id==65535 and se:section_name()==obj:section() then observe(obj,"ground",65535) end
+end
+
+local function before_pickup(obj)
+    if not config().from_ground or not enabled("from_ground") then return end
+    ground(obj)
+    -- Dot Marks can redirect FDDA to a different object under the cursor.
+    -- Its veto flag is also used to defer an animated pickup.
+    local dots=rawget(_G,"ui_hud_dotmarks")
+    if dots and dots.get_current_target_obj then ground(dots.get_current_target_obj()) end
+end
+
+-- Capture the exact native stack before GAMMA schedules its batches.
+-- Shift may already be released by the time Action_Move is called.
+local function fast(bag,index)
+    if bag~="npc_bag" or not config().fast_transfer or not enabled("fast_transfer") then return end
+    local gui=ui_inventory.GUI
+    if not gui or not gui:IsShown() or gui.mode~="loot" or gui.item_in_hold then return end
+    local s=gui.CC.actor_bag.inventory_tetris_state
+    local ci=gui.CC.npc_bag.cell[index]
+    if not s or not s.live or s.filtered or not ci or not ci.ID then return end
+    local kind,npc,key=route.source(gui,config())
+    if not kind then return end
+    local ticket={source=npc:id(),kind=kind,key=key,sec=ci.section,
+        expires=time_global()+inventory_tetris_profiles.loot_config().pickup_timeout_ms}
+    local function remember(id)
+        if route.visible(gui,id,ticket.sec) then hover[id]=ticket end
+    end
+    remember(ci.ID)
+    for id in pairs(ci.childs or {}) do if type(id)=="number" then remember(id) end end
+end
+
+local function moved(gui,id,h)
+    if not h or h.expires<time_global() or gui.npc_id~=h.source or gui.item_in_hold
+        or route.pending() or not config().fast_transfer or not enabled("fast_transfer") then return end
+    local kind,_,key=route.source(gui,config())
+    if h.kind~=kind or h.key~=key then return end
+    observe(route.visible(gui,id,h.sec),kind,h.source)
+end
+
+local function observe_safely(fn,...)
+    local ok,err=pcall(fn,...)
+    if not ok then printf("[Inventory Tetris] Pickup observation skipped (%s)",tostring(err)) end
+end
+
+function moving(gui,value)
+    if not value or (not next(hover) and not next(tracked)) then return end
+    local id=type(value)=="number" and value or value:id()
+    -- An abandoned field pickup must never authorize a later menu action.
+    if tracked[id] and tracked[id].kind=="ground" then forget(id) end
+    local h=hover[id]
+    hover[id]=nil
+    if h then observe_safely(moved,gui,id,h) end
+end
+
+local installed
+local function install()
+    local ish=rawget(_G,"ish_fast_transfer")
+    if not ish or not ish.Move_Items_Fast or installed==ish then return end
+    installed=ish
+    local move=ish.Move_Items_Fast
+    ish.Move_Items_Fast=function(bag,index,...)
+        local gui=ui_inventory.GUI
+        if gui and gui.mode=="loot" and store.private(gui.npc_id) then return end
+        local cc=gui and gui.CC and gui.CC[bag]
+        if cc and inventory_tetris_access.active() and inventory_tetris_inventory.guarded_cell(cc.cell[index],"quick") then
+            if ish.Base_On_Hover then return ish.Base_On_Hover(cc,index) end
+            return
+        end
+        observe_safely(fast,bag,index)
+        return move(bag,index,...)
+    end
+    if inventory_tetris_mcm.settings().logging then printf("[Inventory Tetris] GAMMA Fast Transfer detected") end
+end
+
+local function taken(obj)
+    local p=obj and tracked[obj:id()]
+    if not p or p.taken then return end
+    local now=time_global()
+    if p.sec~=obj:section() or now>p.expires then forget(p.id) return end
+    p.taken=now
+    p.expires=now+inventory_tetris_profiles.loot_config().pickup_timeout_ms+config().target_wait_ms
+    -- Wait for the last native move in a burst before snapshotting the ruck.
+    quiet_until=now+100
+end
+
+local function step(now)
+    for id,h in pairs(hover) do if now>h.expires then hover[id]=nil end end
+    local p
+    for id,r in pairs(tracked) do
+        if now>r.expires then
+            forget(id)
+            if inventory_tetris_mcm.settings().logging then
+                printf("[Inventory Tetris] Expired %s pickup #%d, taken=%s",r.kind,id,tostring(r.taken~=nil))
+            end
+        elseif r.taken and (not p or r.taken<p.taken or (r.taken==p.taken and id<p.id)) then p=r end
+    end
+    if not p or now<quiet_until or tx.busy() or route.pending() or inventory_tetris_access.magazine_busy() then return end
+    if not enabled() or inventory_tetris_loot.requested(p.id) then forget(p.id) return end
+    local gui=ui_inventory and ui_inventory.GUI
+    local cc,s
+    if gui and gui:IsShown() then
+        cc=gui.CC.actor_bag
+        s=cc and cc.inventory_tetris_state
+        if not s or not s.live or s.filtered or (gui.mode~="inventory" and gui.mode~="loot")
+            or (gui.mode=="loot" and p.kind~="ground" and gui.npc_id~=p.source) then forget(p.id) return end
+        if s.syncing or s.drag or s.loot or (s.window and s.window.drag) or gui.item_in_hold
+            or (gui.item_props and gui.item_props:IsShown()) or gui.update_info or gui.tg_info then return end
+        if gui.mode=="loot" and (gui.CC.npc_bag.indx_id[p.id] or not cc.indx_id[p.id]) then
+            if not p.refresh then
+                p.refresh=true
+                gui:On_Item_Update()
+            end
+            return
+        end
+    end
+    local cfg=config()
+    p.until_ready=p.until_ready or now+cfg.target_wait_ms
+    local target,why=boxes.file_received(cc,s,p,cfg,true,now>=p.until_ready)
+    if why=="waiting" and now<p.until_ready then return end
+    forget(p.id)
+    if not target and s then s.dirty=true end
+    if inventory_tetris_mcm.settings().logging then
+        printf("[Inventory Tetris] %s pickup #%d %s -> %s",p.kind,p.id,p.sec,target and target.id or why or "ruck")
+    end
+end
+
+local function update()
+    if not next(tracked) and not next(hover) then return end
+    local ok,err=pcall(step,time_global())
+    if not ok then
+        for id in pairs(tracked) do forget(id) end
+        printf("[Inventory Tetris] Native pickup filing stopped (%s)",tostring(err))
+    end
+end
+
+function start()
+    install()
+    RegisterScriptCallback("actor_on_first_update",install)
+    RegisterScriptCallback("actor_on_item_before_pickup",function(obj) observe_safely(before_pickup,obj) end)
+    RegisterScriptCallback("actor_on_item_take",taken)
+    local function moved_out(obj) if obj then forget(obj:id()) end end
+    RegisterScriptCallback("actor_on_item_drop",moved_out)
+    RegisterScriptCallback("actor_item_to_slot",moved_out)
+    RegisterScriptCallback("actor_item_to_belt",moved_out)
+    RegisterScriptCallback("server_entity_on_unregister",function(se) if se and se.id then forget(se.id) end end)
+    RegisterScriptCallback("load_state",function() hover,tracked,quiet_until={},{},0 end)
+    RegisterScriptCallback("GUI_on_hide",function(name) if name=="UIInventory" then clear_hover() end end)
+    RegisterScriptCallback("actor_on_update",update)
+end

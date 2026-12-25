@@ -1,0 +1,362 @@
+; Restart after editing. Each section controls a separate interaction.
+; Default checkboxes for Inventory Tetris. Restart after editing, then choose
+; Defaults and Apply on the corresponding page to replace saved choices.
+; Without MCM these values apply directly. Each accepts true or false.
+[preferences]
+; Support & recovery
+enabled = true
+logging = false
+; Field kit
+lines = true
+; Field access
+medicine = true
+wheel_provisions = true
+reloads = true
+require_mag_space = true
+strict_loose = false
+
+[stacking]
+; Initial rule for a new character. Saved with the character to avoid
+; expanding an existing inventory beyond its capacity on load.
+; true = loose rounds plus exceptions. false = native and per-case rules.
+restrict_stacks = true
+; Shift + drag inside the player grid moves the fullest physical ammo
+; packet. Equal counts use the lowest object ID.
+; Shift + click still transfers a whole stack. Applies to existing saves.
+split_ammo_on_shift_drag = true
+; Keep partial multi-use items separate when GAMMA auto-combines supplies
+; on inventory open/close. Includes existing saves and Quick Release cargo.
+preserve_servings = true
+; Use the selected multi-use object in the actor bag even when Utjan's
+; Quick Use Priority would choose a less-full duplicate.
+exact_manual_use = true
+
+; Exact item section names only. Full, identical items can stack within
+; their own section. Part-used boxes stay separate. No partial refills.
+[stack_exceptions]
+matches = true
+box_matches = true
+
+[storage_safety]
+; Time to wait in each normal transfer phase, 1000..30000 ms.
+transfer_timeout_ms = 6000
+; Time to verify a reversal before holding drops and checking actual owners.
+; A timeout never resends an outstanding request. Range 1000..60000 ms.
+recovery_timeout_ms = 6000
+; Delay between receipt checks after a pouch rollback times out, 35..1000 ms.
+; Outstanding transfers are never resent.
+pouch_retry_ms = 150
+; Include per-mount cargo checks and counts in the storage report.
+; Recovery always verifies mounted cargo before touching a locker.
+audit_pouches = true
+; Time between checks of marked Quick Release stashes, 100..2000 ms.
+release_poll_ms = 300
+; Background check of stored contents and weight, 250..5000 ms.
+; Transfer receipts and forced updates run independently.
+storage_refresh_ms = 1000
+; Compare ordered Priler rounds inside carried containers during handovers.
+; Direct magazine checks and nested ownership checks are always enforced.
+verify_nested_magazines = true
+; Keep a loaded container in the ruck if the grid runs out of room.
+; This does not prevent deliberate moves or change individual lock rules.
+protect_loaded_overflow = true
+; Check stored links after loading and report discrepancies in the X-Ray log.
+; Disabling the diagnostic leaves ownership checks in force.
+audit_on_load = true
+
+[recovery]
+; MCM > Inventory Tetris > Support & recovery. Permit individual manual actions.
+; The read-only scan stays available. No recovery request survives a load.
+refresh_storage = true
+; Repair missing Quick Release registry entries and map markers.
+restore_markers = true
+; Resume one verified empty stash, only if no return was already sent.
+resume_empty_release = true
+; Attach one quarantined locker to a matching spare after a separate scan.
+reconnect = true
+; In-game milliseconds to confirm the proposed match. Range 10000..300000.
+confirmation_ms = 60000
+; Also write a full audit after a repair. Action summaries are always logged.
+log_after_action = true
+
+[native_hover]
+; Anomaly item descriptions use the current pouches.ltx rules. These
+; switches work independently of the Inventory Tetris contents preview.
+show_supported_pouches = true
+show_compatible_rigs = true
+; Show pictures in the native info window. False uses names in the description.
+compatibility_icons = true
+; Add native item rows to right-click Details for rigs and pouches.
+details_icons = true
+; Icon height in 768-high UI coordinates, 24..60.
+compatibility_icon_size = 40
+
+[container_tooltips]
+; Hover over a container in Inventory or Loot (All). The regular game
+; description remains available. All times are in milliseconds.
+enabled = true
+; Wait before showing contents in milliseconds (0..2500).
+delay_ms = 400
+refresh_ms = 750
+; Minimum space around native item info in UI coordinates, 0..32.
+preview_gap = 6
+; Maximum rows for the main compartment or a standalone preview, 1..12.
+max_rows = 6
+show_contents = true
+show_icons = true
+; Group cargo by mounted pouch. With grouping off the rig has a single list.
+show_rig_mounts = true
+; Show individual rows under each mount in the rig preview, 1..6 per pouch.
+show_mount_contents = true
+max_pouch_rows = 4
+; Cargo mass excludes the pouch shell. Offline weights may be unknown.
+show_pouch_weight = true
+; Show each available magazine load separately. Requires a live binder.
+show_magazine_details = true
+show_mixed_ammunition = true
+; Include worn gear, containers inside open windows and revealed loot.
+equipped = true
+nested = true
+external = true
+
+[smart_sort]
+; Sort one grid under the cursor. The modifier is combined with Backspace.
+; Use shift, ctrl, alt, combinations joined by +, or off for buttons only.
+; Binding ctrl here replaces the old Ctrl+Backspace repack shortcut.
+enabled = true
+sort_modifier = alt
+show_buttons = true
+backpack = true
+rig = true
+pockets = true
+hip = true
+containers = true
+; Only open windows. Also requires external_containers.allow_rearrangement.
+external_containers = true
+auto_rotate = true
+; First key wins. Size is occupied cells, count is rounds or objects.
+; Both are descending. Section sorts by internal name, ascending.
+order = priority, size, section, count
+
+; First matching selector wins. Unlisted items come last.
+; Use type:container, type:rig, type:weapon, type:magazine, type:ammo,
+; type:medical, kind:<kind> or section:<item>. An exact gear section
+; overrides the corresponding backpack, rig, pockets, hip or case list.
+[sorting_priorities]
+backpack = type:container, type:weapon, type:magazine, type:ammo, type:medical, kind:i_food, kind:i_drink, kind:i_part
+rig = type:magazine, type:ammo, type:medical
+pockets = type:medical, type:ammo
+hip = type:ammo, type:medical, kind:i_drink, kind:i_food
+case = type:weapon, type:magazine, type:ammo, type:medical, kind:i_food, kind:i_drink
+; it_rig_smersh = section:bandage, type:magazine, type:ammo, type:medical
+
+[quick_transfers]
+; Left-click with the exact combination. Use shift, ctrl, alt, combinations
+; joined by +, or off. Keep the two shortcuts and the lock chord distinct.
+enabled = true
+rig_modifier = shift
+container_modifier = alt
+; Rig shortcut moves a stack between backpack and rig. From pockets or hip
+; it targets the backpack. Shift-drag splits off the fullest ammo packet.
+; Container shortcut targets the focused window. From that window it
+; withdraws to the backpack. A refusal never falls back to another target.
+between_windows = true
+from_loot = true
+auto_rotate = true
+; For container shortcuts, send one physical object or the full stack.
+; The source case's own withdrawal rules apply when leaving a window.
+player_quantity = stack
+loot_quantity = one
+; Apply the case's withdraw or withdraw_shift rule to outgoing stacks.
+use_shift_withdrawal = false
+
+[item_locks]
+enabled = true
+lock_modifier = ctrl+alt
+show_markers = true
+protect_repack = true
+protect_automatic = true
+protect_overflow = true
+protect_quick = true
+protect_bulk = true
+protect_sell = true
+protect_drop = true
+; Protect the parent against moving or losing locked cargo with it.
+protect_nested = true
+; release = retain locks in the marked stash, keep = leave locked cargo
+; on the actor, block = refuse Quick Release while carrying locked cargo.
+quick_release = release
+
+[deposits]
+; Drag onto the item itself to store without opening it.
+enabled = true
+; Closed destination types, chosen from rig, pack and case.
+targets = rig, pack, case
+; Hold Shift on pickup to store one object from a player stack.
+; A case as the source uses its withdrawal policy in containers.ltx.
+shift_one = true
+; Check the other orientation after the current orientation fails.
+auto_rotate = true
+; Tint the entire target. Green accepts, red refuses, amber is waiting.
+highlight_targets = true
+; Show a short explanation when a drop is refused.
+show_rejection_reason = true
+; Also accept drops onto closed storage inside the open window.
+nested_targets = true
+; Allow items from an open locker to go directly to a closed one.
+from_container = true
+
+[windows]
+; From 1 to 4. One keeps the previous in-place browser and Back button.
+max_open = 4
+open_nested_separately = true
+; Raise a window when clicked. Reopening an existing item always raises it.
+focus_on_click = true
+; Reuse moved window positions until loading a save.
+remember_positions = true
+; Offset in UI units between newly opened windows (0 to 160).
+cascade_offset = 28
+; When false, Esc closes all windows together after cancelling gestures.
+close_focused_on_escape = true
+
+[window_transfers]
+; Drag from one open grid to another. Closed targets use [deposits].
+enabled = true
+; Allow transfers between an ancestor and its descendant.
+allow_nested = true
+; Allow transfers between branches of the same outer container.
+allow_siblings = true
+highlight_destinations = true
+
+[loot_transfers]
+; Drag a revealed rig to the free rig slot or the worn rig to a stash.
+; The external source and deposit permissions below still apply.
+rig_slot_transfers = true
+; Hold an unsent drop on a green backpack cell during a list refresh.
+; 0 cancels immediately. Maximum 1000 ms. Never retries a native move.
+grid_wait_ms = 350
+; Manual drags from revealed loot on All. Automatic filing has its own switches.
+enabled = true
+from_stashes = true
+from_corpses = true
+; Managed Quick Release stashes have their own switch.
+from_quick_release = true
+open_containers = true
+closed_containers = true
+; Also accept destinations inside other containers.
+nested_containers = true
+targets = rig, pack, case
+allow_rotation = true
+; Try the other orientation for automatic placement in a closed item.
+auto_rotate = true
+highlight_destinations = true
+show_rejection_reason = true
+; Each gesture can take one real item or the whole visible stack.
+default_quantity = one
+ctrl_quantity = stack
+; Milliseconds to wait for GAMMA to complete the pickup (1000 to 30000).
+pickup_timeout_ms = 6000
+
+[external_containers]
+; Right-click a portable container on the loot side of All.
+enabled = true
+allow_stashes = true
+allow_corpses = true
+allow_quick_release = true
+; Follow the same owner through every open or closed nested target.
+allow_nested = true
+allow_withdrawal = true
+allow_rearrangement = true
+; Deposits also obey the receiving storage rules and weight limits.
+allow_stash_deposits = true
+; A corpse can despawn with everything left on it.
+allow_corpse_deposits = false
+allow_quick_release_deposits = false
+; Moving between containers still requires both directional permissions.
+allow_direct_transfers = true
+show_owner = true
+; Recheck Looting Takes Time even after the context menu has opened.
+respect_loot_search = true
+
+[same_source_transfers]
+; Organize items already at this location, independently of player deposits.
+; The source must also be enabled under [external_containers].
+enabled = true
+allow_stashes = true
+allow_corpses = true
+allow_quick_release = true
+loose_to_container = true
+container_to_loose = true
+; These two switches apply to loose loot dropped onto a grid or icon.
+open_containers = true
+closed_containers = true
+nested_containers = true
+allow_rotation = true
+auto_rotate = true
+; Loose loot uses one or stack. Extraction uses the case withdrawal policy.
+default_quantity = one
+ctrl_quantity = stack
+; Also accept drops onto blank space in the original loot list.
+show_return_target = true
+highlight_destinations = true
+show_rejection_reason = true
+
+; Only cases marked Automatic or Preferred on the player side participate.
+; Shift bypasses filing on double-click. Ctrl bypasses it on Take All
+; (including Shift+T). Ctrl + double-click still selects a whole stack.
+; Ground and GAMMA Fast Transfer file only after the actual item arrives.
+; Explicit drops, trades and case withdrawals always stay manual.
+[automatic_distribution]
+enabled = true
+from_ground = true
+fast_transfer = true
+from_stashes = true
+from_corpses = true
+from_quick_release = false
+double_click = true
+take_all = true
+shift_bypass_double_click = true
+ctrl_bypass_take_all = true
+allow_nested = true
+auto_rotate = true
+prefer_existing_stacks = true
+prefer_matching_contents = true
+prefer_specialized = true
+show_markers = true
+; Include filing progress and totals in the X-Ray log when MCM logging is enabled.
+show_summary = true
+; Maximum wait for an offline target before trying available alternatives.
+target_wait_ms = 1500
+
+[magazine_return]
+; MCM defaults to requiring free space before removing the incoming mag.
+; Only when that option is off, try the vacated cells first.
+prefer_vacated_cells = true
+allow_rotation = true
+; Set false to keep a non-fitting ejected mag loose in the ruck.
+drop_if_full = true
+
+; Disable new mounts without trapping items in an existing loadout.
+[rig_expansions]
+enabled = true
+allow_loaded_attachment = true
+allow_loaded_removal = true
+; Manage attachments through an open rig. External and nested gates also
+; apply to open backpacks used as sources or destinations for a pouch.
+allow_stowed_mounts = true
+allow_nested_mounts = true
+allow_external_mounts = true
+; Drag between two mounting points, including opposite sides of one rig.
+allow_mount_transfers = true
+; Occupied targets exchange both pouches, including their cargo.
+; Both loaded-item switches above must also allow the operation.
+allow_mount_swaps = true
+allow_unequipped_open = true
+allow_quick_transfer = true
+allow_auto_distribution = true
+allow_smart_sort = true
+protect_loaded_overflow = true
+show_empty_mounts = true
+; Show compatible (green) and incompatible (red) mounts while dragging
+; a pouch. False keeps feedback on the hovered mount only.
+highlight_mounts = true

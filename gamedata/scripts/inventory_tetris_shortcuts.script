@@ -1,0 +1,172 @@
+-- Recognize exact chords at the dialog boundary, before a native drag or
+-- a click on a background window can change the intended destination.
+local profiles,store=inventory_tetris_profiles,inventory_tetris_storage
+local boxes,layout=inventory_tetris_containers,inventory_tetris_layout
+local bag,access=inventory_tetris_inventory,inventory_tetris_access
+local changed="Inventory changed. Try again."
+
+function modifier(s,key,event)
+    local k=DIK_keys
+    if key==k.DIK_LMENU or key==k.DIK_RMENU or key==k.DIK_LCONTROL or key==k.DIK_RCONTROL
+        or key==k.DIK_LSHIFT or key==k.DIK_RSHIFT then
+        s.modifiers[key]=event~=ui_events.WINDOW_KEY_RELEASED or nil
+    end
+end
+
+function mask(gui,s)
+    local k,m=DIK_keys,s.modifiers
+    return ((m[k.DIK_LSHIFT] or m[k.DIK_RSHIFT] or gui.holding_shift) and 1 or 0)
+        +((m[k.DIK_LCONTROL] or m[k.DIK_RCONTROL] or gui.holding_ctrl) and 2 or 0)
+        +((m[k.DIK_LMENU] or m[k.DIK_RMENU]) and 4 or 0)
+end
+
+function action(gui,s)
+    local mask=mask(gui,s)
+    if mask==0 then return end
+    local q,l=profiles.quick_config(),profiles.locks_config()
+    if l.enabled and mask==l.lock_modifier then return "lock" end
+    if not q.enabled then return end
+    if mask==q.rig_modifier then return "rig" end
+    if mask==q.container_modifier then return "container" end
+end
+
+function vacancy(board,it,where)
+    local allow_mount=profiles.expansion_config().allow_quick_transfer
+    if profiles.stack_candidate(it.sec) then
+        local grid=layout.destination(board,where)
+        for _,other in ipairs(board.items) do
+            if layout.location(other)==where and other.sec==it.sec and not other.fixed
+                and (not where or allow_mount or not layout.in_mount(grid,other))
+                and inventory_tetris_cases.stack_target(board,it,other.x,other.y,where)==other then
+                return other.x,other.y,other.rotated,other
+            end
+        end
+    end
+    if where==true and board.rig.profile and board.rig.profile.mounts and not profiles.expansion_config().allow_quick_transfer then
+        board={rig=setmetatable({skip_mounts=true},{__index=board.rig})}
+    end
+    local turned=it.rotated==true
+    local x,y=layout.vacancy(board,it,turned,where)
+    if not x and it.w~=it.h and profiles.quick_config().auto_rotate then
+        turned=not turned
+        x,y=layout.vacancy(board,it,turned,where)
+    end
+    return x,y,turned
+end
+
+function toggle(s,it)
+    local locked=store.toggle_lock(it)
+    if locked==nil then return false,"Could not verify the item's identity." end
+    for _,id in ipairs(it.ids) do inventory_tetris_pickups.forget(id) end
+    -- Invalidate any outstanding overflow proposal before the next paint.
+    s.dirty,s.review=true,nil
+    inventory_tetris_view.end_review(s)
+    boxes.refresh_locks()
+    access.notice(locked and "Stack locked." or "Stack unlocked.")
+    return true
+end
+
+-- Explicit grid choices reuse the same vacancy search and physical
+-- withdrawal policy as quick transfers. A preview never changes readiness.
+function player_move(cc,s,it,from,where,commit)
+    if store.guarded_stack(it,"quick") or boxes.locked(it.ids[1])
+        or (from and store.guarded_path(from.view.path,"quick")) then return false,"Locked" end
+    local grid=layout.destination(s.board,where)
+    if not grid or grid.capacity==0 then return false,"Unavailable" end
+    if not profiles.expansion_config().allow_quick_transfer and
+        ((from and (profiles.pouch(from.view.path[#from.view.path].sec) or layout.in_mount(from.board,it)))
+        or (not from and it.rig and layout.in_mount(s.board.rig,it))) then return false,"Move manually" end
+    local item=from and boxes.external(from.board,it) or it
+    local x,y,turned,merge=vacancy(s.board,item,where)
+    if not x then return false,"No room" end
+    if from then
+        local one=profiles.quick_config().use_shift_withdrawal
+        local pick=from.pick_item==it and from.pick or nil
+        return boxes.transfer(cc,s,from.view,it,false,x,y,turned,where,one,pick,not commit)
+    end
+    if where=="hip" then
+        local ok,why=inventory_tetris_hip.allows(item,it.ids,x,y,turned,s.hip_key)
+        if not ok then return false,why end
+    end
+    if layout.location(it)==where or it.excess or not it.ci then return false,changed end
+    if not commit then return access.can_transfer(it,where==true) end
+    if not bag.current(s,bag.snapshot()) then return false,changed end
+    for _,id in ipairs(it.ids) do inventory_tetris_pickups.forget(id) end
+    local ok,why=access.transfer(it,where==true)
+    if not ok then return false,why end
+    -- Keep native stacks and the Mags Reloaded binder intact. Rebuild
+    -- from the verified IDs with the same manual hints as a grid drop.
+    inventory_tetris.remember_move(s,it,x,y,turned,where,merge)
+    return true
+end
+
+local function execute(cc,s,p)
+    local gui,cfg=cc.owner,profiles.quick_config()
+    if p.action~=action(gui,s) or s.partial or s.syncing or s.staged or s.board~=p.board
+        or (game and game.only_movekeys_allowed and game.only_movekeys_allowed())
+        or gui.item_in_hold or gui.update_info or gui.tg_info or cc.sorter or cc.deferred
+        or (gui.item_props and gui.item_props:IsShown()) or bag.initializing(gui)
+        or inventory_tetris_transfer.busy() or inventory_tetris_distribution.pending()
+        or not bag.current(s,bag.snapshot()) then return false,changed end
+    local it,from,ci=inventory_tetris_window.shortcut_hit(cc,s)
+    if it~=p.item or from~=p.from or not rawequal(ci,p.ci)
+        or (from and (from.board~=p.source or not boxes.verified(from.view,it))) then return false,changed end
+    if p.action=="lock" then return toggle(s,it) end
+    local to=s.window
+    if not to then return false,"Open a container first." end
+    if to~=p.to or not to.board or to.board~=p.dest or to.board~=to.view.board or to.list then
+        return false,changed
+    end
+    if store.guarded_path(to.view.path,"quick") or (from and store.guarded_path(from.view.path,"quick"))
+        or (it and store.guarded_stack(it,"quick")) then
+        return false,"Locked. Drag manually or unlock first."
+    end
+    if not profiles.expansion_config().allow_quick_transfer then
+        local function pouch(w) return w and profiles.pouch(w.view.path[#w.view.path].sec) end
+        if pouch(to) or pouch(from) or (from and it and layout.in_mount(from.board,it))
+            or (not from and it and it.rig and layout.in_mount(s.board.rig,it)) then
+            return false,"Move pouch items manually."
+        end
+    end
+    if ci then return inventory_tetris_loot.quick(cc,s,p.loot,to) end
+    if not from then
+        for _,id in ipairs(it.ids) do inventory_tetris_pickups.forget(id) end
+    end
+    local pick=from and from.pick_item==it and from.pick or nil
+    if from==to then
+        local physical=boxes.external(from.board,it)
+        local x,y,turned=vacancy(s.board,physical,false)
+        if not x then return false,"No room in the backpack." end
+        return boxes.transfer(cc,s,from.view,it,false,x,y,turned,false,cfg.use_shift_withdrawal,pick)
+    end
+    if from and not cfg.between_windows then return false,"Window shortcut disabled." end
+    return boxes.quick_deposit(cc,s,from,to,it,pick)
+end
+
+function click(cc,s,event)
+    local gui=cc.owner
+    if event==ui_events.WINDOW_KEY_RELEASED then
+        local press=s.quick_press
+        s.quick_press=nil
+        if not press then return end
+        gui.tg_m1=time_global()
+        local ok,reason=execute(cc,s,press)
+        if not ok then access.notice(reason or "Transfer unavailable.") end
+        return true
+    end
+    s.quick_press=nil
+    if not s.board or s.drag or s.loot or s.capture or gui.item_in_hold
+        or (s.window and (s.window.drag or s.window.moving))
+        or (gui.item_props and gui.item_props:IsShown())
+        or (gui.mode~="inventory" and gui.mode~="loot") then return end
+    local command=action(gui,s)
+    -- The rig shortcut shares its initial press with manual Shift-drag.
+    if not command or command=="rig" then return end
+    local it,w,ci=inventory_tetris_window.shortcut_hit(cc,s)
+    if not it and not ci then return end
+    if ci and (command~="container" or not profiles.quick_config().from_loot) then return end
+    local to=s.window
+    s.quick_press={action=command,item=it,board=s.board,from=w,source=w and w.board,
+        to=to,dest=to and to.board,ci=ci,loot=ci and inventory_tetris_loot.quick_selection(gui,ci)}
+    return true
+end

@@ -1,0 +1,54 @@
+-- item_backpack registers callbacks by value. Install after Priler's
+-- script definitions and before the game's on_game_start pass.
+local api=item_backpack
+local release=inventory_tetris_release
+local originals={}
+if api and api.actor_on_item_use then
+    local use,take=api.actor_on_item_use,api.actor_on_item_take_from_box
+    originals.actor_on_item_use=use
+    originals.actor_on_item_take_from_box=take
+    api.actor_on_item_use=function(obj,...)
+        if obj and obj:section()=="itm_actor_backpack" and release.use() then return end
+        return use(obj,...)
+    end
+    if take then
+        api.actor_on_item_take_from_box=function(box,obj,...)
+            if box and release.managed(box:id()) then release.request(box:id()); return end
+            return take(box,obj,...)
+        end
+    end
+    -- Creating a named stash normally destroys the source object.
+    for _,name in ipairs({"menu_stash","func_stash"}) do
+        local original=api[name]
+        if original then
+            api[name]=function(obj,...)
+                if obj and release.protected(obj:id()) then return end
+                return original(obj,...)
+            end
+        end
+    end
+    local dialog=api.UICreateStash
+    local accept=dialog and dialog.OnAccept
+    if accept then
+        dialog.OnAccept=function(self,...)
+            if release.protected(self.id) then self:Close(); return end
+            return accept(self,...)
+        end
+    end
+end
+
+-- A build that ran item_backpack.on_game_start before loading this file
+-- may still have the original functions in its callback lists.
+function on_game_start()
+    if not UnregisterScriptCallback then return end
+    local installed=false
+    RegisterScriptCallback("actor_on_first_update",function()
+        if installed then return end
+        installed=true
+        for name,old in pairs(originals) do
+            UnregisterScriptCallback(name,old)
+            UnregisterScriptCallback(name,api[name])
+            RegisterScriptCallback(name,api[name])
+        end
+    end)
+end

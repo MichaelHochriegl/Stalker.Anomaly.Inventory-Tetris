@@ -1,0 +1,726 @@
+-- Rig membership is saved by object ID. Resolve the object again at use time.
+local locations,columns,rows={},nil,0
+local settings={enabled=false}
+local suspended,pending=false,nil
+
+function options(opt)
+    settings=opt or inventory_tetris_mcm.settings()
+    inventory_tetris_equipment.options(settings)
+end
+
+function bind(items,width,height)
+    locations,columns,rows=items,width,height
+    suspended=false
+end
+
+function suspend()
+    suspended=true
+end
+
+function active()
+    return settings.enabled
+end
+
+-- A suspended layout still owns managed shortcuts. The policy blocks
+-- them until a fresh layout is bound, preventing native section fallback.
+function quick_slots()
+    return columns and settings.enabled and settings.quick_slots and inventory_tetris_profiles.access_config().quick_slots
+end
+
+function enabled(key)
+    return columns and not suspended and settings.enabled and settings[key]
+end
+
+function inventory_open()
+    local inv=rawget(_G,"ui_inventory")
+    return inv and inv.GUI and inv.GUI:IsShown()
+end
+
+-- Routine gameplay feedback is log-only, even with debugging enabled.
+function notice(text)
+    if settings.logging then printf("[Inventory Tetris] %s",text) end
+end
+
+-- Reserve the stock bottom message for diagnostics, recovery results
+-- and storage failures that need the player's attention.
+function diagnostic(text)
+    local menu=rawget(_G,"actor_menu")
+    if menu and menu.set_msg then menu.set_msg(1,text,2) end
+end
+
+local owned=inventory_tetris_inventory.loose
+
+-- Positions describe intent. Recheck the live owner, equipment and
+-- compartment at the point of use, including after a pouch is removed.
+function source(obj,allow_pack,scan)
+    if not obj then return end
+    local p=locations[obj:id()]
+    if p and p.sec~=obj:section() then return end
+    if not allow_pack and not (p and (p.rig or p.pocket or p.hip)) then return end
+    if scan and not scan.equipped then scan.equipped,scan.pack_id=inventory_tetris_inventory.equipped_ids() end
+    if not owned(obj,scan and scan.equipped) then return end
+    local pockets,rig,pack
+    if scan and scan.pockets then
+        pockets,rig,pack=scan.pockets,scan.rig,scan.pack
+    else
+        pockets,rig,pack=select(3,inventory_tetris_equipment.current())
+        if scan then scan.pockets,scan.rig,scan.pack=pockets,rig,pack end
+    end
+    if p and p.pocket then
+        if p.w==1 and p.h==1 and p.y==1 and p.x>=1 and p.x<=pockets
+            and not SYS_GetParam(1,p.sec,"is_mag",false) then return "pockets" end
+        return
+    end
+    if inventory_tetris_transfer.busy() then return end
+    if p and p.hip then
+        local shell,key,policy=inventory_tetris_equipment.hip()
+        if shell and key==p.hip and policy.wearable and inventory_tetris_profiles.hip_config().enabled
+            and policy.accepts(p.sec) and not load_data(obj:id(),p.sec) and not inventory_tetris_ground.protected(p.sec)
+            and not inventory_tetris_containers.kind(p.sec) and inventory_tetris_layout.inside(policy.profile,p,p.x,p.y,p.rotated)
+            then return "hip" end
+        return
+    end
+    if p and p.rig then
+        if rig and inventory_tetris_layout.inside(rig,p,p.x,p.y,p.rotated) then
+            return inventory_tetris_layout.in_mount(rig,p) and "pouches" or "rig"
+        end
+        return
+    end
+    -- Fresh field pickups can be in the ruck before the next layout.
+    -- They have no ready position. Never promote a stale rig/pocket row.
+    if allow_pack and pack and pack.rows>0 and (scan and scan.pack_id or not scan and db.actor:item_in_slot(13))
+        and (not p or inventory_tetris_layout.inside(pack,p,p.x,p.y,p.rotated)) then
+        return "backpack"
+    end
+end
+
+function in_rig(obj)
+    local where=source(obj)
+    return where=="rig" or where=="pouches"
+end
+
+function accessible(obj)
+    return source(obj)~=nil
+end
+
+function medical(sec)
+    local kind=SYS_GetParam(0,sec,"kind")
+    if kind=="i_food" or kind=="i_drink" then return false end
+    return kind=="i_medical" or SYS_GetParam(1,sec,"efth_item",false)
+end
+
+-- A nil policy passes the entire operation to the native wheel. Its
+-- custom tabs save section names, so classification cannot depend on
+-- which tab happens to be open. Existing medical restrictions win.
+function wheel_policy(sec,food_sections)
+    if not sec or not columns or not settings.enabled then return end
+    local policy
+    if medical(sec) then
+        if settings.medicine then policy="ready_only" end
+    elseif settings.wheel_provisions then
+        local cfg=inventory_tetris_profiles.access_config()
+        local kind=SYS_GetParam(0,sec,"kind")
+        policy=cfg.sections[sec]
+        if not policy then
+            if kind=="i_drink" then policy=cfg.drink
+            elseif kind=="i_food" or kind=="i_mutant_cooked" or kind=="i_mutant_raw"
+                or (food_sections and food_sections[sec]) then policy=cfg.food end
+        end
+    end
+    if policy and policy~="native" then
+        if suspended or inventory_tetris_transfer.busy() then return "blocked" end
+        return policy
+    end
+end
+
+-- FDDA keeps an item until the animation consumes it or is interrupted.
+-- Read its inventory highlight without maintaining a second pending list.
+-- Its vanilla animation fallback reserves the whole section.
+function consuming(id,sec)
+    local fd=rawget(_G,"liz_fdda_redone_consumables")
+    if not fd or type(fd.check_ready)~="function" then return false end
+    local cell={ID=id,container={ID="actor_bag"}}
+    local ok,color=pcall(fd.check_ready,cell)
+    if ok and not color then
+        cell.ID=sec
+        ok,color=pcall(fd.check_ready,cell)
+    end
+    return ok and not not color
+end
+
+-- Ranking and quantities are shared by tab construction, saved shortcuts,
+-- counters and click-time selection. Never retain a client object in a tab.
+local function rank(obj,policy,multi,scan)
+    if not obj or policy=="blocked" then return end
+    local where=source(obj,policy=="prefer_ready",scan)
+    if not where or (policy and consuming(obj:id(),obj:section())) then return end
+    local uses=1
+    if multi then uses=obj:get_remaining_uses() or 0 end
+    if uses>0 then
+        return inventory_tetris_profiles.access_config().rank[where] or 5,uses,where
+    end
+end
+
+function wheel_units(obj,policy,multi,scan)
+    local live=level.object_by_id(obj:id())
+    if not live or live:section()~=obj:section() then return 0 end
+    local _,uses,where=rank(live,policy,multi,scan)
+    return uses or 0,where
+end
+
+local function consider(choice,sec,id,scan)
+    local obj=level.object_by_id(id)
+    if not obj or obj:section()~=sec or (choice.ammo and obj:ammo_get_count()<=0) then return end
+    local order,uses,where=rank(obj,choice.policy,choice.multi,scan)
+    if order and (not choice.obj or order<choice.priority or (order==choice.priority and
+        (uses<choice.remaining or (uses==choice.remaining and id<choice.obj:id())))) then
+        choice.obj,choice.priority,choice.remaining,choice.where=obj,order,uses,where
+    end
+end
+
+-- Batch the whole dynamic tab into one ruck walk. A click uses the same
+-- routine for a single section, even when it came from a saved tab.
+function wheel_choices(requests)
+    if not next(requests) or not (db and db.actor) then return end
+    local scan={}
+    db.actor:iterate_ruck(function(_,obj)
+        local sec=obj:section()
+        local choice=requests[sec]
+        if choice then consider(choice,sec,obj:id(),scan) end
+    end,nil)
+end
+
+-- Compute only at request time. Stack members can have
+-- distinct layout tables after loading, so count by top-left cell.
+function search_ms(id,sec,cfg)
+    if cfg.timing=="fixed" or cfg.base_ms>=cfg.max_search_ms then
+        return math.min(cfg.base_ms,cfg.max_search_ms)
+    end
+    local item=locations[id]
+    local w,h=inventory_tetris_inventory.footprint(sec,item)
+    local ms=cfg.base_ms+cfg.extra_cell_ms*(w*h-1)
+    local _,_,_,_,pack=inventory_tetris_equipment.current()
+    if item and cfg.depth_ms>0 then
+        local _,height=inventory_tetris_layout.size(item,item.rotated)
+        ms=ms+cfg.depth_ms*(item.y-1)/math.max(1,pack.rows-height)
+    end
+    if (cfg.other_stack_ms>0 or cfg.full_pack_ms>0) and ms<cfg.max_search_ms then
+        local seen={}
+        local function key(p) return (p.y-1)*pack.cols+p.x end
+        local used=w*h
+        if item then seen[key(item)]=true end
+        -- Snapshot excludes belt, wrist, equipment slots and stale owners.
+        local bag=inventory_tetris_inventory.snapshot()
+        for other,obj in pairs(bag) do
+            local p=locations[other]
+            if p and p.sec==obj:section() and not inventory_tetris_layout.location(p)
+                and inventory_tetris_layout.inside(pack,p,p.x,p.y,p.rotated)
+                and not seen[key(p)] and not inventory_tetris_equipment.equipped(other) then
+                seen[key(p)]=true
+                used=used+p.w*p.h
+                ms=ms+cfg.other_stack_ms
+                if ms>=cfg.max_search_ms then break end
+            end
+        end
+        ms=ms+cfg.full_pack_ms*math.min(1,used/math.max(1,pack.capacity))
+    end
+    return math.min(math.floor(ms+0.5),cfg.max_search_ms)
+end
+
+-- Reload and medicine redirects only search known ready positions.
+function find(sec,ammo,skip)
+    local choice={ammo=ammo,policy=not ammo and "ready_only" or nil,
+        multi=not ammo and IsItem and IsItem("multiuse",sec)}
+    for id,p in pairs(locations) do
+        if id~=skip and not (type(skip)=="table" and skip[id]) and (p.rig or p.pocket or p.hip)
+            and p.sec==sec then consider(choice,sec,id) end
+    end
+    return choice.obj
+end
+
+-- Some quick slots ask for a section and supply the first matching ID.
+-- Cancel that use and submit the actual rig copy through the full chain.
+function deny_use(obj,flags)
+    if settings.enabled and obj and flags and inventory_tetris_transfer.moving_item
+        and inventory_tetris_transfer.moving_item(obj:id()) then
+        flags.ret_value=false
+        return true
+    end
+    if not (enabled("medicine") and obj and flags) or inventory_open() then return false end
+    local sec=obj:section()
+    if not medical(sec) or accessible(obj) then return false end
+    local allowed=flags.ret_value~=false
+    flags.ret_value=false
+    if not allowed or pending then return true end
+    local other=find(sec)
+    if not other then notice("Move medicine to a pocket, hip pouch or rig") return true end
+    local id=other:id()
+    local token={id=id}
+    pending=token
+    CreateTimeEvent("inventory_tetris","quick_use",0,function()
+        if pending~=token then return true end
+        pending=nil
+        local chosen=level.object_by_id(id)
+        if enabled("medicine") and not inventory_open() and db.actor and db.actor:alive()
+            and accessible(chosen) and chosen:section()==sec and not consuming(id,sec)
+            and not inventory_tetris_wheel.busy() then inventory_tetris_wheel.use_exact(chosen) end
+        return true
+    end)
+    return true
+end
+
+-- Priler and the animated loader may still own a magazine and its
+-- ammunition while the inventory is visible. Never interrupt that action.
+function magazine_busy()
+    if inventory_tetris_ejection.pending() then return true end
+    local m=rawget(_G,"magazines")
+    return m and ((m.action_in_progress and m.action_in_progress())
+        or (m.is_loading_mag and m.is_loading_mag())) or false
+end
+
+function action_locked(sec)
+    if not (sec and magazine_busy()) then return false end
+    local class=SYS_GetParam(0,sec,"class") or ""
+    return SYS_GetParam(1,sec,"is_mag",false) or class:sub(1,3)=="WP_"
+        or class=="AMMO" or class=="AMMO_S" or inventory_tetris_containers.kind(sec)~=nil
+end
+
+function wait_for_magazine()
+    if not magazine_busy() then return false end
+    notice("Finish loading or unloading before moving gear.")
+    return true
+end
+
+function magazine(sec)
+    local mb=rawget(_G,"magazine_binder")
+    if mb and mb.is_carried_mag and mb.toggle_carried_mag and SYS_GetParam(1,sec,"is_mag",false) then return mb end
+end
+
+-- An empty sequence is a valid magazine. Holes, metadata in place of
+-- rounds and truncated records must never be treated as an empty load.
+local function rounds(list)
+    if type(list)~="table" then return false end
+    local n,count=#list,0
+    for i,sec in pairs(list) do
+        if type(i)~="number" or i<1 or i>n or i%1~=0 or type(sec)~="string" or sec=="" then return false end
+        count=count+1
+    end
+    return count==n
+end
+
+-- Read the public copy only. An absent optional API differs from an
+-- installed binder that has not finished binding this exact object.
+function load_data(id,sec)
+    local mb=rawget(_G,"magazine_binder")
+    if not (mb and mb.get_data) then return nil,true end
+    local ok,data=pcall(mb.get_data,id)
+    if ok and type(data)=="table" and data.section==sec and not data.is_weapon
+        and rounds(data.loaded) then return data,true end
+    return nil,false
+end
+
+function bound(id,sec)
+    if not SYS_GetParam(1,sec,"is_mag",false) then return true end
+    local _,ok=load_data(id,sec)
+    return ok
+end
+
+-- Keep Priler flags in sync with physical positions when field rules apply.
+local function binder(sec)
+    if settings.enabled and settings.reloads then return magazine(sec) end
+end
+
+function carried(sec,id)
+    local mb=binder(sec)
+    if mb then
+        local p=locations[id]
+        return (p and p.sec==sec and p.rig) or mb.is_carried_mag(id) or false
+    end
+end
+
+function can_transfer(item,rig,portable)
+    if (portable and magazine_busy()) or action_locked(item.sec) then return false,"Magazine action in progress." end
+    for _,id in ipairs(item.ids) do
+        if consuming(id,item.sec) then return false,"Item in use." end
+    end
+    local mb=portable and magazine(item.sec) or binder(item.sec)
+    if mb and not bound(item.ids[1],item.sec) then return false,"Magazine data unavailable." end
+    if item.rig==rig then return true end
+    if not mb then return true end
+    if #item.ids~=1 then return false,"Separate the magazines before moving them" end
+    local id=item.ids[1]
+    if rig and not mb.is_carried_mag(id) and mb.room_in_pouch and not mb.room_in_pouch(id) then
+        return false,"Magazine loadout is not ready"
+    end
+    return true
+end
+
+function transfer(item,rig)
+    local ok,reason=can_transfer(item,rig)
+    if not ok then return false,reason end
+    if item.rig==rig then return true end
+    local mb=binder(item.sec)
+    if not mb then return true end
+    local id=item.ids[1]
+    local obj=level.object_by_id(id)
+    if not owned(obj) or obj:section()~=item.sec then return false,"Magazine moved" end
+    if mb.is_carried_mag(id)~=rig then
+        mb.toggle_carried_mag(id)
+        if mb.is_carried_mag(id)~=rig then return false,"Magazine loadout refused the transfer" end
+    end
+    item.carried=rig
+    return true
+end
+
+-- Recover a native flag lost during load or validation. A carried flag
+-- by itself never makes an item in the backpack eligible for a reload.
+local function sync_one(id,sec,mb)
+    if mb.is_carried_mag(id) then return true end
+    local obj=level.object_by_id(id)
+    if not (obj and obj:section()==sec and in_rig(obj) and bound(id,sec)) then return false end
+    mb.toggle_carried_mag(id)
+    return mb.is_carried_mag(id)
+end
+
+function sync_magazines(board)
+    if not enabled("reloads") or inventory_tetris_transfer.busy() or magazine_busy() then return end
+    if board and board.rig.rows>0 and not inventory_tetris_transfer.hold_drops() then
+        -- A native "add to loadout" gesture may request a mag that
+        -- cannot physically fit. Clear rejected requests before restoring
+        -- the rig, and only from a complete, stable player projection.
+        for _,it in ipairs(board.items) do
+            local mb=it.mag and magazine(it.sec)
+            local id=it.ids[1]
+            if mb and not it.rig and mb.is_carried_mag(id) and bound(id,it.sec) then
+                mb.toggle_carried_mag(id)
+                it.carried=mb.is_carried_mag(id)
+            end
+        end
+    end
+    for id,p in pairs(locations) do
+        if p.rig then
+            local mb=magazine(p.sec)
+            if mb then sync_one(id,p.sec,mb) end
+        end
+    end
+end
+
+function mag_origin(id)
+    local p=locations[id]
+    if p and p.rig then return {x=p.x,y=p.y,rotated=p.rotated} end
+end
+
+local function occupy(cells,p)
+    local w,h=inventory_tetris_layout.size(p,p.rotated)
+    for y=p.y,p.y+h-1 do
+        local row=cells[y] or {}
+        for x=p.x,p.x+w-1 do row[x]=true end
+        cells[y]=row
+    end
+end
+
+-- The engine can deliver the ejected object after the incoming magazine
+-- has already disappeared. Freeze occupied cells, including all of a
+-- rotated footprint and every mounted lane, before Priler takes it.
+function mag_reservations()
+    local cells={}
+    for _,p in pairs(locations) do
+        if p.rig then occupy(cells,p) end
+    end
+    return cells
+end
+
+-- A stale owner is a reason to wait, never evidence of a full rig.
+function mag_position(obj,origin,verify,reserved)
+    local sec,id=obj:section(),obj:id()
+    local current,_,_,profile=inventory_tetris_equipment.current()
+    if not profile then return nil,"unknown" end
+    if verify then
+        local worn=inventory_tetris_equipment.saved()
+        if not worn or rows~=current then return nil,"unknown" end
+        for side in pairs(worn.mounts) do
+            if not inventory_tetris_equipment.mounted_object(side) then return nil,"unknown" end
+        end
+    end
+    local layout=inventory_tetris_layout
+    local grid={cols=profile.cols,map=profile.map,capacity=profile.capacity,rows=math.min(rows,current),cells={},used=0}
+    local board={rig=grid}
+    -- Require space both at ejection and when the object actually arrives.
+    -- Each retry gets a fresh grid so it cannot change the saved snapshot.
+    for y,row in pairs(reserved or {}) do
+        local line={}
+        for x in pairs(row) do line[x]=true end
+        grid.cells[y]=line
+    end
+    for other,p in pairs(locations) do
+        if other~=id and p.rig then
+            if verify then
+                local live=level.object_by_id(other)
+                if not live or live:section()~=p.sec or not owned(live)
+                    or not layout.inside(grid,p,p.x,p.y,p.rotated) then return nil,"unknown" end
+            end
+            occupy(grid.cells,p)
+        end
+    end
+    local w,h=inventory_tetris_inventory.footprint(sec)
+    local p={w=w,h=h,sec=sec,rig=true,manual=false}
+    local cfg=inventory_tetris_profiles.return_config()
+    local rotate=w~=h and (not verify or cfg.allow_rotation)
+    local function at(x,y,turn)
+        if x and layout.fits(board,p,x,y,turn,true) then
+            p.x,p.y,p.rotated=x,y,turn
+            return true
+        end
+    end
+    if origin and cfg.prefer_vacated_cells then
+        local turn=rotate and origin.rotated or false
+        if at(origin.x,origin.y,turn) or (rotate and at(origin.x,origin.y,not turn)) then return p end
+    end
+    local x,y=layout.vacancy(board,p,false,true)
+    if at(x,y,false) then return p end
+    if rotate then
+        x,y=layout.vacancy(board,p,true,true)
+        if at(x,y,true) then return p end
+    end
+    return nil,"full"
+end
+
+function place_mag(obj,p)
+    local id=obj:id()
+    local mb=magazine(p.sec)
+    if not mb or not owned(obj) or obj:section()~=p.sec or not bound(id,p.sec) then return false end
+    if not mb.is_carried_mag(id) then mb.toggle_carried_mag(id) end
+    if not mb.is_carried_mag(id) then return false end
+    locations[id]=p
+    return true
+end
+
+function ready_mag(obj,candidate)
+    if inventory_tetris_transfer.busy() or inventory_tetris_ejection.pending() then return false end
+    if not enabled("reloads") then return true end
+    if not owned(obj) then return false end
+    local sec,id=obj:section(),obj:id()
+    local mb=magazine(sec)
+    if not mb then return false end
+    -- Priler keeps carried_mags separately. A surviving flag or stale
+    -- candidate must not authorize a reload after an ID is rebound.
+    local data,ready=load_data(id,sec)
+    if not ready then return false end
+    if candidate then
+        if type(candidate)~="table" or candidate.section~=sec or candidate.is_weapon
+            or not rounds(candidate.loaded) then return false end
+        if data then
+            if #candidate.loaded~=#data.loaded then return false end
+            for i,round in ipairs(data.loaded) do
+                if candidate.loaded[i]~=round then return false end
+            end
+        end
+    end
+    if in_rig(obj) then return sync_one(id,sec,mb) end
+    if locations[id] or not mb.is_carried_mag(id) then return false end
+    local p=mag_position(obj)
+    if p then locations[id]=p return true end
+    return false
+end
+
+-- A new pickup must not inherit access by stacking with a rig item.
+-- Respect all pre-existing stacking exclusions, including EFTH's.
+function stackable(id,other,sec)
+    if id==other then return true end
+    if inventory_tetris_profiles.individual(sec) then return false end
+    if inventory_tetris_profiles.stack_candidate(sec) then
+        local a,b=level.object_by_id(id),level.object_by_id(other)
+        local key=a and inventory_tetris_cases.stack_key(nil,a)
+        if not key or not b or key~=inventory_tetris_cases.stack_key(nil,b) then return false end
+    end
+    if inventory_tetris_storage.pinned(id)~=inventory_tetris_storage.pinned(other) then return false end
+    if inventory_tetris_transfer.collecting(id) or inventory_tetris_transfer.collecting(other) then return false end
+    if inventory_tetris_wrist.slot(sec) then return false end
+    if SYS_GetParam(1,sec,"is_mag",false) or inventory_tetris_rigs.container(sec) or inventory_tetris_loot.requested(id) or inventory_tetris_loot.requested(other) then return false end
+    local a,b=locations[id],locations[other]
+    if a and a.sec~=sec then a=nil end
+    if b and b.sec~=sec then b=nil end
+    local left=a and inventory_tetris_layout.location(a) or false
+    local right=b and inventory_tetris_layout.location(b) or false
+    if left~=right then return false end
+    if left=="hip" and (a.hip~=b.hip or a.x~=b.x or a.y~=b.y) then return false end
+    if left==true and a and b and (a.x~=b.x or a.y~=b.y) then
+        local profile=select(4,inventory_tetris_equipment.current())
+        if profile and profile.mounts then return false end
+    end
+    return not (a and b and (a.manual or b.manual) and (a.x~=b.x or a.y~=b.y))
+end
+
+-- FindSimilar can miss a packet on rebuild (including after a split).
+-- Restore only an explicit shared ammo position, under the same native
+-- eligibility checks and live round limit, even if the limit hook ran first.
+local function manual_ammo(cc,obj,other,ci,sec)
+    if cc.disable_stack or ci.manual or not cc.ValidateSimilar
+        or not cc:ValidateSimilar(obj,sec) or not cc:ValidateSimilar(other,sec) then return false end
+    local store=rawget(_G,"amgt_store")
+    local split=store and store.separate
+    if split and (split[obj:id()]==sec or split[other:id()]==sec) then return false end
+    local cap=inventory_tetris_cases.ammo_limit(sec)
+    if not cap then return true end
+    local n=obj:ammo_get_count()+other:ammo_get_count()
+    for id in pairs(ci.childs or {}) do
+        local child=level.object_by_id(id)
+        if not child or child:section()~=sec then return false end
+        n=n+child:ammo_get_count()
+    end
+    return n<=cap
+end
+
+-- GetCell_SEC may return a different manual stack of this section first.
+-- If native stacking was allowed, look for the actual saved destination
+-- before allocating another square for each member of a withdrawal.
+local function matching_stack(cc,obj,sec,explicit)
+    local p=locations[obj:id()]
+    local candidate=inventory_tetris_profiles.stack_candidate(sec)
+    if not candidate and not (p and p.manual and p.sec==sec) then return false end
+    local signature=inventory_tetris_cases.stack_key(nil,obj)
+    if not signature then return false end
+    for id,idx in pairs(cc.indx_sec and cc.indx_sec[sec] or {}) do
+        local other=cc.cell[idx]
+        local q=locations[id]
+        local matches=p and q and q.sec==sec and q.x==p.x and q.y==p.y and q.rotated==p.rotated
+        if (matches or candidate and not p) and other and other.ID==id and other.section==sec
+            and (not explicit or q.manual and q.w==p.w and q.h==p.h)
+            and stackable(obj:id(),id,sec) then
+            local item=level.object_by_id(id)
+            if item and item:section()==sec and inventory_tetris_cases.stack_key(nil,item)==signature
+                and (not explicit or manual_ammo(cc,obj,item,other,sec)) then return other end
+        end
+    end
+    return false
+end
+
+local function separate_stacks()
+    local class=utils_ui and utils_ui.UICellContainer
+    local base=class and class.FindSimilar
+    if not base then return end
+    -- O'Brien promotes the highest-condition child with Set(obj).
+    -- HD Icons assigns self.area from the missing second argument, so
+    -- keep this same-section native reservation through the promotion.
+    local cell=utils_ui.UICellItem
+    local set=cell and cell.Set
+    if set then
+        cell.Set=function(self,obj,area,...)
+            if not area and self.area and self.showcase==0 and self.ID and obj and settings.enabled then
+                local bag=self.container and self.container.ID
+                if (bag=="actor_bag" or bag=="actor_trade_bag" or bag=="npc_bag")
+                    and self.section==obj:section() and inventory_tetris_profiles.loose_rounds(self.section) then
+                    area=self.area
+                end
+            end
+            return set(self,obj,area,...)
+        end
+    end
+    class.FindSimilar=function(self,obj,sec,...)
+        if obj and (inventory_tetris_storage.record(obj:id()) or (settings.enabled and inventory_tetris_rigs.container(obj:section()))) then return false end
+        local player=self.ID=="actor_bag" or self.ID=="actor_trade_bag"
+        local loot=self.ID=="npc_bag" and self.owner and self.owner.mode=="loot"
+        if not settings.enabled or not obj or not (player or loot) then
+            return base(self,obj,sec,...)
+        end
+        if inventory_tetris_profiles.individual(obj:section()) then return false end
+        if loot and not inventory_tetris_profiles.exception(obj:section()) then return base(self,obj,sec,...) end
+        if player and (SYS_GetParam(1,sec or obj:section(),"is_mag",false) or inventory_tetris_wrist.slot(obj:section())
+            or inventory_tetris_loot.requested(obj:id()) or inventory_tetris_transfer.collecting(obj:id())) then return false end
+        local ci=base(self,obj,sec,...)
+        if not ci and self.ID=="actor_bag" and not self.disable_stack then
+            local p=locations[obj:id()]
+            if p and p.manual and p.sec==obj:section() and inventory_tetris_profiles.loose_rounds(p.sec) then
+                return matching_stack(self,obj,p.sec,true)
+            end
+        end
+        if ci and ci.ID and not stackable(obj:id(),ci.ID,ci.section) then
+            return matching_stack(self,obj,ci.section)
+        end
+        return ci
+    end
+end
+
+-- Zatura (including Jack Harris's version in GAMMA) combines partial
+-- items on inventory open. Fillable Canteens can run it on close too.
+-- Each sorted group contains one owner's partial copies of a section.
+-- Skip that group before the first refill or alife_release. Only shadow
+-- the iterator in the stacker's namespace, leaving manual actions alone.
+local guarded
+local function no_items() end
+function install_serving_guard()
+    local stacker=rawget(_G,"zatura_autostack")
+    if not stacker or stacker==guarded or not inventory_tetris_profiles.preserve_servings() then return end
+    local sorted=stacker.spairs or spairs
+    if type(sorted)~="function" then return end
+    stacker.spairs=function(group,order)
+        if settings.enabled and db.actor then
+            local _,row=next(group)
+            if type(row)=="table" and row.item and row.sec and row.id and row.uses and row.max_uses then
+                local owner=row.item:parent()
+                if owner and (owner:id()==db.actor:id() or inventory_tetris_release.managed(owner:id())) then
+                    return no_items
+                end
+            end
+        end
+        return sorted(group,order)
+    end
+    guarded=stacker
+end
+
+-- Utjan's right-click and double-click handlers arm a second selection
+-- inside Action_Use. Clear just that one-shot hint for a deliberate actor
+-- selection. Keep the original callback chain, including health checks.
+local manual_hook
+function install_manual_guard()
+    local prio=rawget(_G,"quick_use_prio")
+    local ui=ui_inventory and ui_inventory.UIInventory
+    local base=ui and ui.Action_Use
+    if not (prio and prio.base_action_use and type(base)=="function") or manual_hook==ui then return end
+    ui.Action_Use=function(self,item,bag,...)
+        if settings.enabled and bag=="actor_bag" and prio.last_bag==bag and inventory_tetris_profiles.exact_manual_use() then
+            local obj=item
+            if type(item)=="number" then obj=level.object_by_id(item) end
+            if obj and IsItem("multiuse",obj:section()) and inventory_tetris_inventory.belongs(db.actor,obj) then
+                prio.last_bag=nil
+            end
+        end
+        return base(self,item,bag,...)
+    end
+    manual_hook=ui
+end
+
+function start(items,height)
+    bind(items,nil,height)
+    options()
+    separate_stacks()
+    install_serving_guard()
+    install_manual_guard()
+    RegisterScriptCallback("on_option_change",function()
+        options()
+        inventory_tetris_reload.install_wheel()
+    end)
+    RegisterScriptCallback("actor_on_item_drop",function(obj)
+        if obj then
+            if pending and pending.id==obj:id() then pending=nil end
+            locations[obj:id()]=nil
+        end
+    end)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if se and se.id then
+            if pending and pending.id==se.id then pending=nil end
+            locations[se.id]=nil
+        end
+    end)
+    RegisterScriptCallback("load_state",function()
+        pending=nil
+        options()
+    end)
+    RegisterScriptCallback("actor_on_first_update",function()
+        options()
+        install_serving_guard()
+        install_manual_guard()
+        inventory_tetris_reload.install()
+    end)
+    RegisterScriptCallback("on_before_key_press",inventory_tetris_reload.key)
+end

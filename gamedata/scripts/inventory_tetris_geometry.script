@@ -1,0 +1,137 @@
+-- Scroll-content coordinates. All storage cells and both gear slots use
+-- the same scale, including during an excess review and after resizing.
+local min,max,floor=math.min,math.max,math.floor
+
+-- Off-grid grabs follow the art. On a grid the landing rectangle instead
+-- snaps to full cells, regardless of icon size or source zoom.
+function free_origin(d,p,dx,dy,factor)
+    local it=d.physical or d.item
+    local w,h=it.w,it.h
+    if d.rotated then w,h=h,w end
+    local gx,gy=d.gx or d.dx+.5,d.gy or d.dy+.5
+    return p.x-(gx*factor+w*(1-factor)/2)*dx,p.y-(gy*factor+h*(1-factor)/2)*dy
+end
+
+function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_pitch)
+    local width=width_limit and min(viewport,width_limit) or viewport
+    style=style or {cell_size=46,slot_cells=3,section_gap=9,compartment_gap=3}
+    local gap=style.section_gap
+    local gutter=min(gap*ratio,width*.03)
+    local rig,pk=board.rig,board.pockets
+    local rc=rig.rows>0 and rig.cols or 0
+    local columns=max(board.draw_cols or board.cols,hip and board.hip.cols or 0,rc,pk.cols,wrist and wrist.cols or 0)
+    local pitch=min(style.cell_size,max_pitch or math.huge,(width-gutter)/((columns+style.slot_cells)*ratio))
+        *((style.grid_scale or 100)/100)
+    local dx=pitch*ratio
+    local rail=style.slot_cells*dx
+    local inset=min(style.compartment_gap,pitch*.14)/2
+    local spacing=min(pitch*.45,max((line or 2)*pitch/step,2*inset+.6))
+    local function pane(grid,x,y,w,left,gear)
+        local p={grid=grid,x=x,y=y,width=w,left=left,top=y+21,dx=dx,dy=pitch,ratio=ratio,
+            pad=(grid.single or (grid.map and #grid.profile.parts>1)) and inset or 0,
+            gapx=spacing*ratio,gapy=spacing,scale=(pitch-spacing)/(step-(line or 2))}
+        if gear then p.slot={x=x,y=p.top,w=rail,h=rail/ratio} end
+        p.bottom=p.top+max(gear and rail/ratio or 0,(grid.draw_rows or grid.rows)*pitch)
+        return p
+    end
+    local rig_width=max(rail+gutter+rc*dx,138,178*ratio)
+    local pocket_width=max(74,108*ratio,pk.cols*dx)
+    local wrist_width=wrist and max(90,116*ratio,wrist.cols*dx+max(0,30*ratio-wrist.wrist*dx)) or 0
+    -- Preserve reading order when wrapping. With all three enabled, keep
+    -- Pockets, Hip Pouch and Wrist together whenever the labels fit.
+    local hip_width=hip and max(rail+gutter+board.hip.cols*dx,204*ratio) or 0
+    local row_width=pocket_width+(hip and gutter+hip_width or 0)+(wrist and gutter+wrist_width or 0)
+    local beside=width>=260 and rig_width+gutter+pocket_width<=width
+        and (not wrist or (hip and style.compact_wrist and (not hip.compact or row_width>width)))
+    local share=hip and hip.compact and not beside and row_width<=width
+    local tail=hip and hip.compact and wrist and not share and hip_width+gutter+wrist_width<=width
+    local side_width=max(pocket_width,wrist_width)
+    local stacked=wrist and not hip and style.compact_wrist and rig.rows>0
+        and rig_width+gutter+side_width<=width
+        and 21+pitch*2+15+gap<=max(style.slot_cells,rig.rows)*pitch
+    local pair=wrist and not stacked and (not hip or share) and row_width<=width
+    local need=max(side_width,hip_width)
+    if stacked then need=rig_width+gutter+side_width
+    elseif beside then need=max(need,rig_width+gutter+pocket_width)
+    elseif pair or share then need=row_width end
+    if tail then need=max(need,hip_width+gutter+wrist_width) end
+    local span=min(width,max(rail+gutter+columns*dx,rig_width,need))
+    local x=(viewport-span)*((style.grid_align or 50)/100)
+    local left=x+rail+gutter
+    local rw=span
+    if stacked then rw=rig_width
+    elseif beside then rw=span-pocket_width-gutter end
+    local r=pane(rig,x,0,rw,left,true)
+    if rig.profile and rig.profile.mounts then
+        r.mounts={}
+        for i,k in ipairs({"left","right"}) do
+            local lane=rig.profile.mounts[k]
+            if lane then
+                local half=r.slot.w/2
+                local y=r.slot.y+r.slot.h+2
+                r.mounts[k]={x=r.slot.x+(i-1)*half+1,y=y,w=half-2,h=pitch}
+                r.bottom=max(r.bottom,y+pitch)
+            end
+        end
+    end
+    local small=share and span-hip_width-gutter or span
+    local px,py,pw=x,r.bottom+gap,small
+    if stacked or beside then
+        px,py,pw=x+rw+gutter,0,span-rw-gutter
+    elseif pair then
+        pw=max(pocket_width,min((small-gutter)*.44,small-gutter-wrist_width))
+    end
+    local p=pane(pk,px,py,pw,px)
+    if pk.cols==0 then p.bottom=p.top end
+    local result={[true]=r,pocket=p}
+    local bottom=max(r.bottom,p.bottom)
+    local wx,wy
+    if hip then
+        local hx,hy=x,bottom+gap
+        if share then hx,hy=px+pw+gutter,py end
+        local hw=(tail or pair) and hip_width or x+span-hx
+        local h=pane(board.hip,hx,hy,hw,hx+rail+gutter,true)
+        h.slot.h=pitch*math.min(2,style.slot_cells)
+        h.bottom=h.top+max(h.slot.h,h.grid.rows*pitch)
+        result.hip=h
+        bottom=max(bottom,h.bottom)
+        if tail or pair then wx,wy=hx+hw+gutter,hy end
+    end
+    if wrist then
+        if stacked then wx,wy=px,p.bottom+gap
+        elseif pair and not hip then wx,wy=x+pw+gutter,py
+        elseif not wx then wx,wy=x,bottom+gap end
+        local w={x=wx,y=wy,top=wy+21,width=x+span-wx,dx=dx,dy=pitch,slots={}}
+        local offset=0
+        for _,k in ipairs({"bracer","forearm","wrist"}) do
+            local pad=inset*ratio
+            w.slots[k]={x=wx+offset*dx+pad,y=w.top+inset,w=wrist[k]*dx-2*pad,h=pitch-2*inset}
+            offset=offset+wrist[k]
+        end
+        w.bottom=w.top+pitch+15
+        result.wrist=w
+        bottom=max(bottom,w.bottom)
+    end
+    local b=pane(board,x,bottom+gap,span,left,true)
+    result[false],result.bottom=b,b.bottom+2
+    return result
+end
+
+-- Preserve the exact grid pitch even across staggered compartments.
+-- Inset each boundary into its own footprint, leaving empty gutters.
+function at(p,x,y)
+    local rx,ry=x-p.left,y-p.top
+    if rx<0 or ry<0 then return end
+    local i,j=floor(rx/p.dx)+1,floor(ry/p.dy)+1
+    local grid=p.grid
+    if i>(grid.draw_cols or grid.cols) or j>(grid.draw_rows or grid.rows) then return end
+    local part=grid.map and grid.map[j] and grid.map[j][i]
+    if grid.map and j<=grid.rows and not part then return i,j,true end
+    if p.pad>0 and j<=grid.rows then
+        local a,b=part and part.x or i,part and part.y or j
+        local w,h=part and part.w or 1,part and part.h or 1
+        if rx<(a-1)*p.dx+p.pad*p.ratio or rx>=(a+w-1)*p.dx-p.pad*p.ratio
+            or ry<(b-1)*p.dy+p.pad or ry>=(b+h-1)*p.dy-p.pad then return i,j,true end
+    end
+    return i,j,false
+end

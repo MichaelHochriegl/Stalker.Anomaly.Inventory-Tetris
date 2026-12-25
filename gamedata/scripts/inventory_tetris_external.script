@@ -1,0 +1,251 @@
+-- Portable storage on the opposite side of the current loot menu.
+-- Only the outer shell belongs to this source. Children retain their
+-- actual private locker parents, including during save recovery.
+local config=inventory_tetris_profiles.external_config
+local titles={stash="STASH",corpse="BODY",release="QUICK RELEASE"}
+local deposits={stash="allow_stash_deposits",corpse="allow_corpse_deposits",release="allow_quick_release_deposits"}
+local unavailable="Loot source changed. Reopen the container."
+
+function classify(gui,id)
+    if not id or not gui or gui.mode~="loot" or gui.npc_is_companion or gui.npc_id~=id
+        or not IsInvbox or id==db.actor:id() then return end
+    local npc=gui.GetPartner and gui:GetPartner()
+    if not npc or npc:id()~=id then return end
+    if IsInvbox(npc) then
+        if npc:section()=="it_storage_box" then return end
+        local r=inventory_tetris_release.managed(id)
+        if not r then return "stash",npc end
+        if r.phase=="live" and inventory_tetris_storage.valid(r) and inventory_tetris_storage.original_pack(r) then
+            return "release",npc,r.key
+        end
+    elseif npc.alive and not npc:alive() then return "corpse",npc end
+end
+
+function title(path)
+    local src=path[1].source
+    if src and config().show_owner then return titles[src.kind] end
+end
+
+local function enabled(src)
+    local cfg=config()
+    return cfg.enabled and ((src.kind=="stash" and cfg.allow_stashes)
+        or (src.kind=="corpse" and cfg.allow_corpses)
+        or (src.kind=="release" and cfg.allow_quick_release))
+end
+
+-- Never derive access from a saved item position, a pooled cell index,
+-- or the section of a different instance of the same backpack.
+local function visible(gui,src,id,sec)
+    if not enabled(src) or not gui or not gui:IsShown() or not db.actor:alive()
+        or (gui.possible_kind and not gui.possible_kind.s_all)
+        or inventory_tetris_inventory.initializing(gui) or (game.only_movekeys_allowed and game.only_movekeys_allowed()) then return end
+    local kind,npc,key=classify(gui,src.id)
+    if not npc or kind~=src.kind or key~=src.key or npc:section()~=src.sec then return end
+    local cc=gui.CC.npc_bag
+    local ci=cc and cc.cell[cc.indx_id[id]]
+    if not ci or not cc:IsShown() or not ci:IsShown() or ci.ID~=id or ci.section~=sec
+        or cc.sorter or cc.deferred then return end
+    local search=config().respect_loot_search and rawget(_G,"zzzz_loot_searching")
+    if search and (not search.is_item_hidden or search.is_item_hidden(src.id,id)) then return end
+    return true
+end
+
+-- An issued exchange must be able to finish or compensate after a menu
+-- closes. This exception is only for the existing journal, never for a
+-- new request. Server identity, parentage and locker stamps still apply.
+function root(link,settling)
+    local src=link.source
+    local owner=alife_object(src.id)
+    if not owner or owner:section_name()~=src.sec then return nil,unavailable end
+    if not settling and not visible(ui_inventory.GUI,src,link.id,link.sec) then return nil,unavailable end
+    if src.kind=="release" then
+        local r=inventory_tetris_release.managed(src.id)
+        if not r or r.key~=src.key or not inventory_tetris_storage.valid(r) then return nil,unavailable end
+    end
+    local obj,se=level.object_by_id(link.id),alife_object(link.id)
+    local parent=obj and obj:parent()
+    if not se or se.parent_id~=src.id or se:section_name()~=link.sec
+        or (obj and (obj:section()~=link.sec or not parent or parent:id()~=src.id)) then return nil,unavailable end
+    return obj
+end
+
+function source(gui,obj)
+    local kind,npc,key=classify(gui,gui.npc_id)
+    if not kind or not obj then return end
+    local src={id=npc:id(),sec=npc:section(),kind=kind,key=key}
+    if root({id=obj:id(),sec=obj:section(),source=src}) then return src end
+end
+
+-- A loot panel can omit hidden items or merge similar ones. Read the
+-- actual owner's inventory, including outfitted items on a dead stalker.
+-- Never switch to the current GUI partner when resuming an old journal.
+function public_inventory(src)
+    if not inventory_tetris_storage.public_matches(src) then return end
+    local owner=level.object_by_id(src.id)
+    if not owner or owner:section()~=src.sec or owner:id()==db.actor:id() then return end
+    if src.kind=="corpse" then
+        if IsInvbox(owner) or not owner.alive or owner:alive() or not owner.iterate_inventory then return end
+        local items={}
+        owner:iterate_inventory(function(_,o) items[o:id()]=o end,owner)
+        return owner,items
+    end
+    if not IsInvbox(owner) or not owner.iterate_inventory_box or src.sec=="it_storage_box" then return end
+    local r=inventory_tetris_release.managed(src.id)
+    if src.kind=="release" then
+        if not r or r.phase~="live" or r.key~=src.key or not inventory_tetris_storage.valid(r)
+            or not inventory_tetris_storage.original_pack(r) then return end
+    elseif src.kind~="stash" or r then return end
+    local items=inventory_tetris_storage.children(owner)
+    if inventory_tetris_storage.consistent(src.id,items) then return owner,items end
+end
+
+local types={corpse="allow_corpses",stash="allow_stashes",release="allow_quick_release"}
+function local_allowed(path,deposit)
+    local src=path[1].source
+    local cfg=inventory_tetris_profiles.same_source_config()
+    if not src or not enabled(src) or not cfg.enabled or not cfg[types[src.kind]] then
+        return false,"Local moves disabled."
+    end
+    if #path>1 and (not cfg.nested_containers or not config().allow_nested) then
+        return false,"Nested loot disabled."
+    end
+    if deposit and not cfg.loose_to_container then return false,"Packing loot disabled." end
+    if not deposit and (not cfg.container_to_loose or not config().allow_withdrawal) then
+        return false,"Unpacking loot disabled."
+    end
+    return true
+end
+
+function rearrange(path)
+    if path[1].source and not config().allow_rearrangement then return false,"Rearranging loot disabled." end
+    return true
+end
+
+-- from/to are storage paths. A missing endpoint is the player grid.
+function allowed(from,to)
+    local src=from and from[1].source
+    local dst=to and to[1].source
+    if not src and not dst then return true end
+    local cfg=config()
+    if (src and not enabled(src)) or (dst and not enabled(dst)) then return false,unavailable end
+    if not cfg.allow_nested and ((src and #from>1) or (dst and #to>1)) then return false,"Nested loot disabled." end
+    if from and to and not cfg.allow_direct_transfers then return false,"Direct loot transfers disabled." end
+    if src and not cfg.allow_withdrawal then return false,"Withdrawal disabled." end
+    if dst and not cfg[deposits[dst.kind]] then return false,"Deposits disabled for this source." end
+    if src and dst and src.id~=dst.id then return false,unavailable end
+    return true
+end
+
+-- Hideout Furniture checks one object at a time and caches its total for
+-- a frame. A private transfer needs a fresh total for the whole batch.
+local function capacity(sec)
+    local limit=tonumber(SYS_GetParam(2,sec,"capacity"))
+    if limit then return limit end
+    if rawget(_G,"stash_capacities") and (sec=="inv_backpack" or sec=="inventory_box"
+        or SYS_GetParam(0,sec,"placeable_type")=="stash") then return 60 end
+end
+
+-- Only cursor previews may reuse the public total. Mouse-up and the
+-- last check before dispatch both read a fresh, complete inventory.
+local function public_weight(dst,preview)
+    local now=time_global()
+    local cache=preview and preview.public_weight
+    if cache and cache.id==dst.id and now<cache.expires then return cache.kg end
+    local _,box=classify(ui_inventory.GUI,dst.id)
+    if not box or not box.iterate_inventory_box then return end
+    local list=inventory_tetris_storage.children(box)
+    if not inventory_tetris_storage.consistent(dst.id,list) then return end
+    local kg=0
+    for _,obj in pairs(list) do kg=kg+inventory_tetris_storage.item_weight(obj) end
+    if preview then preview.public_weight={id=dst.id,kg=kg,expires=now+150} end
+    return kg
+end
+
+local function check_items(dst,ids,items,cap,preview)
+    local tag=dst and SYS_GetParam(0,dst.sec,"specialized_storage")
+    local rules=tag and rawget(_G,"haru_specialized_storage_boxes")
+    local accepts=rules and rules.storage_types and rules.storage_types[tag]
+    if tag and tag~="" and not accepts then return false,"Specialized storage unavailable." end
+    local kg=0
+    if cap then
+        kg=public_weight(dst,preview)
+        if not kg then return false,unavailable end
+    end
+    for _,id in ipairs(ids) do
+        local obj=items and items[id] or level.object_by_id(id)
+        if not obj or inventory_tetris_ground.protected(obj:section()) then return false,"Protected item." end
+        if accepts then
+            local checked,accepted=pcall(accepts,obj)
+            if not checked or not accepted then return false,"Specialized stash refused item." end
+        end
+        if cap then kg=kg+inventory_tetris_storage.item_weight(obj) end
+    end
+    if cap and not (kg>=0 and kg<=cap+.0001) then return false,"Stash weight limit exceeded." end
+    return true
+end
+
+function check(from,to,ids,items,preview)
+    local ok,reason=allowed(from,to)
+    if not ok then return false,reason end
+    local src=from and from[1].source
+    local dst=to and to[1].source
+    if not src and not dst then return true end
+    local cap=dst and dst.kind~="corpse" and not src and capacity(dst.sec)
+    return check_items(dst,ids,items,cap,preview)
+end
+
+-- The public weight is unchanged in both directions. Individual case
+-- limits and enclosing cases are checked separately by the planner.
+function local_check(path,deposit,ids,items)
+    local ok,reason=local_allowed(path,deposit)
+    if not ok then return false,reason end
+    local src=path[1].source
+    local gui=ui_inventory.GUI
+    local cc=gui and gui.CC.npc_bag
+    local search=rawget(_G,"zzzz_loot_searching")
+    for _,id in ipairs(ids) do
+        local obj=items[id]
+        if not obj or inventory_tetris_containers.locked(id) then return false,unavailable end
+        if deposit then
+            local ci=cc and cc.cell[cc.indx_id[id]]
+            if not ci or not ci:IsShown() or ci.section~=obj:section()
+                or (ci.ID~=id and not (ci.childs and ci.childs[id])) then return false,unavailable end
+            if search and (not search.is_item_hidden or search.is_item_hidden(src.id,id)) then
+                return false,"Finish searching first."
+            end
+        end
+        local mb=inventory_tetris_access.magazine(obj:section())
+        if not inventory_tetris_access.bound(id,obj:section()) or (mb and mb.is_carried_mag(id)) then
+            return false,"Magazine unavailable."
+        end
+    end
+    return check_items(src,ids,items)
+end
+
+-- Give native restrictions a veto once per exact object at the public
+-- boundary. Do not send public pickup/put callbacks for private children.
+local checking
+function private_check(id) return checking==id end
+
+function permit(from,to,batch,from_mount)
+    local src=from and from[1].source
+    local dst=to and to[1].source
+    if not src and not dst then return true end
+    if src and dst then
+        if src.id~=dst.id then return false,unavailable end
+        return true
+    end
+    local gui=ui_inventory.GUI
+    if not gui or not gui.Cond_Move or checking then return false,unavailable end
+    local a,b=src and "npc_bag" or "actor_bag",src and "actor_bag" or "npc_bag"
+    if not gui.Item_On_Mode or not gui:Item_On_Mode("move",a) then return false,unavailable end
+    for id,p in pairs(batch) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=p.sec then return false,unavailable end
+        checking=(from or from_mount) and dst and id or nil
+        local ok,result=pcall(gui.Cond_Move,gui,obj,a,nil,b)
+        checking=nil
+        if not ok or not result then return false,"Transfer refused." end
+    end
+    return true
+end

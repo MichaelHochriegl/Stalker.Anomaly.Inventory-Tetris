@@ -1,0 +1,230 @@
+-- Rig equipment is an actor-owned object. The engine has no gear slot
+-- after 13 in this build. Never call move_to_slot with a made-up index.
+local profiles=inventory_tetris_profiles
+local worn,active,wrapped,calculating=nil,false,nil,false
+function is_rig(sec) return profiles.rig(sec)~=nil end
+local function copy_mounts(items)
+    local out,seen={},{}
+    if type(items)=="table" then
+        for _,side in ipairs({"left","right"}) do
+            local r=items[side]
+            if type(r)=="table" and profiles.pouch(r.sec) and type(r.id)=="number"
+                and r.id>0 and r.id<65535 and r.id==math.floor(r.id) and not seen[r.id]
+                and type(r.key)=="number" and r.key>0 then
+                out[side]={id=r.id,sec=r.sec,key=r.key}
+                seen[r.id]=true
+            end
+        end
+    end
+    return out
+end
+function saved()
+    if worn then return {id=worn.id,sec=worn.sec,mounts=copy_mounts(worn.mounts)} end
+end
+function load(record)
+    worn=nil
+    if type(record)=="table" and is_rig(record.sec) and type(record.id)=="number"
+        and record.id>=1 and record.id<=65535 and record.id==math.floor(record.id) then
+        worn={id=record.id,sec=record.sec,mounts=copy_mounts(record.mounts)}
+    end
+end
+function rig()
+    if not (worn and db and db.actor) then return end
+    local obj=level.object_by_id(worn.id)
+    local owner=obj and obj:parent()
+    if owner and owner:id()==db.actor:id() and obj:section()==worn.sec
+        and not (db.actor.is_on_belt and db.actor:is_on_belt(obj)) then return obj end
+end
+function rig_id()
+    local obj=rig()
+    return obj and obj:id() or nil
+end
+function mounted_object(side)
+    local r=worn and worn.mounts[side]
+    if not r or not rig() or not inventory_tetris_storage.mount_matches(r.id,r.sec,r.key) then return end
+    local obj=level.object_by_id(r.id)
+    if obj and obj:section()==r.sec and inventory_tetris_inventory.loose(obj) then return obj end
+end
+function mounted(id)
+    if not worn then return false end
+    for side,r in pairs(worn.mounts) do
+        if id==r.id then return mounted_object(side)~=nil end
+    end
+    return false
+end
+-- Separate from the rig and its mount stamps. A stamp is tied to the
+-- server lifetime, even for an empty pouch with no private locker.
+local belt
+function hip_saved()
+    if belt then return {id=belt.id,sec=belt.sec,key=belt.key} end
+end
+function wear_hip(ref)
+    belt=nil
+    if type(ref)=="table" and type(ref.id)=="number" and ref.id>0 and ref.id<65535 and ref.id%1==0
+        and type(ref.key)=="number" and ref.key>0 and ref.key%1==0 and profiles.hip(ref.sec) then
+        belt={id=ref.id,sec=ref.sec,key=ref.key}
+    end
+end
+function hip()
+    if not belt or not inventory_tetris_storage.mount_matches(belt.id,belt.sec,belt.key) then return end
+    local obj=level.object_by_id(belt.id)
+    if obj and obj:section()==belt.sec and inventory_tetris_inventory.loose(obj) then
+        return obj,belt.key,profiles.hip(belt.sec)
+    end
+end
+function hip_key()
+    if belt then local _,key=hip();return key end
+end
+function reserved(id)
+    return (belt and id==belt.id and hip()~=nil) or mounted(id)
+end
+function equipped(id) return id==rig_id() or reserved(id) end
+local function capacity()
+    local obj=rig()
+    if not obj then return end
+    local slots=worn.mounts
+    if next(slots) then
+        slots={}
+        for side,r in pairs(worn.mounts) do
+            if mounted_object(side) then slots[side]=r end
+        end
+    end
+    return profiles.expanded(obj:section(),slots)
+end
+local function sync(validate)
+    if wrapped and db and db.actor then
+        if validate and wrapped.validate_loadout then wrapped.validate_loadout()
+        else wrapped.update_loadout_slots() end
+    end
+end
+function wear(obj,mounts)
+    if obj then
+        local bag,stable=inventory_tetris_inventory.snapshot()
+        if not (stable and is_rig(obj:section()) and bag[obj:id()] and bag[obj:id()]:section()==obj:section()) then return false end
+        worn={id=obj:id(),sec=obj:section(),mounts=copy_mounts(mounts)}
+    else worn=nil end
+    sync(true)
+    return true
+end
+function forget(id)
+    if belt and id==belt.id then belt=nil end
+    if not worn then return end
+    if worn.id==id then worn=nil; sync(false); return end
+    -- Moving the complete rig to its locker also fires actor_on_item_drop.
+    if not inventory_tetris_transfer.busy() then
+        for side,r in pairs(worn.mounts) do
+            if r.id==id then worn.mounts[side]=nil; sync(false) end
+        end
+    end
+end
+-- Narrow this change to Priler's runtime total. Its public static lookup
+-- still answers item descriptions and the outfit pocket calculation.
+local function install()
+    local mb=rawget(_G,"magazine_binder")
+    if wrapped or not (mb and mb.register_loadout_bonus and mb.update_loadout_slots and mb.get_loadout_slots) then return end
+    local lookup,update=mb.get_loadout_slots,mb.update_loadout_slots
+    mb.get_loadout_slots=function(value,combine,...)
+        if calculating then
+            if combine then return {small=0,medium=0,large=0} end
+            return 0,0,0
+        end
+        return lookup(value,combine,...)
+    end
+    mb.register_loadout_bonus(function()
+        if calculating then
+            -- Priler spills small and medium magazines into large slots.
+            -- One flexible ceiling (one object per cell at most) prevents
+            -- native validation shedding magazines already placed in the
+            -- grid. Only actual, compatible rectangles grant field access.
+            local g=capacity()
+            if g then return {large=g.capacity} end
+        end
+    end)
+    mb.update_loadout_slots=function(...)
+        if not active then return update(...) end
+        local before=calculating
+        calculating=true
+        local ok,err=pcall(update,...)
+        calculating=before
+        if not ok then error(err) end
+    end
+    -- The Priler outfit tooltip uses this private alias only for the
+    -- obsolete size breakdown. Leave its binder and static lookups intact.
+    local patch=rawget(_G,"mags_patches")
+    if patch and type(patch.has_loadout_slots)=="function" then
+        local has=patch.has_loadout_slots
+        patch.has_loadout_slots=function(...)
+            if active then return false end
+            return has(...)
+        end
+    end
+    wrapped=mb
+end
+function options(opt)
+    if active~=opt.enabled then
+        active=opt.enabled
+        sync(false)
+    end
+end
+function start()
+    RegisterScriptCallback("actor_on_first_update",function()
+        install()
+        active=inventory_tetris_mcm.settings().enabled
+        sync(active)
+    end)
+    local function removed(obj) if obj then forget(obj:id()) end end
+    RegisterScriptCallback("actor_on_item_drop",removed)
+    RegisterScriptCallback("actor_item_to_belt",removed)
+    RegisterScriptCallback("server_entity_on_unregister",function(se) if se then forget(se.id) end end)
+end
+
+local fallback={o_light=2,o_sci=2,o_medium=3,o_heavy=4,o_none=1}
+local function configured(sec,key)
+    local n=tonumber(SYS_GetParam(2,sec,key,-1))
+    if n and n>=0 and n<=64 and n==math.floor(n) then return n end
+end
+
+function pocket_count(obj)
+    if not obj then return 0 end
+    local sec=obj:section()
+    local override=configured(sec,"inventory_tetris_pockets")
+    if override then return math.min(8,override) end
+    local mb=rawget(_G,"magazine_binder")
+    if mb and mb.get_loadout_slots then
+        local ok,s,m,l=pcall(mb.get_loadout_slots,obj,false,true)
+        if ok and tonumber(s) and tonumber(m) and tonumber(l) then
+            local score=s+2*m+3*l
+            if score>0 then
+                if score<=7 then return 1 end
+                if score<=12 then return 2 end
+                if score<=19 then return 3 end
+                return 4
+            end
+        end
+    end
+    return fallback[SYS_GetParam(0,sec,"kind")] or 2
+end
+
+function backpack(sec)
+    if not sec then return profiles.backpack(nil) end
+    local override=configured(sec,"inventory_tetris_bag_rows")
+    local rating=tonumber(SYS_GetParam(2,sec,"additional_inventory_weight",0))
+    if not rating or rating<=0 then rating=tonumber(SYS_GetParam(2,sec,"additional_inventory_weight2",0)) end
+    return profiles.backpack(sec,override,rating)
+end
+
+-- Cache per equipped section. Refresh even in a filtered tab or in the
+-- field when a rule checks whether an old rig position is still usable.
+local outfit,pack,pockets,storage
+function current()
+    local actor=db and db.actor
+    if not actor then return 0,0,0 end
+    local suit=actor:item_in_slot(7)
+    local bag=actor:item_in_slot(13)
+    local vs=suit and suit:section() or false
+    local bs=bag and bag:section() or false
+    if vs~=outfit then pockets=pocket_count(suit); outfit=vs end
+    if bs~=pack then storage=backpack(bs); pack=bs end
+    local profile=capacity()
+    return profile and profile.rows or 0,storage.rows,pockets,profile,storage
+end

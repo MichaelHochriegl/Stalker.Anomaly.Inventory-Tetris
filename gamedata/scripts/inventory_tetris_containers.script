@@ -1,0 +1,1518 @@
+-- Portable storage browser. The path and boards contain only IDs, layout
+-- hints and identity tokens. Live engine objects never survive a frame.
+local store,tx=inventory_tetris_storage,inventory_tetris_transfer
+local gear,layout=inventory_tetris_equipment,inventory_tetris_layout
+local bag,access=inventory_tetris_inventory,inventory_tetris_access
+local cases=inventory_tetris_cases
+local remote=inventory_tetris_external
+local views,places,rebind={}
+
+function kind(sec)
+    if gear.is_rig(sec) then return "rig" end
+    if inventory_tetris_packs.is_pack(sec) then return "pack" end
+    if inventory_tetris_profiles.case(sec) then return "case" end
+end
+
+local function profile(link,refs)
+    if link.kind=="pack" then return gear.backpack(link.sec) end
+    if link.kind=="rig" then
+        local r=store.record(link.id)
+        return inventory_tetris_profiles.expanded(link.sec,refs or inventory_tetris_pouches.mounts(r and r.items))
+    end
+    return inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id)).profile
+end
+
+local function accepts(link,sec)
+    if inventory_tetris_ground.protected(sec) then return false end
+    local child=kind(sec)
+    if link.kind=="pack" then return child~="pack" end
+    if child then
+        local policy=link.kind=="case" and inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id))
+        return child=="rig" and policy and policy.allow_rigs and policy.accepts(sec) or false
+    end
+    return link.kind=="rig" or inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id)).accepts(sec)
+end
+
+function opened() return next(views)~=nil end
+
+function find(id)
+    for view in pairs(views) do
+        if view.path[#view.path].id==id then return view end
+    end
+end
+
+local function depth(path,id)
+    for i,link in ipairs(path) do if link.id==id then return i end end
+end
+
+function locked(id)
+    for view in pairs(views) do
+        if depth(view.path,id) then return true end
+    end
+    return false
+end
+
+local function release(link)
+    local r=store.record(link.id)
+    if r and r.key==link.key and not locked(link.id) then store.unpin(r) end
+end
+
+function close(view)
+    if not view then
+        for active in pairs(views) do close(active) end
+    elseif views[view] then
+        views[view]=nil
+        for _,link in ipairs(view.path) do
+            if not tx.using_locker(link.id) then release(link) end
+        end
+    end
+end
+
+local function identity(id,sec)
+    local r=store.record(id)
+    local k=kind(sec)
+    if not k or (r and (r.stationary or r.kind~=k or r.sec~=sec)) then return end
+    return {id=id,sec=sec,kind=k,key=r and r.key,box=r and r.box}
+end
+
+-- The first host must be loose or belong to the verified loot source.
+-- Subsequent hosts must be real children of the preceding locker.
+local function resolve(path,items,wake,options)
+    local cache=options and options.nodes
+    local skip=options and options.skip
+    local owner=db.actor:id()
+    local root=path[1]
+    if root.source then
+        local obj,why=remote.root(root,options and options.settling)
+        if not obj then return nil,why end
+        owner=root.source.id
+        items={[root.id]=obj}
+    end
+    local node,chain=nil,{}
+    for i,link in ipairs(path) do
+        local id=link.id
+        local obj,se,r=items[id],alife_object(id),store.record(id)
+        if gear.equipped(id) or not se or se.parent_id~=owner or se:section_name()~=link.sec
+            or kind(link.sec)~=link.kind or (r and (r.stationary or r.kind~=link.kind))
+            or (r and not store.valid(r)) or (r and r.key)~=link.key or (r and r.box)~=link.box then return nil,"changed" end
+        if not obj or (r and not store.host(r)) then return end
+        local parent=obj:parent()
+        if obj:section()~=link.sec or (parent and parent:id()~=owner) then return nil,"changed" end
+        -- Only window polling shares successful reads, for this update
+        -- alone. Each path still proves its own root and link identities.
+        node=cache and cache[r]
+        if not node then
+            node={obj=obj,r=r,items={}}
+            if r then
+                node.box=store.inventory(r,wake)
+                if not node.box then return end
+                node.items=store.children(node.box)
+                if (options and (options.changing or options.readonly)) and not store.consistent(r.box,node.items) then return end
+            end
+        end
+        if r then
+            chain[i]=node
+            if cache and options.readonly then cache[r]=node end
+        end
+        items,owner=node.items,link.box
+    end
+    if options and options.readonly then return node end
+    -- Check the whole path before touching a manifest. A late change at
+    -- the leaf must be reflected in the outer limit on this very poll.
+    local changed=false
+    for i=options and options.changing and #path-1 or #path,1,-1 do
+        local child=chain[i]
+        if child and child.r.id~=skip and (changed or not cache or not cache[child.r]) then
+            local r=child.r
+            local before=r.weight
+            if not store.reconcile(r,child.items) then return end
+            if cache then
+                cache[r]=child
+                -- A parent may have been drawn before its child. A new
+                -- cargo mass must propagate back up the shared path.
+                changed=r.weight~=before
+                if child.view then child.view.weight=r.weight end
+            end
+        end
+    end
+    return node
+end
+
+local function members(items)
+    local ids={}
+    for id,obj in pairs(items) do ids[id]=obj:section() end
+    return ids
+end
+
+-- A file is a one-row projection only while it belongs to its case.
+-- Re-read actual dimensions before checking any player destination.
+function external(board,it)
+    if not (board.policy and board.policy.files) then return it end
+    local w,h=bag.footprint(it.sec)
+    return {sec=it.sec,ids=it.ids,mag=it.mag,container=it.container,w=w,h=h}
+end
+
+local function board_for(node,link,grid)
+    local profile=grid or profile(link)
+    local policy=link.kind=="case" and inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id))
+    local entries,stacks,ids={},{},{}
+    local hints=layout.snapshot(node.r and node.r.items)
+    for id in pairs(node.items) do
+        local p=node.r and node.r.items[id]
+        -- Keep the physical shell in the manifest and in mass accounting.
+        -- Its lane represents it in the stowed rig, never a loose grid icon.
+        if not (link.kind=="rig" and p and p.mount and profile.mounts and profile.mounts[p.mount]
+            and store.mount_matches(id,p.sec,p.mount_key)) then ids[#ids+1]=id end
+    end
+    table.sort(ids)
+    for _,id in ipairs(ids) do
+        local obj,p=node.items[id],hints[id]
+        local sec=obj:section()
+        local w,h=1,1
+        if not (policy and policy.files) then w,h=bag.footprint(sec,p) end
+        if p then
+            p.w,p.h=w,h
+            if policy and policy.files then p.rotated=false end
+        end
+        local container,mag=kind(sec)~=nil,SYS_GetParam(1,sec,"is_mag",false)
+        -- Rejoin a saved stack only if its members still match the
+        -- case policy. Different round totals are compatible for ammo.
+        local key
+        local signature
+        local strict=policy or inventory_tetris_profiles.stack_candidate(sec)
+        if strict then signature=cases.stack_key(policy,obj) end
+        if p then
+            p.hip,p.rig,p.pocket=nil,false,false
+            if not container and (signature or not (strict or mag or inventory_tetris_profiles.individual(sec))) then
+                key=table.concat({signature or sec,p.x,p.y,p.w,p.h,tostring(p.rotated),tostring(store.pinned(id))},"/")
+            end
+        end
+        local it=key and stacks[key]
+        if not it or (policy and #it.ids>=policy.stack_limit) then
+            it={sec=sec,ids={},stack_key=signature,index=#entries+1,container=container,mag=mag,w=w,h=h}
+            entries[it.index]=it
+            if key then stacks[key]=it end
+        end
+        it.ids[#it.ids+1]=id
+    end
+    for _,it in ipairs(entries) do
+        it.fixed=store.guarded_stack(it,"repack")
+    end
+    local b=layout.arrange(entries,profile.cols,profile.rows,hints,0,false,0,nil,profile)
+    b.policy=policy
+    layout.project_drops(b,true)
+    for _,it in ipairs(b.items) do it.rounds=cases.rounds(it,node.items) end
+    return b
+end
+
+-- Hover must never register a path, reconcile a manifest, pin a locker or
+-- invoke case migration. Verify the root and every parent from the server.
+-- An offline locker can only supply the last verified placement hints.
+function peek(id,sec,view,external,side,mount_key)
+    if tx.busy() or gear.equipped(id) then return end
+    local link=identity(id,sec)
+    if not link then return end
+    local root=view and view.path[1] or link
+    local r=store.record(root.id)
+    if r and (r.kind~=root.kind or r.sec~=root.sec or r.key~=root.key or r.box~=root.box
+        or not store.intact(r)) then return end
+    if view then
+        if not views[view] or not r or not view.board or view.members[id]~=sec then return end
+        if root.source then
+            if not inventory_tetris_profiles.external_config().allow_nested or not remote.root(root) then return end
+        else
+            local obj=store.host(r)
+            if not obj or gear.equipped(root.id) or not bag.loose(obj) then return end
+        end
+        for i,parent in ipairs(view.path) do
+            local p=store.record(parent.id)
+            local child=view.path[i+1] or link
+            if not p or p.key~=parent.key or p.box~=parent.box or p.sec~=parent.sec
+                or not p.items[child.id] or p.items[child.id].sec~=child.sec then return end
+        end
+        r=store.record(id)
+        -- A mounted shell has no private locker. Having verified it as
+        -- the final child, read its lane from the parent rig instead.
+        if side then
+            link=view.path[#view.path]
+            if r or link.kind~="rig" then return end
+            r=store.record(link.id)
+            local p=r.items[id]
+            if p.mount~=side or p.mount_key~=mount_key then return end
+        end
+    else
+        if side then return end
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=sec then return end
+        if external then
+            if not remote.source(ui_inventory.GUI,obj) then return end
+        elseif not bag.loose(obj) then return end
+    end
+    local refs
+    if link.kind=="rig" and r then
+        refs=inventory_tetris_pouches.mounts(r.items)
+        if not refs then return end
+    end
+    local policy=link.kind=="case" and inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id))
+    local grid=profile(link,refs)
+    local data={capacity=grid.capacity,limit=policy and policy.max_weight or 0,
+        weight=r and r.weight or 0,files=policy and policy.files,mounts=refs}
+    if not r then
+        data.used=0
+        return data
+    end
+    local box=store.inventory(r,false)
+    if not box then
+        data.saved=true
+        if link.kind=="rig" then
+            local cargo={}
+            for child,p in pairs(r.items) do if not p.mount then cargo[child]=p end end
+            return data,nil,cargo,grid
+        end
+        return data,nil,r.items,grid
+    end
+    local items=store.children(box)
+    local count=0
+    for child,obj in pairs(items) do
+        if not r.items[child] or r.items[child].sec~=obj:section() then return end
+        local parent=obj:parent()
+        if parent and parent:id()~=r.box then return end
+        count=count+1
+    end
+    if count~=r.count then return end
+    local board=board_for({items=items,r=r},link,grid)
+    data.used,data.excess=board.used,#board.excess
+    -- items is transient. Callers may read weights during this frame.
+    return data,board.items,nil,grid,items
+end
+
+local function reset(view)
+    view.board,view.members=nil,nil
+    view.deadline=time_global()+6000
+end
+
+function refresh_locks()
+    for view in pairs(views) do reset(view) end
+end
+
+local function invalidate(ctx)
+    for view in pairs(views) do
+        local id=view.path[#view.path].id
+        if depth(ctx.path,id) or (ctx.from_path and depth(ctx.from_path,id)) then reset(view) end
+    end
+end
+
+local function register(path)
+    local count=0
+    for _ in pairs(views) do count=count+1 end
+    if count>=inventory_tetris_profiles.windows_config().max_open then
+        access.notice("Close a container window first.")
+        return
+    end
+    local view={path=path,root_depth=#path}
+    views[view]=true
+    reset(view)
+    return view
+end
+
+function can_open(sec)
+    return not inventory_tetris_profiles.pouch(sec) or inventory_tetris_profiles.expansion_config().allow_unequipped_open
+end
+
+function open(id,sec,source)
+    if not can_open(sec) then return end
+    if tx.busy() or gear.equipped(id) or inventory_tetris_ground.protected(sec) then return end
+    local items,stable=bag.snapshot()
+    local link=identity(id,sec)
+    if not stable or not link then return end
+    if source then
+        link.source=source
+        if not remote.root(link) then return end
+    elseif not items[id] or items[id]:section()~=sec then return end
+    return find(id) or register({link})
+end
+
+-- A consumable can change without changing owner, section or ID. Never
+-- keep treating a changed member as part of its previous stack.
+local function same_board(view,node)
+    local b=view.board
+    if not b or not bag.same(view.members,node.items) then return false end
+    for _,it in ipairs(b.items) do
+        if it.rounds and it.rounds~=cases.rounds(it,node.items) then return false end
+        if b.policy or inventory_tetris_profiles.stack_candidate(it.sec) then
+            for _,id in ipairs(it.ids) do
+                if it.stack_key~=cases.stack_key(b.policy,node.items[id]) then return false end
+            end
+        end
+    end
+    return true
+end
+
+function read(view,snapshot)
+    if not views[view] then return false end
+    if tx.busy() then return true end
+    if not db.actor:alive() then return false end
+    local now=time_global()
+    if view.board and now<view.next_check then return true end
+    snapshot=snapshot or {}
+    if not snapshot.items then snapshot.items,snapshot.stable=bag.snapshot() end
+    local node,why
+    if snapshot.stable then
+        snapshot.nodes=snapshot.nodes or {}
+        node,why=resolve(view.path,snapshot.items,true,snapshot)
+    end
+    if not node then
+        if view.board then reset(view) end
+        if why or now>=view.deadline then
+            access.notice(why and "Container moved. Reopen it." or "Storage unavailable. Reopen the container.")
+            return false
+        end
+        return true
+    end
+    local link=view.path[#view.path]
+    if not same_board(view,node) then
+        view.board=board_for(node,link)
+        view.members=members(node.items)
+        -- Wait for a verified, writable open. Never consolidate during a
+        -- preview or replay it after the player deliberately splits a stack.
+        local r,policy=node.r,view.board.policy
+        if r and policy and policy.auto and not r.ammo_grouped and remote.rearrange(view.path) then
+            if cases.combine_ammo(view.board,r.items) then view.board=board_for(node,link) end
+            r.ammo_grouped=true
+        end
+        -- Earlier saves can contain texture-sized placement hints. Only
+        -- correct verified, placed members when reading a real container.
+        -- A hover preview must never write to its destination.
+        for _,it in ipairs(view.board.items) do
+            for _,id in ipairs(it.ids) do
+                local p=node.r and node.r.items[id]
+                if p and not it.excess and p.w and p.sec==it.sec and (p.w~=it.w or p.h~=it.h) then
+                    p.w,p.h,p.x,p.y,p.rotated=it.w,it.h,it.x,it.y,it.rotated
+                end
+            end
+        end
+    end
+    node.view=view
+    view.weight=node.r and node.r.weight or 0
+    view.next_check=now+250
+    return true
+end
+
+local function current(view,items,preview)
+    if not views[view] or not view.board or tx.busy() or not db.actor:alive() then return end
+    local stable=true
+    if not items then items,stable=bag.snapshot() end
+    if not stable then return end
+    local node=resolve(view.path,items,nil,preview and {readonly=true,nodes=type(preview)=="table" and preview.nodes})
+    if node and same_board(view,node) then return node,items end
+    if not preview then reset(view) end
+end
+
+-- The label editor is read-only with respect to the storage tree.
+-- Recheck the actor root and every ancestor without waking or reconciling.
+function label_member(view,id,sec)
+    if not views[view] or not view.board or view.path[1].source or tx.busy() then return false end
+    local items,stable=bag.snapshot()
+    if not stable then return false end
+    local node=resolve(view.path,items,nil,{readonly=true})
+    if not node or not same_board(view,node) then return false end
+    if node.obj:id()==id then return node.obj:section()==sec end
+    local obj=node.items[id]
+    local se=obj and alife_object(id)
+    return se and se.parent_id==node.r.box and obj:section()==sec
+        and node.r.items[id] and node.r.items[id].sec==sec
+end
+
+function player_case(view)
+    if not view or view.path[1].source or not current(view) then return end
+    local link=view.path[#view.path]
+    if link.kind=="case" then return link end
+end
+
+local function copy_path(path)
+    local copy={}
+    for i,p in ipairs(path) do
+        copy[i]={id=p.id,sec=p.sec,kind=p.kind,key=p.key,box=p.box,source=p.source}
+    end
+    return copy
+end
+
+-- Mount exchanges can change several leaves at once. Never reconcile
+-- a half-delivered manifest while verifying an ancestor or a sibling.
+function mount_node(view,items)
+    local node=current(view,items)
+    if node then return node,copy_path(view.path) end
+end
+
+function mount_path(path,items,started,wake,nodes)
+    return resolve(path,items,wake,{readonly=true,settling=started,nodes=nodes})
+end
+
+function mount_refresh()
+    for view in pairs(views) do
+        local link=view.path[#view.path]
+        local r=store.record(link.id)
+        if not r then link.key,link.box=nil,nil end
+        reset(view)
+    end
+end
+
+-- Only walk the player's recorded tree. No opening windows or bringing
+-- lockers online for the sake of discovering a destination. Each path
+-- must resolve against real objects again before a deposit is made.
+function destinations(s,cfg,reclaim,ruck)
+    local out,seen={},{}
+    local function visit(id,sec,parent)
+        if seen[id] or inventory_tetris_ground.protected(sec) then return end
+        seen[id]=true
+        local link=identity(id,sec)
+        if not link then return end
+        local path=copy_path(parent)
+        path[#path+1]=link
+        if not cfg.manual and store.guarded_path(path,"automatic") then return end
+        local policy=inventory_tetris_profiles.case(sec)
+        if cfg.manual then
+            if not locked(id) and accepts(link,cfg.manual) then
+                out[#out+1]={id=id,sec=sec,path=path}
+            end
+        elseif policy and policy.priority then
+            local mode,stamp=store.route(id,sec)
+            if stamp then out[#out+1]={id=id,sec=sec,path=path,stamp=stamp} end
+        end
+        local r=cfg.allow_nested and store.record(id)
+        if not r or not store.valid(r) then return end
+        for child,p in pairs(r.items) do
+            if not p.mount and kind(p.sec) then visit(child,p.sec,path) end
+        end
+    end
+    if ruck then
+        -- World pickups can arrive without a menu or even a previous
+        -- grid. Only walk physical, unequipped roots from this scan.
+        local worn=gear.rig_id()
+        for id,obj in pairs(ruck) do
+            if id~=worn and not gear.reserved(id) and kind(obj:section()) then visit(id,obj:section(),{}) end
+        end
+        return out
+    end
+    for _,it in ipairs(s.board.items) do
+        -- Reclaimed items have no backpack grid until the last receipt.
+        -- Quick Release holds drops for this entire menu.
+        if it.container and (not it.excess or reclaim) and #it.ids==1 then visit(it.ids[1],it.sec,{}) end
+    end
+    return out
+end
+
+function release_targets(targets)
+    for _,target in ipairs(targets) do
+        store.release_user(target)
+    end
+end
+
+function enter(view,it,separate)
+    if not can_open(it.sec) then return end
+    if view.path[1].source and not inventory_tetris_profiles.external_config().allow_nested then
+        access.notice("Nested loot disabled.")
+        return
+    end
+    local node=current(view)
+    if not node or view.board.by_index[it.index]~=it or not it.container then return end
+    local path=separate and copy_path(view.path) or view.path
+    local id=it.ids[1]
+    local link=identity(id,it.sec)
+    -- An LTX filter change must never strand a previously stored rig.
+    if not link or depth(path,id) then return end
+    local existing=find(id)
+    if existing then return existing end
+    path[#path+1]=link
+    if separate then return register(path) end
+    reset(view)
+    return view
+end
+
+function back(view)
+    if views[view] and #view.path>view.root_depth and not tx.busy() then
+        local existing=find(view.path[#view.path-1].id)
+        if existing then return false,existing end
+        release(table.remove(view.path))
+        reset(view)
+        return true
+    end
+end
+
+function accepts_item(view,it)
+    if not views[view] or not view.board or not accepts(view.path[#view.path],it.sec) then return false end
+    for _,id in ipairs(it.ids) do if locked(id) then return false end end
+    return true
+end
+
+local function persist(node,board)
+    for id,p in pairs(layout.snapshot(layout.positions(board))) do
+        p.rig=node.r.kind=="rig"
+        p.ready=node.r.items[id].ready
+        node.r.items[id]=p
+    end
+end
+
+function sort_fixed(it)
+    if store.guarded_stack(it,"repack") then return true end
+    for _,id in ipairs(it.ids) do if locked(id) then return true end end
+    return false
+end
+
+function sortable(view,cfg)
+    if view.board and view.board.policy and view.board.policy.legacy then return false end
+    if inventory_tetris_profiles.pouch(view.path[#view.path].sec) and not inventory_tetris_profiles.expansion_config().allow_smart_sort then return false end
+    return cfg.enabled and cfg.containers and views[view]
+        and (not view.path[1].source or cfg.external_containers) and remote.rearrange(view.path)
+end
+
+local function sort_board(node,link,expected,cfg)
+    local category=link.kind=="pack" and "backpack" or link.kind
+    local plan=inventory_tetris_sort.plan(expected,false,cfg,category,link.sec,sort_fixed)
+    if not plan then return end
+    if #plan.moves>0 then
+        -- Validate the complete write set before replacing position hints.
+        -- Keep the original backing objects and magazine readiness flags.
+        for _,it in ipairs(expected.items) do
+            for _,id in ipairs(it.ids) do
+                local p=node.r.items[id]
+                if not p or p.sec~=it.sec then return end
+            end
+        end
+        inventory_tetris_sort.apply(plan)
+        persist(node,expected)
+    end
+    return #plan.moves
+end
+
+function sort_view(view,expected,cfg)
+    if not expected or view.board~=expected or not sortable(view,cfg) then return end
+    local node=current(view)
+    if not node or not node.r then return end
+    return sort_board(node,view.path[#view.path],expected,cfg)
+end
+
+-- A closed shell has no view. Resolve it from the caller's verified
+-- player root or open parent and update only its existing placement hints.
+function sort_closed(parent,id,sec,cfg)
+    if not cfg.enabled or not cfg.containers or locked(id) or tx.busy()
+        or (inventory_tetris_profiles.pouch(sec) and not inventory_tetris_profiles.expansion_config().allow_smart_sort)
+        or (parent and (not views[parent] or parent.path[1].source)) then return end
+    local link=identity(id,sec)
+    if not link or not link.key then return end
+    local path=parent and copy_path(parent.path) or {}
+    path[#path+1]=link
+    local items,stable=bag.snapshot()
+    if not stable then return end
+    local node=resolve(path,items,false)
+    if not node or not node.r then return end
+    local b=board_for(node,link)
+    if b.policy and b.policy.legacy then return end
+    return sort_board(node,link,b,cfg)
+end
+
+local function selected(it,one)
+    if one then return {it.ids[1]} end
+    return it.ids
+end
+
+-- A deposit into a rig also increases the load of every enclosing case.
+-- Apply this only to new cargo, so a tighter limit cannot block withdrawals.
+local function outer_limits(path,ids,items,from)
+    for i=1,#path-1 do
+        local link=path[i]
+        local policy=link.kind=="case" and inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id))
+        local shared=from and from[i] and from[i].id==link.id
+        if not shared and policy and policy.max_weight>0 then
+            local r=store.record(link.id)
+            if not r or r.key~=link.key then return false,"Container changed." end
+            local kg=r.weight
+            for _,id in ipairs(ids) do
+                local obj
+                if items then obj=items[id] else obj=level.object_by_id(id) end
+                if not obj then return false,"Inventory changed." end
+                local weight=store.item_weight(obj)
+                if not (weight>=0 and weight<math.huge) then return false,"Invalid item weight." end
+                kg=kg+weight
+            end
+            if kg>policy.max_weight+.0001 then return false,"Outer case weight limit exceeded." end
+        end
+    end
+    return true
+end
+
+local function request(it,x,y,turned,one,policy)
+    if policy and policy.files then
+        return {sec=it.sec,w=1,h=1,x=x,y=y,rotated=false,ids=selected(it,one)}
+    end
+    return {sec=it.sec,w=it.w,h=it.h,x=x,y=y,rotated=turned,ids=selected(it,one)}
+end
+
+-- Ordinary packs and rigs may join approved items at the chosen cell.
+-- Closed deposits can top up an existing stack. An explicit empty cell
+-- always keeps the player's chosen split in these general-purpose grids.
+local function any() return true end
+local ordinary_manual={accepts=any,stack_limit=65535,max_weight=0}
+local ordinary_auto={accepts=any,stack_limit=65535,max_weight=0,auto=true}
+local function policy_for(b,it)
+    if b.policy then return b.policy end
+    if inventory_tetris_profiles.stack_candidate(it.sec) then
+        return it.automatic and ordinary_auto or ordinary_manual
+    end
+end
+
+function preview(view,it,x,y,turned,deposit,one)
+    if view.board.policy and view.board.policy.legacy then return false,"Empty this older pouch before reuse." end
+    local b=view.board
+    if b.policy and b.policy.files then turned=false end
+    if access.magazine_busy() then return false,"Magazine action in progress." end
+    if deposit then
+        if not accepts_item(view,it) then return false,"Item rejected by filter." end
+        local ids=selected(it,one)
+        local ok,reason=remote.check(nil,view.path,ids,nil,view)
+        if not ok then return false,reason end
+        ok,reason=outer_limits(view.path,ids)
+        if not ok then return false,reason end
+        local policy=policy_for(b,it)
+        if policy then
+            local batch,reason=cases.plan(policy,b,request(it,x,y,turned,one,b.policy),view.weight)
+            return batch~=nil,reason,batch and batch[it.ids[1]]
+        end
+    else
+        local ok,reason=remote.rearrange(view.path)
+        if not ok then return false,reason end
+        if it.excess then return false,"Remove item to refit." end
+        if b.policy or inventory_tetris_profiles.stack_candidate(it.sec) then
+            if cases.merge(b.policy,b,it,x,y,turned,one and 1 or #it.ids) then return true end
+            if one and #it.ids>1 and not layout.fits(b,request(it,x,y,turned,true),x,y,turned,false) then return false end
+        end
+    end
+    return layout.fits(b,it,x,y,turned,false)
+end
+
+function move(view,it,x,y,turned,one,pick)
+    if view.board and view.board.policy and view.board.policy.legacy then return false end
+    if not remote.rearrange(view.path) then return false end
+    if access.wait_for_magazine() then return false end
+    if locked(it.ids[1]) then return false end
+    local node=current(view)
+    local b=view.board
+    if not node or not node.r or b.by_index[it.index]~=it or it.excess then return false end
+    if b.policy and b.policy.files then turned=false end
+    if b.policy or inventory_tetris_profiles.stack_candidate(it.sec) then
+        local ids=it.ids
+        if one or pick then
+            ids=cases.withdrawal(b.policy,it,one,pick)
+            if not ids then return false end
+        end
+        local merge=cases.merge(b.policy,b,it,x,y,turned,#ids)
+        if merge or #ids<#it.ids then
+            if not merge and not layout.fits(b,request(it,x,y,turned,true),x,y,turned,false) then return false end
+            persist(node,b)
+            for _,id in ipairs(ids) do
+                local p=node.r.items[id]
+                p.x,p.y,p.rotated,p.manual=x,y,turned,true
+            end
+            reset(view)
+            return true
+        end
+    end
+    if not layout.move(b,it,x,y,turned,false) then return false end
+    persist(node,b)
+    return true
+end
+
+local magazine=access.magazine
+
+-- Use a single-ID projection for the loadout preflight. The source
+-- board must still identify the real full stack until the receipt.
+function outgoing(b,it,where,one,pick)
+    local ids,reason=cases.withdrawal(b.policy,it,one,pick)
+    if not ids then return nil,reason end
+    local ok,why=access.can_transfer({sec=it.sec,ids=ids,mag=it.mag,rig=false},where==true,true)
+    if ok then return ids end
+    return nil,why
+end
+
+local function placement(it,x,y,turned,where)
+    return {sec=it.sec,w=it.w,h=it.h,x=x,y=y,rotated=turned,hip=where=="hip" and gear.hip_key() or nil,rig=where==true,pocket=where=="pocket",manual=true}
+end
+
+local function context(s,path,node,items)
+    if not s then
+        s={hip_key=gear.hip_key(),pack=bag.slot(13),worn=gear.rig_id(),outfit=bag.slot(7),wrist_key=inventory_tetris_wrist.mark()}
+    end
+    return {expected=members(node.items),actor=members(items),player={},path=path,
+        hip_key=s.hip_key,pack=s.pack,worn=s.worn,outfit=s.outfit,wrist_key=s.wrist_key}
+end
+
+-- Only allocate storage after the entire batch has passed admission.
+local function queue(s,node,board,deposit,batch,ctx,source,original)
+    local link=ctx.path[#ctx.path]
+    -- Both local gestures ask for permission from the loot side. An
+    -- actor-to-stash check would charge the contents a second time.
+    local from=(ctx.public or not deposit) and ctx.path or ctx.from_path
+    local ok,why=remote.permit(from,deposit and not ctx.public and ctx.path,batch)
+    if not ok then return false,why end
+    -- A permission callback may close the menu or change partners.
+    for _,path in ipairs({ctx.path,ctx.from_path}) do
+        if path[1].source and not remote.root(path[1]) then return false,"Loot source changed." end
+    end
+    if ctx.public then
+        ctx.public=store.public_ref(ctx.path[1].source)
+        if not ctx.public then return false,"Loot source unavailable." end
+    end
+    if node.r and deposit then
+        -- An empty receipt during a rollback must not upgrade legacy cargo.
+        if node.r.count==0 and node.r.sec=="it_case_hip" then node.r.hip_version=1 end
+        persist(node,board)
+    elseif not node.r then
+        local ok,r=pcall(store.reference,link.kind,node.obj,true)
+        if not ok or not r then return false,"Could not create storage." end
+        node.r=r
+        link.key,link.box=r.key,r.box
+        -- An automatic deposit can initialize an already open empty case.
+        local view=find(link.id)
+        if view then
+            local leaf=view.path[#view.path]
+            if not leaf.key then leaf.key,leaf.box=r.key,r.box end
+        end
+        ctx.created=true
+    end
+    ctx.path=copy_path(ctx.path)
+    if not tx.cargo(node.r,deposit,batch,ctx,source and source.r,original) then return false,"Storage busy." end
+    if s then
+        s.review=nil
+        inventory_tetris_view.end_review(s)
+    end
+    invalidate(ctx)
+    return true
+end
+
+local function plan(link,node,b,req,items)
+    local policy=policy_for(b,req)
+    if policy then
+        return cases.plan(policy,b,req,node.r and node.r.weight or 0,items)
+    end
+    -- Section-grouped case stacks can contain distinct magazines or
+    -- damaged parts. Never import that grouping into ordinary storage.
+    local batch={}
+    -- Native loot stacks can contain incompatible item states.
+    -- Recheck after pickup as well as before it.
+    local separate=req.separate or (#req.ids>1 and inventory_tetris_profiles.individual(req.sec))
+    if req.loot_stack and not separate then
+        local signature
+        for _,id in ipairs(req.ids) do
+            local key=cases.stack_key(nil,items[id])
+            if not key or (signature and key~=signature) then separate=true break end
+            signature=key
+        end
+    end
+    if separate then
+        local single={stack_limit=1,max_weight=0,accepts=function() return true end}
+        local reason
+        batch,reason=cases.plan(single,b,req,0,items)
+        if not batch then return nil,reason end
+    else
+        local turned=req.rotated
+        local x,y
+        if req.automatic then
+            x,y=layout.vacancy(b,req,turned,false)
+        elseif layout.fits(b,req,req.x,req.y,turned,false) then
+            x,y=req.x,req.y
+        else return nil,"No room here." end
+        if not x and req.automatic and req.auto_rotate and req.w~=req.h then
+            turned=not turned
+            x,y=layout.vacancy(b,req,turned,false)
+        end
+        if not x then return nil,"No room in container." end
+        for _,id in ipairs(req.ids) do batch[id]=placement(req,x,y,turned,false) end
+    end
+    for _,p in pairs(batch) do
+        p.rig=link.kind=="rig"
+        if req.mag and p.rig then p.ready=true end
+    end
+    return batch
+end
+
+local function stable(cc,s,items,complete)
+    local gui=cc.owner
+    return s.live and (gui.mode=="inventory" or gui.mode=="loot") and not s.partial
+        and not cc.sorter and not cc.deferred and not gui.update_info and not gui.tg_info
+        and not bag.initializing(gui) and bag.current(s,items,complete)
+end
+
+local changed="Inventory changed. Try again."
+
+-- Both preflighted menu requests and confirmed native receipts use the
+-- same filters, stack planner, enclosing limits and destination ranking.
+local function file(cc,s,items,targets,it,loot,cfg,commit,wake)
+    if kind(it.sec) or inventory_tetris_ground.protected(it.sec) or store.guarded_stack(it,"automatic") then return false end
+    local mb=access.magazine(it.sec)
+    for _,id in ipairs(it.ids) do
+        local obj=loot.objects[id]
+        if not access.bound(id,it.sec) then return false,"waiting" end
+        if not store.storable(obj) or (not loot.received and items[id]) or locked(id) or store.record(id)
+            or (mb and mb.is_carried_mag(id)) or (cc and cc.owner.Cond_NotQuest
+                and not cc.owner:Cond_NotQuest(obj,loot.received and "actor_bag" or "npc_bag")) then
+            return false
+        end
+    end
+    local best,pending
+    for _,t in ipairs(targets) do
+        local policy=inventory_tetris_profiles.case(t.sec)
+        local mode,stamp=store.route(t.id,t.sec)
+        local path=t.path
+        local link=path[#path]
+        if stamp==t.stamp and policy.priority and not store.guarded_path(path,"automatic") and accepts(link,it.sec) then
+            local node,why=resolve(path,items,wake and t)
+            if not node then
+                if not why then pending=true end
+            elseif outer_limits(path,it.ids,loot.objects) then
+                local b=board_for(node,link)
+                local req=request(it,nil,nil,false,false,policy)
+                req.automatic,req.auto_rotate,req.mag=true,cfg.auto_rotate,it.mag
+                local batch=plan(link,node,b,req,loot.objects)
+                if batch then
+                    local match,merge=false,false
+                    for _,p in pairs(batch) do
+                        if b.cells[p.y] and b.cells[p.y][p.x] then merge=true end
+                    end
+                    for _,other in ipairs(b.items) do
+                        if other.sec==it.sec then match=true break end
+                    end
+                    local rank=(mode=="preferred" and 8 or 0)
+                        +(cfg.prefer_existing_stacks and merge and 4 or 0)
+                        +(cfg.prefer_matching_contents and match and 2 or 0)
+                        +(cfg.prefer_specialized and policy.specialized and 1 or 0)
+                    rank=rank*1001+policy.priority
+                    if not best or rank>best.rank or (rank==best.rank and t.id<best.target.id) then
+                        best={rank=rank,target=t,node=node,board=b,batch=batch,request=req}
+                    end
+                end
+            end
+        end
+    end
+    if not commit and pending and not loot.expired then return best and best.target or false,"waiting" end
+    if not best then return false end
+    if loot.received then commit=best.target end
+    if not commit then return best.target end
+    if commit~=best.target then return nil,changed end
+    local ctx=context(s,commit.path,best.node,items)
+    ctx.request=best.request
+    ctx.loot={source=loot.source,kind=loot.kind,route=commit.stamp,received=loot.received}
+    for _,id in ipairs(it.ids) do ctx.actor[id]=it.sec end
+    local ok,reason=queue(s,best.node,best.board,true,best.batch,ctx)
+    if not ok then return nil,reason end
+    return best.target
+end
+
+function file_loot(cc,s,targets,it,loot,cfg,commit,wake)
+    local items,complete=bag.snapshot()
+    if tx.busy() or access.magazine_busy() or not stable(cc,s,items,complete) then return nil,changed end
+    return file(cc,s,items,targets,it,loot,cfg,commit,wake)
+end
+
+-- A receipt can only move its exact ID out of the actor's ruck. Never
+-- infer a substitute from an ammo count, a cell leader or a section.
+function file_received(cc,s,p,cfg,wake,expired)
+    local items,complete=bag.snapshot()
+    if not complete or (cc and not stable(cc,s,items,complete)) then return false,"waiting" end
+    local id,sec=p.id,p.sec
+    local obj,se=items[id],alife_object(id)
+    if not obj or not se or se.parent_id~=db.actor:id() or se:section_name()~=sec
+        or obj:section()~=sec or not bag.loose(obj) or inventory_tetris_loot.requested(id) then return false end
+    if not p.targets then
+        p.targets=destinations(s,cfg,p.kind=="release",not s and items or nil)
+        for i=#p.targets,1,-1 do
+            local t=p.targets[i]
+            if p.marks[t.id]~=t.stamp then table.remove(p.targets,i) end
+        end
+    end
+    local w,h=bag.footprint(sec)
+    local it={sec=sec,ids={id},w=w,h=h,mag=SYS_GetParam(1,sec,"is_mag",false)}
+    local loot={received=true,kind=p.kind,source=p.source,objects={[id]=obj},expired=expired}
+    return file(cc,s,items,p.targets,it,loot,cfg,nil,wake)
+end
+
+local function live(w)
+    return w and views[w.view] and w.board and w.board==w.view.board
+end
+
+function windows_allowed(from,to)
+    local options=inventory_tetris_profiles.transfers_config()
+    if not options.enabled then return false,"Window transfers disabled." end
+    if from[1].id~=to[1].id then return true end
+    if depth(from,to[#to].id) or depth(to,from[#from].id) then
+        if not options.allow_nested then return false,"Nested transfers disabled." end
+    elseif not options.allow_siblings then return false,"Sibling transfers disabled." end
+    return true
+end
+
+-- A closed shell adds a link to the path under the pointer. An explicit
+-- grid drop uses that window's existing binding and the indicated cell.
+local function deposit(cc,s,d,target,to,commit,cfg,x,y,loot)
+    if tx.busy() or not db.actor:alive() then return false,"Storage busy." end
+    if access.magazine_busy() then return false,"Magazine action in progress." end
+    local from=d.origin or (s.window and s.window.drag==d and s.window or nil)
+    -- One synchronous destination list can share a manifest scan. No
+    -- object or cached result crosses into confirmation or a retry.
+    local scan=not commit and d.scan
+    local items,complete=scan and scan.items
+    if not items then
+        items,complete=bag.snapshot()
+        if not stable(cc,s,items,complete) then return false,changed end
+        if scan then scan.items=items end
+    end
+    if (from and not live(from)) or (to and not live(to)) then return false,changed end
+    local choice=d.choice
+    local preview=not commit and choice and (scan or true)
+    local src=from and current(from.view,items,preview)
+    if from and (not src or not src.r) then return false,changed end
+    local dest=to and (to==from and src or current(to.view,items,preview))
+    if to and not dest then return false,changed end
+    local it=d.item
+    local origin=from and from.board or s.board
+    if not loot and (origin.by_index[it.index]~=it or (not from and not it.ci)) then return false,changed end
+    local path,link,node,board
+    if choice and not to then
+        -- A chosen closed target can be several levels deep. Never turn
+        -- the ancestor into a fallback or open it as a new browser view.
+        path=copy_path(choice.path)
+        link=path[#path]
+        if locked(link.id) or link.id~=choice.id or not cfg.enabled or path[1].source
+            or (cfg.targets and not cfg.targets[link.kind]) or (not loot and
+            ((from and not cfg.from_container) or (#path>1 and not cfg.nested_targets))) then
+            return false,"Container unavailable."
+        end
+        if from then
+            local ok,reason=windows_allowed(from.view.path,path)
+            if not ok then return false,reason end
+        end
+    elseif target then
+        local b=to and to.board or s.board
+        local id=target.ids[1]
+        local native=loot and not to and target.public
+        if (not native and b.by_index[target.index]~=target) or (not to and not target.ci)
+            or target.excess or #target.ids~=1 or locked(id) or inventory_tetris_ground.protected(target.sec) then
+            return false,"Container unavailable."
+        end
+        link=identity(id,target.sec)
+        if not link then return false,changed end
+        if native then
+            local panel=cc.owner.CC.npc_bag
+            if not rawequal(panel.cell[panel.indx_id[id]],target.ci) or target.ci.ID~=id then return false,changed end
+            for other in pairs(target.ci.childs or {}) do
+                if type(other)=="number" and other~=id then return false,"Open the specific container first." end
+            end
+            link.source=remote.source(cc.owner,level.object_by_id(id))
+            if not link.source then return false,changed end
+        end
+        path=to and copy_path(to.view.path) or {}
+        path[#path+1]=link
+    else
+        if not to or from==to or (not d.quick and (not (from or loot) or not x or not y)) then return false,changed end
+        path,node,board=to.view.path,dest,to.board
+        link=path[#path]
+        if from then
+            local ok,reason=windows_allowed(from.view.path,path)
+            if not ok then return false,reason end
+        end
+    end
+    if choice and (store.guarded_path(path,"quick") or store.guarded_stack(it,"quick")
+        or (from and store.guarded_path(from.view.path,"quick"))) then return false,"Locked" end
+    if loot and ((cfg.targets and not cfg.targets[link.kind]) or (#path>1 and not cfg.nested_containers)) then
+        return false,"Loot destination disabled."
+    end
+    if not accepts(link,it.sec) then return false,"Item rejected by filter." end
+    local cargo=loot and loot.objects or from and src.items or items
+    local ids,why
+    if from then ids,why=outgoing(origin,it,false,d.shift,d.chosen)
+    else ids=selected(it,d.single or (d.shift and cfg.shift_one)) end
+    if not ids then return false,why end
+    for _,child_id in ipairs(ids) do
+        local obj=cargo[child_id]
+        if depth(path,child_id) or locked(child_id) or not obj or obj:section()~=it.sec then return false,changed end
+        if not store.storable(obj) then return false,"Item cannot survive offline storage." end
+        if not access.bound(child_id,it.sec) then return false,"Magazine data unavailable." end
+        local child=store.record(child_id)
+        if child and not inventory_tetris_packs.allowed_child(child) then return false,"Check nested storage." end
+        if loot then
+            if items[child_id] then return false,changed end
+            if #ids>1 and it.container then return false,"Move one container at a time." end
+        end
+        if not from and cc.owner.Cond_NotQuest and not cc.owner:Cond_NotQuest(obj,loot and "npc_bag" or "actor_bag") then
+            return false,"Protected item."
+        end
+    end
+    local from_path=from and copy_path(from.view.path) or nil
+    local same=loot and path[1].source
+    local ok,reason
+    if same then
+        if not loot.local_move or loot.source~=same.id or loot.kind~=same.kind then return false,changed end
+        ok,reason=remote.local_check(path,true,ids,cargo)
+    else
+        if loot and loot.local_move then return false,changed end
+        ok,reason=remote.check(from_path,path,ids,cargo,not commit and (scan or choice) or nil)
+    end
+    if not ok then return false,reason end
+    ok,reason=outer_limits(path,ids,cargo,from_path)
+    if not ok then return false,reason end
+    if choice and not to then
+        local err
+        node,err=resolve(path,items,choice.wake and choice,not commit and {readonly=true,nodes=scan and scan.nodes})
+        if not node then
+            if err then return false,changed end
+            return false,"Waiting for storage",true
+        end
+        board=board_for(node,link)
+    elseif target then
+        local err
+        node,err=resolve(path,items,d.probe)
+        if not node then
+            if err then return false,changed end
+            return false,"Waiting for storage. Try again.",true
+        end
+        board=board_for(node,link)
+    end
+    if choice then choice.used,choice.capacity=board.used,board.capacity end
+    local physical=loot and it or external(origin,it)
+    local req=request(physical,x,y,d.rotated,false,board.policy)
+    req.automatic,req.mag=target~=nil or d.quick==true,it.mag
+    req.auto_rotate=req.automatic and cfg.auto_rotate and (not d.quick or inventory_tetris_profiles.quick_config().auto_rotate)
+    -- Moving out of an inner rig into its enclosing case adds no mass.
+    req.already_inside=from_path and depth(from_path,link.id)~=nil
+    req.ids={}
+    for i,child_id in ipairs(ids) do req.ids[i]=child_id end
+    req.separate=#ids>1 and (it.mag or (origin.policy and origin.policy.stack_by=="section")) or false
+    req.loot_stack=loot and #ids>1 or nil
+    local batch,reason=plan(link,node,board,req,cargo)
+    if not batch then return false,reason end
+    if not commit then return true,nil,false,batch[ids[1]] end
+    local ctx=context(s,path,node,items)
+    ctx.request=req
+    if same then
+        ctx.public=true
+        ctx.binding={key=loot.key,box=loot.box}
+        return queue(s,node,board,true,batch,ctx)
+    elseif loot then
+        -- No player position exists yet. The ruck must gain exactly
+        -- these IDs before the normal cargo preflight may run.
+        ctx.loot={source=loot.source,kind=loot.kind,key=loot.key,box=loot.box}
+        for _,id in ipairs(ids) do ctx.actor[id]=it.sec end
+        return queue(s,node,board,true,batch,ctx)
+    elseif from then
+        persist(src,origin)
+        ctx.from_path,ctx.from_expected=from_path,members(src.items)
+        ctx.stack_key=it.stack_key
+        local original={}
+        for _,child_id in ipairs(ids) do original[child_id]=src.r.items[child_id] end
+        return queue(s,node,board,true,batch,ctx,src,original)
+    end
+    for _,child_id in ipairs(ids) do
+        ctx.player[child_id]=placement(it,it.x,it.y,it.rotated,layout.location(it))
+    end
+    return queue(s,node,board,true,batch,ctx)
+end
+
+-- A shortcut uses exactly the same planner, permissions and journal as a
+-- drop. It requests a vacancy in a verified open window without a mouse drag.
+function quick_deposit(cc,s,from,to,it,pick)
+    local cfg=inventory_tetris_profiles.quick_config()
+    local d={item=it,quick=true,origin=from,rotated=it.rotated,chosen=pick,
+        shift=from and cfg.use_shift_withdrawal,single=not from and cfg.player_quantity=="one"}
+    return deposit(cc,s,d,nil,to,true,cfg)
+end
+
+-- Menus and drag-and-drop share the same transaction planner. Rendering
+-- rows never sends a request, creates a locker or asks it to come online.
+function choose(cc,s,from,it,pick,target,commit,scan)
+    local cfg=inventory_tetris_profiles.quick_config()
+    local d={item=it,quick=true,origin=from,rotated=it.rotated,chosen=pick,choice=target,scan=scan,
+        shift=from and cfg.use_shift_withdrawal,single=not from and cfg.player_quantity=="one"}
+    return deposit(cc,s,d,nil,target.window,commit,target.window and cfg or inventory_tetris_profiles.deposits_config())
+end
+
+function verified(view,it,preview)
+    return view.board and view.board.by_index[it.index]==it and current(view,nil,preview)~=nil
+end
+
+function leave(d)
+    if d and d.probe then
+        store.release_user(d.probe)
+        d.probe=nil
+    end
+end
+
+local function probe(d,target)
+    local a=d.probe
+    if not a or a.target~=target then
+        leave(d)
+        a={target=target,link=identity(target.ids[1],target.sec)}
+        d.probe=a
+    end
+    local r=store.record(target.ids[1])
+    if a.stale or not a.link or (r and r.key)~=a.link.key or (r and r.box)~=a.link.box then
+        a.stale=true
+    end
+    return a
+end
+
+-- Only the source and the first ownership change differ from a normal
+-- deposit. No engine objects from loot.objects enter the journal.
+function from_loot(cc,s,d,aim,loot,commit)
+    local cfg=loot.local_move and inventory_tetris_profiles.same_source_config() or inventory_tetris_profiles.loot_config()
+    if d.choice and not aim.window then
+        if not cfg.closed_containers then return false,"Closed targets disabled." end
+    elseif aim.shell then
+        if not cfg.closed_containers then return false,"Closed targets disabled." end
+        if probe(d,aim.shell).stale then return false,changed end
+    else
+        leave(d)
+        if not cfg.open_containers then return false,"Open targets disabled." end
+    end
+    return deposit(cc,s,d,aim.shell,aim.window,commit,cfg,aim.x,aim.y,loot)
+end
+
+-- A recognized shell owns the gesture even on refusal. A failed
+-- deposit must never fall through to a swap or a ground drop.
+function direct(cc,s,d,target,inside,commit,window)
+    local cfg=inventory_tetris_profiles.deposits_config()
+    if not cfg.enabled or cc.owner.holding_ctrl or s.partial
+        or (cc.owner.mode~="inventory" and cc.owner.mode~="loot")
+        or not target or target==d.item or not target.container or not cfg.targets[kind(target.sec)]
+        or (inside and not cfg.nested_targets) or (s.window and s.window.drag==d and not cfg.from_container) then
+        leave(d)
+        return false
+    end
+    local now=time_global()
+    local a=probe(d,target)
+    if commit or a.rotated~=d.rotated or not a.next_check or now>=a.next_check then
+        if a.stale then
+            a.ok,a.reason,a.pending=false,changed,false
+        else
+            a.ok,a.reason,a.pending=deposit(cc,s,d,target,inside and (window or s.window) or nil,commit,cfg)
+        end
+        a.rotated,a.next_check=d.rotated,now+150
+    end
+    if commit then
+        leave(d)
+        if not a.ok and cfg.show_rejection_reason then access.notice(a.reason or "Deposit refused.") end
+    end
+    return true,a.ok,a.pending,cfg.show_rejection_reason and a.reason or nil
+end
+
+function between(cc,s,d,to,x,y,commit)
+    if not s.window or s.window.drag~=d or not live(to) or to==s.window then return false,changed end
+    local now=time_global()
+    local a=d.preview
+    if not commit and a and a.board==to.board and a.x==x and a.y==y
+        and a.rotated==d.rotated and now<a.expiry then return a.ok,a.why,a.first end
+    local ok,why,_,first=deposit(cc,s,d,nil,to,commit,inventory_tetris_profiles.deposits_config(),x,y)
+    if not commit then
+        d.preview={board=to.board,x=x,y=y,rotated=d.rotated,expiry=now+150,ok=ok,why=why,first=first}
+    end
+    return ok,why,first
+end
+
+-- The player's board and the detached board are separate namespaces.
+-- Recheck both before allocating a locker or requesting any handover.
+function transfer(cc,s,view,it,deposit,x,y,turned,where,one,pick,preview)
+    if access.magazine_busy() then return false,"Magazine action in progress." end
+    local gui=cc.owner
+    local node,items=current(view,nil,preview)
+    if not node or not stable(cc,s,items,true) then return false,changed end
+    local source=deposit and s.board or view.board
+    local dest=deposit and view.board or s.board
+    if deposit and where~=false then return false end
+    if not deposit and (not node.r or (where~=true and where~=false and where~="pocket" and where~="hip")) then return false end
+    if source.by_index[it.index]~=it then return false end
+    if locked(it.ids[1]) then return false,"Close this container first." end
+    local physical=deposit and it or external(source,it)
+    local policy=deposit and policy_for(dest,it)
+    if not policy and not layout.fits(dest,physical,x,y,turned,where) then
+        local merge=not deposit and cases.stack_target(dest,physical,x,y,where)
+        if not merge or not merge.ci or x~=merge.x or y~=merge.y then return false end
+        turned=merge.rotated
+    end
+    local ids,reason
+    if deposit then
+        if not accepts_item(view,it) then return false,"That item cannot go in here." end
+        ids=selected(it,one)
+        local ok,why=outer_limits(view.path,ids,items)
+        if not ok then return false,why end
+        for _,id in ipairs(ids) do
+            if not access.bound(id,it.sec) then return false,"Magazine data unavailable." end
+        end
+    else
+        ids,reason=outgoing(source,it,where,one,pick)
+        if not ids then return false,reason end
+        if where=="hip" then
+            local ok,why=inventory_tetris_hip.allows(physical,ids,x,y,turned,s.hip_key,node.items)
+            if not ok then return false,why end
+        end
+    end
+    local allowed,why=remote.check(not deposit and view.path,deposit and view.path,ids,deposit and items or node.items)
+    if not allowed then return false,why end
+    local link=view.path[#view.path]
+    local ctx=context(s,view.path,node,items)
+    local batch={}
+    if not deposit and source.policy and #ids>1 then ctx.stack_key=it.stack_key end
+    if policy then
+        ctx.request=request(it,x,y,turned,one,dest.policy)
+        batch,reason=cases.plan(policy,dest,ctx.request,node.r and node.r.weight or 0,items)
+        if not batch then return false,reason end
+    end
+    for _,id in ipairs(ids) do
+        local child=store.record(id)
+        if child and not inventory_tetris_packs.allowed_child(child) then return false end
+        if deposit then
+            if not items[id] or (gui.Cond_NotQuest and not gui:Cond_NotQuest(items[id],"actor_bag")) then return false end
+            ctx.player[id]=placement(it,it.x,it.y,it.rotated,layout.location(it))
+            if not batch[id] then batch[id]=placement(it,x,y,turned,link.kind=="rig") end
+            if it.mag and link.kind=="rig" then batch[id].ready=true end
+        else
+            ctx.player[id]=placement(physical,x,y,turned,where)
+        end
+    end
+    if preview then return true end
+    if not deposit then
+        persist(node,view.board)
+        for _,id in ipairs(ids) do batch[id]=node.r.items[id] end
+    end
+    return queue(s,node,view.board,deposit,batch,ctx)
+end
+
+-- Unpack to the original loose list. There is no player placement or
+-- equipment action associated with this withdrawal.
+function unpack_loot(cc,s,w,d,commit)
+    if not live(w) or w.drag~=d or access.magazine_busy() then return false,changed end
+    local node,items=current(w.view)
+    if not node or not node.r or not stable(cc,s,items,true) then return false,changed end
+    local it,b=d.item,w.board
+    if b.by_index[it.index]~=it then return false,changed end
+    local ids,reason=outgoing(b,it,false,d.shift,d.chosen)
+    if not ids then return false,reason end
+    local path=w.view.path
+    local ok,why=remote.local_check(path,false,ids,node.items)
+    if not ok then return false,why end
+    local child=store.record(ids[1])
+    if child and (#ids>1 or not inventory_tetris_packs.allowed_child(child)) then return false,"Check nested storage." end
+    if not commit then return true end
+    local ctx=context(s,path,node,items)
+    ctx.public=true
+    ctx.binding={key=child and child.key,box=child and child.box}
+    if b.policy and #ids>1 then ctx.stack_key=it.stack_key end
+    persist(node,b)
+    local batch={}
+    for _,id in ipairs(ids) do batch[id]=node.r.items[id] end
+    return queue(s,node,b,false,batch,ctx)
+end
+
+local function validate(j,items,node,src,loose)
+    local ctx=j.context
+    local link=ctx.path[#ctx.path]
+    if ctx.loot and ctx.loot.route then
+        local _,stamp=store.route(link.id,link.sec)
+        assert(stamp==ctx.loot.route,"automatic destination changed")
+    end
+    assert(bag.same(ctx.expected,node.items) and store.reconcile(node.r,node.items),"container changed")
+    local cargo=ctx.public and loose or items
+    if src then
+        assert(bag.same(ctx.from_expected,src.items) and store.reconcile(src.r,src.items),"source changed")
+        cargo=src.items
+        assert(resolve(ctx.from_path,items,false,{changing=true}),"source path changed")
+    end
+    if #ctx.path>1 then
+        assert(resolve(ctx.path,items,false,{changing=true}),"outer container changed")
+    end
+    assert(bag.equipment_matches(ctx) and bag.same(ctx.actor,items),"inventory changed")
+    if ctx.path[1].source or (ctx.from_path and ctx.from_path[1].source) then
+        local ids={}
+        for id in pairs(j.old and j.outgoing or j.incoming) do ids[#ids+1]=id end
+        if ctx.public then
+            assert(remote.local_check(ctx.path,j.old~=nil,ids,j.old and cargo or node.items))
+            for _,id in ipairs(ids) do
+                local child=store.record(id)
+                assert(not items[id] and (child and child.key)==ctx.binding.key
+                    and (child and child.box)==ctx.binding.box,"local cargo changed")
+            end
+        else
+            assert(remote.check(not j.old and ctx.path or ctx.from_path,j.old and ctx.path,ids,j.old and cargo or node.items))
+        end
+    end
+    if j.old and #ctx.path>1 then
+        local ids={}
+        for id in pairs(j.outgoing) do ids[#ids+1]=id end
+        assert(outer_limits(ctx.path,ids,cargo,ctx.from_path))
+    end
+    for id,p in pairs(j.incoming) do
+        if not src and not ctx.public and ctx.player[id].rig and magazine(p.sec) then
+            local ok,reason=access.can_transfer({sec=p.sec,ids={id},rig=false},true,true)
+            assert(ok,reason)
+        end
+    end
+    if j.new and not src and not ctx.public and ctx.hip_key then
+        local ids,first={}
+        for id,p in pairs(ctx.player) do
+            if p.hip then ids[#ids+1]=id;first=p end
+        end
+        if first then assert(inventory_tetris_hip.allows(first,ids,first.x,first.y,first.rotated,ctx.hip_key,node.items)) end
+    end
+    if ctx.stack_key then
+        local policy=inventory_tetris_profiles.case(src and src.r.sec or link.sec)
+        for id in pairs(j.incoming) do
+            assert(cases.stack_key(policy,(src or node).items[id])==ctx.stack_key,"stored stack changed")
+        end
+    end
+    if j.old and ctx.request then
+        -- A delayed locker wake can outlast the preview. Recompute from
+        -- live weights, contents and stack state before sending any ID.
+        local b=board_for(node,link)
+        local batch,reason=plan(link,node,b,ctx.request,cargo)
+        assert(batch,reason)
+        for id,p in pairs(j.outgoing) do
+            local a=batch[id]
+            assert(a and a.x==p.x and a.y==p.y and a.rotated==p.rotated,"case placement changed")
+        end
+    end
+    for id,p in pairs(j.outgoing) do
+        assert(accepts(link,p.sec) and not node.items[id] and not gear.equipped(id),"invalid cargo")
+        local mb=magazine(p.sec)
+        if ctx.loot then
+            assert(bag.loose(items[id]) and not (mb and mb.is_carried_mag(id)),"loot became equipped")
+            local child=store.record(id)
+            assert((child and child.key)==ctx.loot.key and (child and child.box)==ctx.loot.box,
+                "looted container binding changed")
+        elseif mb and not src and not ctx.public then ctx.player[id].ready=not not mb.is_carried_mag(id) end
+    end
+end
+
+local function before_store(j)
+    for id,p in pairs(j.context.player) do
+        if p.ready then
+            local mb=magazine(p.sec)
+            mb.toggle_carried_mag(id)
+            assert(not mb.is_carried_mag(id),"magazine is busy")
+        end
+    end
+end
+
+-- Only commit a rig withdrawal after the native binder actually
+-- accepted that ID. A changed loadout must return it to its own locker.
+local function confirm(j,items)
+    for id,p in pairs(j.context.player) do
+        local mb=magazine(p.sec)
+        if mb then
+            assert(bag.equipment_matches(j.context) and items[id] and bag.loose(items[id]),"magazine destination changed")
+            assert(access.bound(id,p.sec) and not access.magazine_busy(),"magazine unavailable")
+            if p.rig and not mb.is_carried_mag(id) then
+                assert(not mb.room_in_pouch or mb.room_in_pouch(id),"magazine loadout unavailable")
+                mb.toggle_carried_mag(id)
+            end
+            assert((not not mb.is_carried_mag(id))==p.rig,"magazine loadout refused transfer")
+        end
+    end
+end
+
+local function undo(j)
+    if not j.new then return end
+    for id,p in pairs(j.context.player) do
+        local mb=magazine(p.sec)
+        if mb and mb.is_carried_mag(id) then mb.toggle_carried_mag(id) end
+    end
+end
+
+local function restore_actor(j)
+    local ctx=j.context
+    local saved=places()
+    if ctx.loot then
+        -- A previous stay in the ruck must not grant an incoming ID
+        -- a stale rig or pocket position, including after compensation.
+        for id in pairs(j.outgoing) do saved[id]=nil end
+    end
+    local same_gear=bag.equipment_matches(ctx)
+    for id,p in pairs(ctx.player) do
+        local obj=level.object_by_id(id)
+        saved[id]=nil
+        if bag.loose(obj) and obj:section()==p.sec and same_gear then
+            local mb=magazine(p.sec)
+            if mb and p.rig and (not j.old or p.ready) and not mb.is_carried_mag(id) then
+                if not mb.room_in_pouch or mb.room_in_pouch(id) then mb.toggle_carried_mag(id) end
+                if not mb.is_carried_mag(id) then p.rig=false end
+            end
+            p.ready=nil
+            saved[id]=p
+        end
+    end
+    rebind()
+end
+
+local function refresh_path(path)
+    -- The transfer service has reconciled the leaf. Recompute the mass
+    -- up the chain, including the newly updated nested container once.
+    local connected=true
+    for i=#path-1,1,-1 do
+        local link=path[i]
+        local r=store.record(link.id)
+        local box=connected and r and link.key==r.key and link.box==r.box and store.valid(r) and store.inventory(r)
+        connected=box and store.reconcile(r,store.children(box))
+        release(link)
+    end
+end
+
+local function finish(j,outcome)
+    local ctx=j.context
+    if ctx.public then
+        local gui=ui_inventory and ui_inventory.GUI
+        local panel=gui and gui.CC and gui.CC.npc_bag
+        if panel and gui.npc_id==ctx.public.id and panel.inv_sections then panel.inv_sections.dirty=true end
+    end
+    if (j.started or ctx.loot) and not ctx.from_path and not ctx.public then restore_actor(j) end
+    refresh_path(ctx.path)
+    if ctx.from_path then refresh_path(ctx.from_path) end
+    local empty=outcome=="commit" and j.new
+    -- A refused native pickup can leave an unused, newly allocated
+    -- locker. Once private delivery starts even a late event needs it.
+    if (ctx.created or (ctx.loot and ctx.loot.created)) and not j.started then empty=j.old end
+    if empty then
+        local r=store.record(empty.id)
+        if r and r.key==empty.key and r.box==empty.box and r.count==0 and store.valid(r) then
+            -- A verified empty shell is again usable as a normal stash.
+            -- Detach before retire triggers the box unregister callback.
+            local view=find(r.id)
+            local leaf=view and view.path[#view.path]
+            local detach=leaf and leaf.key==r.key
+            if detach then leaf.key,leaf.box=nil,nil end
+            if not store.retire(r) and detach then leaf.key,leaf.box=r.key,r.box end
+        end
+    end
+    invalidate(ctx)
+end
+
+function start(get,bind)
+    places,rebind=get,bind
+    tx.register("cargo",{validate=validate,before_store=before_store,confirm=confirm,undo=undo,finish=finish,
+        resolve=function(j,items,wake)
+            local ctx=j.context
+            local source
+            if ctx.from_path then
+                source=resolve(ctx.from_path,items,wake,{changing=true,skip=j.old.id,settling=j.started})
+                if not source or not source.r or source.r.key~=j.new.key then return end
+            end
+            -- When moving into a child of the source, its parent is
+            -- also in flight. Do not advance that manifest early.
+            local leaf=resolve(ctx.path,items,wake,{changing=true,skip=source and source.r.id,settling=j.started})
+            return leaf,source
+        end})
+    RegisterScriptCallback("load_state",function() views={} end)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if not se then return end
+        for view in pairs(views) do
+            for _,link in ipairs(view.path) do
+                if link.id==se.id or link.box==se.id or (link.source and link.source.id==se.id) then close(view) break end
+            end
+            if view.members and view.members[se.id] then reset(view) end
+        end
+    end)
+end

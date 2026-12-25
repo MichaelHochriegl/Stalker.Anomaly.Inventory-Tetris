@@ -1,0 +1,238 @@
+-- Priler creates the ejected object before consuming the replacement.
+-- Keep the exact ejection receipt across both callbacks. Never locate a
+-- magazine by section, re-create it, or move an unrelated ruck item.
+local access=inventory_tetris_access
+local job,frame,staged,deadline
+local refresh
+
+function pending() return job~=nil end
+
+local function clear()
+    job,deadline=nil,nil
+    if refresh then refresh() end
+end
+
+local function owned_weapon(id)
+    local obj=level.object_by_id(id)
+    local owner=obj and obj:parent()
+    return owner and db.actor and owner:id()==db.actor:id()
+end
+
+local function begin(r,source)
+    if job or not source or not access.enabled("reloads") or inventory_tetris_transfer.busy() then return end
+    r.source=source
+    r.rig=inventory_tetris_equipment.rig_id()
+    if not r.rig then return end
+    -- Freeze the selected mode for this swap, including a mid-reload save.
+    if access.enabled("require_mag_space") then
+        r.reserved=access.mag_reservations()
+    else
+        r.origin=access.mag_origin(source)
+    end
+    r.managed=true
+    job=r
+end
+
+-- The object is Priler's original creation. The payload is exactly the
+-- stack after chamber retention. Binding it must precede any drop.
+local function bind(m,r)
+    if not r.data then return end
+    r.data.is_weapon=false
+    m.set_mag_data(r.id,r.data)
+    r.data=nil
+end
+
+local function finish(m,r)
+    local id=r.id
+    local obj=level.object_by_id(id)
+    local se=alife_object and alife_object(id)
+    if alife_object and not se then return end
+    if se and se:section_name()~=r.sec then return clear() end
+    if se and se.parent_id~=db.actor:id() then return end
+    if not obj then return end
+    if obj:section()~=r.sec then return clear() end
+    if not inventory_tetris_inventory.loose(obj) then return end
+    if r.data then
+        -- A load or interruption can cancel a zero-delay timer. Refuse
+        -- to overwrite any different, populated record on recovery.
+        local old=m.get_mag_data(id)
+        if old and (old.section~=r.sec or old.is_weapon or not old.loaded or #old.loaded>0) then
+            access.notice("Check the ejected magazine. Its load changed.")
+            return clear()
+        end
+        bind(m,r)
+    end
+    if not access.magazine(r.sec) or not access.bound(id,r.sec) then return end
+    if not access.enabled("reloads") or r.rig~=inventory_tetris_equipment.rig_id() then return clear() end
+    if inventory_tetris_transfer.busy() then return end
+    -- Legacy returns can reuse the replacement's cells only after removal.
+    if not r.reserved and r.consumed and not r.released and level.object_by_id(r.source) then return end
+    local p,reason=access.mag_position(obj,r.origin,true,r.reserved)
+    if p then
+        if access.place_mag(obj,p) then return clear() end
+        return -- binder temporarily unavailable, ejected item still owned
+    end
+    if reason~="full" then return end
+    local mb=access.magazine(r.sec)
+    if not mb then return end
+    if mb.is_carried_mag(id) then mb.toggle_carried_mag(id) end
+    if mb.is_carried_mag(id) then return end
+    local cfg=inventory_tetris_profiles.return_config()
+    local drop=cfg.drop_if_full and not inventory_tetris_ground.protected(r.sec)
+        and not inventory_tetris_storage.guarded(id,"drop") and not inventory_tetris_storage.guarded(id,"overflow")
+    clear() -- no second request if drop_item delivers its callback late
+    if drop then
+        db.actor:drop_item(obj)
+        access.notice("Rig full. Ejected magazine dropped.")
+    else
+        access.notice("Rig full. Ejected magazine kept in inventory.")
+    end
+end
+
+local function tick(m)
+    staged=nil
+    if not db.actor or not job then return end
+    if m.action_in_progress and m.action_in_progress() then return end
+    local now=time_global()
+    deadline=deadline or now+inventory_tetris_profiles.safety_config().transfer_timeout_ms
+    if now>=deadline then
+        access.notice("Could not verify the magazine return. Check your inventory.")
+        return clear()
+    end
+    finish(m,job)
+end
+
+local function valid_id(id)
+    return type(id)=="number" and id>=1 and id<65535 and id==math.floor(id)
+end
+
+local function valid_receipt(r)
+    if type(r)~="table" or not r.managed or not valid_id(r.id) or not valid_id(r.source)
+        or not valid_id(r.weapon) or not valid_id(r.rig) or r.id==r.source or r.id==r.rig
+        or r.id==r.weapon or type(r.sec)~="string" then return false end
+    if r.reserved~=nil then
+        if type(r.reserved)~="table" then return false end
+        for y,row in pairs(r.reserved) do
+            if not valid_id(y) or type(row)~="table" then return false end
+            for x,used in pairs(row) do
+                if not valid_id(x) or used~=true then return false end
+            end
+        end
+    end
+    local p=r.origin
+    if p and (type(p)~="table" or not valid_id(p.x) or not valid_id(p.y)) then return false end
+    return not r.data or (type(r.data)=="table" and r.data.section==r.sec and type(r.data.loaded)=="table")
+end
+
+-- Register before the very first load_state. Priler hooks are installed
+-- later, on the first actor update, after the optional add-ons have loaded.
+function start(invalidate)
+    refresh=invalidate
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if job and se then
+            if se.id==job.id then clear()
+            elseif se.id==job.source then job.released=true end
+        end
+    end)
+    RegisterScriptCallback("actor_on_item_drop",function(obj)
+        if job and obj and obj:id()==job.id then clear() end
+    end)
+    RegisterScriptCallback("save_state",function(data)
+        if job then
+            -- Do not save an animation or a reference to an engine object.
+            local r={}
+            for k,v in pairs(job) do r[k]=v end
+            data.inventory_tetris_ejection=r
+        else data.inventory_tetris_ejection=nil end
+    end)
+    RegisterScriptCallback("load_state",function(data)
+        frame,staged,job,deadline=nil,nil,nil,nil
+        local r=data and data.inventory_tetris_ejection
+        if valid_receipt(r) then job=r end
+    end)
+end
+
+function install(m)
+    if not (m and m.delay_load_weapon and m.load_weapon and m.create_time_event
+        and m.timer_eject_magazine and m.retain_magazine and m.set_mag_data and m.get_mag_data) then
+        job=nil
+        return
+    end
+    local delay,load,schedule,retain=m.delay_load_weapon,m.load_weapon,m.create_time_event,m.retain_magazine
+    m.delay_load_weapon=function(id,mag,...)
+        local before=frame
+        frame=mag and access.enabled("reloads") and {weapon=id,mag=mag}
+        local ok,done=pcall(delay,id,mag,...)
+        frame=before
+        if not ok then error(done) end
+        return done
+    end
+    -- The ammo-type wheel ejects first, then schedules the swap using
+    -- its own saved copy of create_time_event. Claim that same-frame
+    -- receipt before the zero-delay ejection callback can run.
+    local function scheduled_swap(name,fn,weapon,mag)
+        if staged and fn==m.delay_load_weapon and staged.weapon==weapon and mag
+            and name=="delay_weapon"..weapon then
+            begin(staged,mag:id())
+            staged=nil
+        end
+    end
+    local patch=rawget(_G,"mags_patches")
+    local wheel=patch and patch.create_time_event
+    if type(wheel)=="function" then
+        patch.create_time_event=function(group,name,time,fn,...)
+            if staged then scheduled_swap(name,fn,...) end
+            return wheel(group,name,time,fn,...)
+        end
+    end
+    -- Capture only the native timer and ID pair for an actor weapon.
+    -- Manual unloads and NPC ejections retain their original callback.
+    m.create_time_event=function(group,name,time,fn,...)
+        if staged then scheduled_swap(name,fn,...) end
+        if fn==m.timer_eject_magazine and access.enabled("reloads") and not job then
+            local weapon,id,data=...
+            if valid_id(weapon) and name=="timer_eject_"..weapon and valid_id(id)
+                and type(data)=="table" and type(data.loaded)=="table" and type(data.section)=="string"
+                and access.magazine(data.section) and owned_weapon(weapon) then
+                local r={weapon=weapon,id=id,sec=data.section,data=data}
+                if frame and frame.weapon==weapon then begin(r,frame.mag:id())
+                else staged=r end
+                local function receipt(who,item,payload)
+                    if staged==r then staged=nil end
+                    if not r.managed then return fn(who,item,payload) end
+                    if job==r then bind(m,r) end
+                    return true
+                end
+                return schedule(group,name,time,receipt,...)
+            end
+        end
+        return schedule(group,name,time,fn,...)
+    end
+    m.load_weapon=function(weapon,mag,...)
+        -- Dragging onto an inactive weapon calls eject + load immediately.
+        if staged and weapon and staged.weapon==weapon:id() and mag then
+            begin(staged,mag:id())
+            staged=nil
+        end
+        local r=job
+        local match=r and weapon and r.weapon==weapon:id() and mag and r.source==mag:id()
+        if match and r.reserved then
+            -- Priler consumes the incoming object inside load_weapon. Stow
+            -- or drop the outgoing one first when its receipt is available.
+            -- If the client or binder is late, tick retries with the same
+            -- reservations, without delaying or replaying the native load.
+            if frame then frame.ejected=r.id end
+            finish(m,r)
+        end
+        local result=load(weapon,mag,...)
+        if match and job==r and not m.get_mag_data(r.source) then r.consumed=true end
+        return result
+    end
+    m.retain_magazine=function(id,...)
+        -- Prevent the delayed three-hands branch from toggling a second
+        -- time, independently of Priler's empty-magazine threshold.
+        if (job and job.id==id) or (frame and frame.ejected==id) then return false end
+        return retain(id,...)
+    end
+    RegisterScriptCallback("actor_on_update",function() tick(m) end)
+end

@@ -1,0 +1,338 @@
+-- Adapter between active grid membership, the portable storage service
+-- and the optional magazine binder. No copies of gameplay item data.
+local gear=inventory_tetris_equipment
+local pouches=inventory_tetris_pouches
+local storage=inventory_tetris_storage
+local transfer=inventory_tetris_transfer
+local access=inventory_tetris_access
+local get_places,rebind
+local remote=inventory_tetris_external
+local function slot_enabled()
+    local cfg=inventory_tetris_profiles.loot_config()
+    return cfg.enabled and cfg.rig_slot_transfers
+end
+
+-- Permission is scoped to the one native call for a preflighted rig.
+-- Ordinary Move All and inventory shortcuts still cannot send worn gear.
+local dispatch
+function consume_dispatch(gui,id)
+    if dispatch and dispatch.gui==gui and dispatch.id==id and gui.npc_id==dispatch.owner then
+        dispatch=nil
+        return true
+    end
+end
+
+local function partner(src)
+    local gui=ui_inventory.GUI
+    if not (gui and gui:IsShown() and slot_enabled() and storage.public_matches(src)) then return end
+    local kind,npc,key=remote.classify(gui,src.id)
+    if kind==src.kind and key==src.key and npc and npc:section()==src.sec then return gui end
+end
+
+local function deposit(j)
+    local c,link=j.context,j.old
+    local gui=partner(c.source)
+    local obj=storage.host(link)
+    local r=storage.record(link.id)
+    assert(not j.cancelled and gui and obj and gear.rig_id()==link.id,"stash changed")
+    assert(not link.box or (r and r.box==link.box and storage.intact(r,nil,true)),"rig storage changed")
+    -- The weight now includes every stowed item and mounted pouch.
+    storage.item_weight(obj)
+    assert(remote.check(nil,{{source=c.source}},{link.id}))
+    c.sent=true
+    dispatch={gui=gui,id=link.id,owner=c.source.id}
+    local ok,result=pcall(gui.Action_Move,gui,obj,"actor_bag")
+    dispatch=nil
+    if ok and result==false then
+        c.sent=nil
+        error("rig deposit refused")
+    end
+    -- A callback can throw after transfer_item. From here on only check
+    -- the receipt. Never send twice or pull contents out of a moving rig.
+    if not ok then printf("[Inventory Tetris] Rig deposit callback interrupted (%s)",tostring(result)) end
+    return false
+end
+
+local function received(j)
+    local link,src=j.old,j.context.source
+    local npc,list=remote.public_inventory(src)
+    if not npc or not storage.host(link) then return false end
+    local bag,stable=inventory_tetris_inventory.snapshot()
+    return stable and transfer.delivered({[link.id]=link},list,npc,bag)
+end
+
+function container(sec)
+    return inventory_tetris_containers.kind(sec)~=nil
+end
+
+local function restricted(sec)
+    return container(sec) or inventory_tetris_ground.protected(sec)
+end
+
+local magazine=access.magazine
+
+local function carry(id,p,value)
+    local mb=magazine(p.sec)
+    if not mb then return true end
+    if (not not mb.is_carried_mag(id))~=value then mb.toggle_carried_mag(id) end
+    return (not not mb.is_carried_mag(id))==value
+end
+
+local function validate(j,bag,packed)
+    assert(gear.rig_id()==(j.old and j.old.id),"rig changed")
+    local incoming,outgoing=pouches.mounts(j.incoming),pouches.mounts(j.outgoing)
+    assert(incoming and outgoing,"pouch identity changed")
+    if next(incoming) then assert(pouches.audit(j.new.sec,j.incoming)) end
+    if next(outgoing) then assert(pouches.audit(j.old.sec,j.outgoing)) end
+    if next(incoming) or next(outgoing) then j.pending_mount={} end
+    for id,p in pairs(j.outgoing) do
+        assert((p.mount and gear.mounted(id) or not restricted(p.sec)) and not packed[id],"invalid rig contents")
+        local mb=magazine(p.sec)
+        if mb then p.ready=not not mb.is_carried_mag(id) end
+    end
+    for id,p in pairs(j.incoming) do
+        assert(not bag[id] and (not container(p.sec) or (p.mount and not storage.record(id))),"nested container")
+    end
+end
+
+local function before_store(j)
+    for id,p in pairs(j.outgoing) do
+        if p.ready then assert(carry(id,p,false),"magazine is busy") end
+    end
+end
+
+-- Verify restored positions and native magazine binding while both
+-- lockers still exist, so a rejected loadout can be compensated.
+local function confirm(j)
+    if j.context and j.context.source and j.old then return deposit(j) end
+    for id,p in pairs(j.incoming) do
+        if p.ready and magazine(p.sec) then
+            if not j.fitting then
+                local obj=storage.host(j.new)
+                assert(obj and not access.magazine_busy(),"rig unavailable")
+                j.fitting=true
+                assert(gear.wear(obj,pouches.mounts(j.incoming)),"rig changed")
+            end
+            local profile=select(4,gear.current())
+            assert(profile and p.w and inventory_tetris_layout.inside(profile,p,p.x,p.y,p.rotated)
+                and access.bound(id,p.sec) and carry(id,p,true),"rig refused magazine")
+        end
+    end
+    return true
+end
+
+local function undo(j)
+    if not j.fitting then return end
+    for id,p in pairs(j.incoming) do
+        if p.ready then assert(carry(id,p,false),"magazine is busy") end
+    end
+    gear.wear(j.old and storage.host(j.old) or nil,pouches.mounts(j.outgoing))
+    j.fitting=nil
+end
+
+local function restore(batch,places)
+    local profile=select(4,gear.current())
+    local refused=false
+    for id,p in pairs(batch) do
+        local obj=level.object_by_id(id)
+        if not p.mount and inventory_tetris_inventory.loose(obj) and obj:section()==p.sec then
+            local ok=true
+            if p.ready then
+                ok=profile and p.w and inventory_tetris_layout.inside(profile,p,p.x,p.y,p.rotated) and carry(id,p,true)
+            end
+            if ok and p.w then
+                p.rig,p.pocket,p.ready=true,false,nil
+                places[id]=p
+            else
+                -- New or rejected items are physical ruck items. The
+                -- next rebuild gives them ordinary backpack placement.
+                places[id]=nil
+                refused=true
+            end
+        end
+    end
+    if refused then access.diagnostic("Check loose items. Some contents could not return to the rig.") end
+end
+
+local function finish(j,outcome)
+    if not j.started then return end
+    local places=get_places()
+    for id in pairs(j.outgoing) do places[id]=nil end
+    for id in pairs(j.incoming) do places[id]=nil end
+    local link
+    if outcome=="commit" then link=j.new
+    elseif outcome=="rollback" then link=j.old end
+    local obj=link and storage.host(link)
+    local batch=outcome=="commit" and j.incoming or j.outgoing
+    local mounts=pouches.mounts(batch)
+    if (link and not obj) or not mounts or (not j.fitting and not gear.wear(obj,mounts)) then
+        gear.wear(nil)
+        access.diagnostic("Equipment changed. Check loose items.")
+    elseif obj then
+        places[link.id]=nil
+        restore(batch,places)
+    end
+    if outcome=="commit" and j.old and j.context and j.context.destination then
+        places[j.old.id]=j.context.destination
+    end
+    rebind()
+end
+
+local function ready(cc,s,bag,stable)
+    return not (s.partial or s.staged or s.syncing or cc.owner.update_info or cc.owner.tg_info
+        or cc.sorter or cc.deferred or inventory_tetris_inventory.initializing(cc.owner)
+        or not inventory_tetris_inventory.current(s,bag,stable))
+end
+
+-- A native pickup goes straight into the rig exchange. The transfer
+-- waits for the real ruck receipt before accessing any private children.
+function pickup(cc,s,obj)
+    if not slot_enabled() or gear.saved() or not gear.is_rig(obj:section())
+        or transfer.busy() or inventory_tetris_containers.opened() or access.wait_for_magazine()
+        or not ready(cc,s,inventory_tetris_inventory.snapshot()) then return false end
+    local src=remote.source(cc.owner,obj)
+    local id=obj:id()
+    local r=storage.record(id)
+    if not src or (r and (r.arrivals or r.forward or r.awaiting or not storage.intact(r,nil,true))) then return false end
+    local path={{source=src}}
+    if not remote.check(path,nil,{id}) or not remote.permit(path,nil,{[id]={sec=obj:section()}}) then return false end
+    if not remote.root({source=src,id=id,sec=obj:section()}) or gear.saved()
+        or not ready(cc,s,inventory_tetris_inventory.snapshot()) then return false end
+    local source=storage.public_ref(src)
+    if not source then return false end
+    inventory_tetris_pickups.forget(id)
+    inventory_tetris_loot.forget(id)
+    local ok,reason=transfer.exchange("rig",nil,obj,{},{source=source})
+    if not ok then return false,reason end
+    s.syncing=true
+    local sent,result=pcall(cc.owner.Action_Move,cc.owner,obj,"npc_bag")
+    if sent and result==false then transfer.refused_rig(id) return false end
+    if not sent then printf("[Inventory Tetris] Rig pickup callback interrupted (%s)",tostring(result)) end
+    return true
+end
+
+function change(cc,s,obj,destination,source)
+    if access.wait_for_magazine() then return false end
+    if inventory_tetris_containers.opened() then access.notice("Close the container before changing rigs.") return false end
+    if transfer.busy() or not s.board or s.worn~=gear.rig_id() then return false end
+    local bag,stable=inventory_tetris_inventory.snapshot()
+    if not ready(cc,s,bag,stable) or (obj and not bag[obj:id()]) then
+        access.notice("Wait for All in inventory or loot to change rigs.")
+        return false
+    end
+    local old=gear.rig()
+    if destination and (obj or not old or old:section()~=destination.sec or not inventory_tetris_layout.fits(s.board,
+        destination,destination.x,destination.y,destination.rotated,false)) then return false end
+    local items={}
+    -- Always read the current board. The saved table may predate a
+    -- filter, stack promotion, or a pending no-space review.
+    for _,it in ipairs(s.board.items) do
+        if it.rig then
+            for _,id in ipairs(it.ids) do
+                local child=bag[id]
+                if not child or child:section()~=it.sec or restricted(it.sec)
+                    or (cc.owner.Cond_NotQuest and not cc.owner:Cond_NotQuest(child,"actor_bag")) then
+                    access.notice("Check the rig and remove protected items or other containers first.")
+                    return false
+                end
+            end
+            inventory_tetris_layout.remember(items,it)
+        end
+    end
+    items=inventory_tetris_layout.snapshot(items)
+    if not pouches.stow(items,bag) then
+        access.notice("Check the attached pouches before changing rigs.")
+        return false
+    end
+    if source then
+        if not old or obj or destination or not partner(source) then return false end
+        local path={{source=source}}
+        local id=old:id()
+        if not remote.check(nil,path,{id},bag) or not remote.permit(nil,path,{[id]={sec=old:section()}},true)
+            or not partner(source) or not ready(cc,s,inventory_tetris_inventory.snapshot()) then return false end
+    elseif not next(items) and not (obj and storage.record(obj:id())) then
+        if not gear.wear(obj) then return false end
+        if destination then get_places()[old:id()]=destination end
+        return true
+    end
+    local ctx=source and {source=source} or destination and {destination=destination}
+    local ok,reason=transfer.exchange("rig",old,obj,items,ctx)
+    if not ok then access.notice(reason); return false end
+    s.review=nil
+    inventory_tetris_view.end_review(s)
+    access.notice("Transferring rig contents...")
+    return true
+end
+
+local function locked(obj)
+    local id
+    if type(obj)=="number" then id=obj
+    elseif (type(obj)=="userdata" or type(obj)=="table") and type(obj.id)=="function" then id=obj:id() end
+    if not id then return false end
+    if inventory_tetris_containers.locked(id) or storage.count(id)>0 then return true end
+    if not access.active() then return false end
+    local pack=db.actor and db.actor:item_in_slot(13)
+    return gear.equipped(id) or inventory_tetris_wrist.worn(id) or (pack and pack.id and pack:id()==id)
+end
+
+-- Some available actions consume the host itself. Leave ordinary drops
+-- and stash transfers available. Loaded pouches must first be emptied.
+local function protect(module,key)
+    local base=module and module[key]
+    if type(base)~="function" then return end
+    module[key]=function(obj,...)
+        if locked(obj) or transfer.busy() then return false end
+        return base(obj,...)
+    end
+end
+
+local installed=false
+local function integrations()
+    if installed then return end
+    installed=true
+    local pouch=rawget(_G,"mag_pouches")
+    protect(pouch,"precond_install")
+    protect(pouch,"install_pouch")
+    -- Donation bypasses the regular trade move predicate.
+    local ui=ui_inventory and ui_inventory.UIInventory
+    local donate=ui and ui.Action_Donate
+    if donate then
+        ui.Action_Donate=function(self,obj,...)
+            local id=type(obj)=="number" and obj or obj and obj:id()
+            if id and access.active() and storage.guarded(id,"sell") then
+                access.notice("Unlock the item before donating.")
+                return false
+            end
+            if locked(obj) or transfer.busy() then
+                access.notice("Unequip and empty the container before donating.")
+                return false
+            end
+            return donate(self,obj,...)
+        end
+    end
+    local stash=rawget(_G,"actor_stash_patch")
+    if stash and stash.add_condition then
+        -- Priler's deferred backpack sweep sees the rig as a loose item.
+        stash.add_condition(function(obj)
+            if not access.active() then return false end
+            local p=get_places()[obj:id()]
+            return transfer.busy() or gear.equipped(obj:id()) or inventory_tetris_wrist.worn(obj:id()) or
+                (p and p.sec==obj:section() and inventory_tetris_layout.location(p))
+        end)
+    end
+end
+
+function start(places,bind)
+    get_places,rebind=places,bind
+    pouches.start(places,bind,carry,before_store)
+    inventory_tetris_mounts.start(places,bind,carry)
+    transfer.register("rig",{issued=pouches.issued,validate=validate,before_store=before_store,confirm=confirm,
+        received=received,undo=undo,finish=finish})
+    RegisterScriptCallback("actor_on_first_update",integrations)
+    RegisterScriptCallback("ActorMenu_on_item_before_move",function(flags,npc,obj)
+        if obj and gear.equipped(obj:id()) and access.active()
+            and not remote.private_check(obj:id()) then
+            flags.ret_value=false
+        end
+    end)
+end

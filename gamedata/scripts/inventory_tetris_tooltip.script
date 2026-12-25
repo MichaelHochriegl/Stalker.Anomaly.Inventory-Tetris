@@ -1,0 +1,552 @@
+-- Optional read-only hover projections. Only static compatibility belongs
+-- in the native description cache. Live contents stay in the preview.
+local profiles,bag,layout=inventory_tetris_profiles,inventory_tetris_inventory,inventory_tetris_layout
+local store,boxes,browser=inventory_tetris_storage,inventory_tetris_containers,inventory_tetris_window
+
+local function native_footer(sec)
+    local matches,heading=profiles.compatible_mounts(sec)
+    if not matches then return end
+    local tr=game.translate_string
+    local lines={"%c[255,215,185,129]"..tr(heading)}
+    for _,side in ipairs({"both","left","right"}) do
+        if matches[side] then
+            local names={}
+            for _,section in ipairs(matches[side]) do
+                local key=SYS_GetParam(0,section,"inv_name_short") or SYS_GetParam(0,section,"inv_name")
+                names[#names+1]=key and tr(key) or section
+            end
+            table.sort(names)
+            lines[#lines+1]="%c[255,200,195,170]"..tr("st_it_mount_"..side)
+                .."   %c[255,218,218,210]"..table.concat(names,", ")
+        end
+    end
+    return "\\n \\n"..table.concat(lines,"\\n").."%c[default]"
+end
+
+local installed,position
+
+local function restore(info,pool)
+    if pool.root then pool.root:Show(false) end
+    -- Never shrink another add-on's replacement layout.
+    if pool.height and info.frame:GetHeight()==pool.height then
+        info.frame:SetWndSize(vector2():set(info.frame:GetWidth(),pool.base))
+    end
+    pool.sec,pool.height=nil,nil
+end
+
+local function native_rows(info)
+    local sec=info.section
+    local pool=info.it_compatibility
+    if not (sec and profiles.native_hover(sec) and info.dialog and info.frame and info.dialog:IsShown()) then
+        if pool and pool.sec then restore(info,pool) end
+        return
+    end
+    local frame=info.frame
+    local h=frame:GetHeight()
+    if pool and pool.sec==sec and pool.height==h and pool.width==frame:GetWidth() then return end
+    local groups,heading=profiles.compatible_mounts(sec)
+    if not groups then return end
+    if not pool then pool={} info.it_compatibility=pool end
+    if pool.sec then restore(info,pool) end
+    pool.base,pool.width=frame:GetHeight(),frame:GetWidth()
+    local height=browser.compatibility(info,pool,groups,heading,profiles.hover_config().compatibility_icon_size,pool.base-6)
+    if not height then return end
+    pool.sec,pool.height=sec,height
+    frame:SetWndSize(vector2():set(pool.width,height))
+    pool.root:Show(true)
+    -- The stock cursor sync runs before the first measurement.
+    local pos=info.dialog:GetWndPos()
+    if pos.y+height>768 then info.dialog:SetWndPos(vector2():set(pos.x,768-height)) end
+end
+
+local function after_native(info,icons)
+    if icons then native_rows(info) end
+    -- GAMMA enumerates its cell containers with pairs(). The loot list
+    -- may have moved the native frame *after* our player grid updated.
+    local w=info.it_preview
+    if w then position(info,w) end
+end
+
+-- Details owns a separate scrolling sheet. Append native containers on
+-- each Reset so the sheet manages scrolling, hover and widget lifetime.
+local function details(sheet,obj)
+    if not (obj and profiles.hover_config().details_icons and sheet.xml and sheet.CC
+        and sheet.AddText and sheet.AddContainer and sheet.AddLine) then return end
+    local sec=type(obj)=="string" and obj or obj:section()
+    local groups,heading=profiles.compatible_mounts(sec)
+    if not groups then return end
+    for _,side in ipairs({"both","left","right"}) do
+        local items=groups[side]
+        if items then
+            table.sort(items)
+            sheet:AddText(sheet.xml,"text_b_l",0,browser.compatibility_title(groups,heading,side))
+            sheet.CC["it_compatible_"..side]=sheet:AddContainer(sheet.xml,"cont",0,items)
+            sheet:AddLine(sheet.xml,0)
+        end
+    end
+end
+
+local details_installed
+local function install_details()
+    local cls=ui_itm_details and ui_itm_details.UIItemSheet
+    if not cls or type(cls.Reset)~="function" then return end
+    local reset=cls.Reset
+    cls.Reset=function(self,obj,...)
+        local result=reset(self,obj,...)
+        local ok,err=pcall(details,self,obj)
+        if not ok then printf("[Inventory Tetris] Details compatibility unavailable (%s)",tostring(err)) end
+        return result
+    end
+    details_installed=true
+end
+
+function install_native()
+    if not details_installed then
+        local ok,err=pcall(install_details)
+        if not ok then printf("[Inventory Tetris] Details unavailable (%s)",tostring(err)) end
+    end
+    if installed then return end
+    local cls=utils_ui and utils_ui.UIInfoItem
+    if cls and type(cls.Update)=="function" then
+        local icons=profiles.hover_config().compatibility_icons and utils_xml
+            and utils_xml.get_item_axis and utils_xml.get_icons_texture
+        local prior=cls.Update
+        cls.Update=function(self,obj,sec,...)
+            local result=prior(self,obj,sec,...)
+            if not self.it_inspection_failed then
+                local ok,err=pcall(inventory_tetris_overlays.inspect,self)
+                if not ok then
+                    self.it_inspection_failed=true
+                    pcall(inventory_tetris_overlays.clear_info,self)
+                    printf("[Inventory Tetris] Small item inspection unavailable (%s)",tostring(err))
+                end
+            end
+            if not self.it_compat_failed then
+                local ok,err=pcall(after_native,self,icons)
+                if not ok then
+                    self.it_compat_failed=true
+                    if self.it_compatibility then pcall(restore,self,self.it_compatibility) end
+                    printf("[Inventory Tetris] Compatibility icons unavailable (%s)",tostring(err))
+                end
+            end
+            return result
+        end
+        installed=true
+        if icons then return end
+    end
+    local ui=ui_item
+    if not ui or type(ui.build_desc_footer)~="function" then return end
+    local prior=ui.build_desc_footer
+    ui.build_desc_footer=function(obj,sec,str,...)
+        local text=prior(obj,sec,str,...)
+        if type(text)~="string" then return text end
+        local ok,extra=pcall(native_footer,sec)
+        if ok and extra then return text..extra end
+        return text
+    end
+    installed=true
+end
+
+local function candidate(cc,s,cfg,native)
+    local gui=cc.owner
+    local w,it,m=browser.tooltip_hit(s)
+    if w then
+        if not cfg.nested or not ((m and m.id) or (it and it.container)) then return end
+        local source=w.view.path[1].source
+        if source and (not cfg.external or not profiles.external_config().allow_nested
+            or not inventory_tetris_external.root(w.view.path[1])) then return end
+        if m then return m.id,m.item.sec,m.side,w.view,m.key end
+        return it.ids[1],it.sec,"nested",w.view
+    end
+    if cc:IsCursorOverWindow() then
+        local x,y,where,gap=inventory_tetris_view.cursor(cc,s)
+        if x and not gap then
+            local row=layout.destination(s.board,where).cells[y]
+            local stack=row and row[x]
+            if stack and stack.container and stack.ci and stack.ci.ID==stack.ids[1]
+                and stack.ci.section==stack.sec and stack.ci.cell:IsShown() then
+                return stack.ids[1],stack.sec,"player"
+            end
+        elseif cfg.equipped or native then
+            local k=inventory_tetris_slots.target(cc,s)
+            if k=="hip" or k=="rig" or k=="bag" or k=="left" or k=="right" then
+                local u=s.targets[k]
+                if u.object then return u.object,u.sec,k end
+            end
+        end
+        return
+    end
+    -- Reuse the native focused index rather than scanning the loot list.
+    -- A stale index during search or scrolling does not confer access.
+    local panel=gui.mode=="loot" and cfg.external and gui.CC.npc_bag
+    if not panel or not panel.hover or not panel.hover.idx or not panel:IsShown()
+        or not panel:IsCursorOverWindow() or panel.sorter or panel.deferred or panel.ignore_scroll then return end
+    local ci=panel.cell[panel.hover.idx]
+    if ci and ci.ID and ci.section and ci:IsShown() and ci:IsCursorOverWindow() and boxes.kind(ci.section) then
+        local obj=level.object_by_id(ci.ID)
+        if obj and obj:section()==ci.section and inventory_tetris_external.source(gui,obj) then
+            return ci.ID,ci.section,"loot"
+        end
+    end
+end
+
+-- Equipped cargo lives in the actor ruck. Restrict it to this destination
+-- and include a nested container's cargo exactly once, even after loading.
+local function worn(s,id,which)
+    local side=which=="left" or which=="right"
+    local rig=which=="rig" or side
+    local gear=inventory_tetris_equipment
+    if side then
+        local obj=gear.mounted_object(which)
+        if not obj or obj:id()~=id then return end
+    elseif rig then
+        if id~=gear.rig_id() then return end
+    elseif which=="hip" then
+        local obj=gear.hip()
+        if not obj or obj:id()~=id then return end
+    elseif id~=bag.slot(13) then return end
+    local items,stable=bag.snapshot()
+    if not bag.current(s,items,stable) then return end
+    local location=which=="hip" and "hip" or rig
+    local grid=layout.destination(s.board,location)
+    local data={capacity=grid.capacity,used=grid.used,limit=grid.hip_policy and grid.hip_policy.max_weight or 0,weight=0}
+    if rig then
+        data.mounts=gear.saved().mounts
+        for slot,r in pairs(data.mounts) do
+            if not gear.mounted_object(slot) or not items[r.id] then return end
+            data.weight=data.weight+items[r.id]:weight()
+        end
+    end
+    local entries={}
+    for _,it in ipairs(s.board.items) do
+        if not it.excess and layout.location(it)==location then
+            for _,child in ipairs(it.ids) do
+                local obj,r=items[child],store.record(child)
+                if not obj or obj:section()~=it.sec then return end
+                if r and (r.sec~=it.sec or not store.intact(r)) then return end
+                data.weight=data.weight+(r and (r.base+r.weight) or obj:weight())
+            end
+            entries[#entries+1]=it
+        end
+    end
+    return data,entries,nil,grid.profile,items
+end
+
+-- Offline manifests hold one position per physical ID. Collapse identical
+-- footprints before counting cells. Never infer a lane from an invalid hint.
+local function saved_entries(saved,grid)
+    local occupied,seen,entries,used={},{},{},0
+    local positions=layout.snapshot(saved)
+    for id in pairs(saved) do
+        local p=positions[id]
+        if not p or not layout.inside(grid,p,p.x,p.y,p.rotated) then return end
+        local width,height=layout.size(p,p.rotated)
+        local key=table.concat({p.x,p.y,width,height,p.sec},"/")
+        local it=seen[key]
+        if not it then
+            for y=p.y,p.y+height-1 do
+                for x=p.x,p.x+width-1 do
+                    local cell=y*grid.cols+x
+                    if occupied[cell] then return end
+                    occupied[cell]=true
+                end
+            end
+            used=used+width*height
+            it=p
+            it.ids={}
+            it.mag=SYS_GetParam(1,it.sec,"is_mag",false)
+            seen[key]=it
+            entries[#entries+1]=it
+        end
+        it.ids[#it.ids+1]=id
+    end
+    return entries,used
+end
+
+local function add_rows(group,it,items,cfg)
+    local pos=(it.y or 65536)*512+(it.x or 0)
+    if it.mag and cfg.show_magazine_details and cfg.show_contents then
+        for _,id in ipairs(it.ids) do
+            group.rows[#group.rows+1]={sec=it.sec,pos=pos,mag=true,id=id,quantity="?"}
+        end
+        return
+    end
+    -- Same-section shells with their own labels need distinct rows.
+    -- Unlabelled items still share the normal quantity line.
+    local m=#it.ids==1 and store.label(it.ids[1],it.sec) or nil
+    local key=m and it.ids[1] or it.sec
+    local row=group.by_sec[key]
+    if not row then
+        row={sec=it.sec,pos=pos,total=0,label=m,id=m and it.ids[1] or nil}
+        group.by_sec[key]=row
+        group.rows[#group.rows+1]=row
+    end
+    row.pos=math.min(row.pos,pos)
+    local rounds=items and inventory_tetris_cases.rounds(it,items)
+    if rounds==nil and profiles.loose_rounds(it.sec) then row.unknown=true end
+    row.total=row.total+(rounds or #it.ids)
+    row.quantity=row.unknown and "?" or "x"..row.total
+end
+
+local function finish(group,cfg,limit)
+    group.by_sec=nil
+    table.sort(group.rows,function(a,b)
+        if a.pos~=b.pos then return a.pos<b.pos end
+        if a.sec~=b.sec then return a.sec<b.sec end
+        return (a.id or 0)<(b.id or 0)
+    end)
+    -- Priler copies the entire round list on read. Only resolve details
+    -- for visible rows, and never query the binder for saved positions.
+    if group.saved then return end
+    for i=1,math.min(limit,#group.rows) do
+        local row=group.rows[i]
+        if row.mag then
+            local mag=inventory_tetris_cases.magazine_info(row,row.id)
+            if mag then
+                local mixed=mag.mixed and cfg.show_mixed_ammunition
+                row.quantity=mag.badge..(mixed and " mixed" or "")
+            end
+        end
+    end
+end
+
+-- Project the same verified rig for all three targets. Each physical shell
+-- is included in rig mass once, and never occupies a cargo cell or row.
+local function summarize(data,entries,saved,grid,items,side,cfg)
+    if saved then
+        entries,data.used=saved_entries(saved,grid)
+        if not entries then
+            if side then return end
+            data.unverified=true
+            -- Membership was verified even if a placement was lost.
+            -- List known contents together without assigning a mount.
+            entries={}
+            for id,p in pairs(saved) do
+                entries[#entries+1]={sec=p.sec,ids={id},mag=SYS_GetParam(1,p.sec,"is_mag",false)}
+            end
+        end
+    end
+    data.rows,data.by_sec={},{}
+    local mounts=data.mounts
+    data.mounts=nil
+    if mounts and next(mounts) and (side or cfg.show_rig_mounts) and not data.unverified then
+        data.mounts={}
+        local extra=0
+        for slot,ref in pairs(mounts) do
+            local lane=grid.mounts and grid.mounts[slot]
+            if not lane or lane.sec~=ref.sec or not lane.policy then return end
+            local capacity=lane.policy.profile.capacity
+            data.mounts[slot]={sec=ref.sec,label=store.label(ref.id,ref.sec),used=0,capacity=capacity,rows={},by_sec={},limit=0,
+                saved=data.saved,weight=items and cfg.show_pouch_weight and 0 or nil}
+            extra=extra+capacity
+        end
+        data.base_capacity=data.capacity-extra
+        data.base_used=0
+    end
+    for _,it in ipairs(entries or {}) do
+        local slot=data.mounts and not it.excess and layout.in_mount(grid,it)
+        local group=slot and data.mounts[slot] or data
+        if slot and group==data then return end
+        if slot then
+            group.used=group.used+it.w*it.h
+            if group.weight then
+                for _,id in ipairs(it.ids) do group.weight=group.weight+items[id]:weight() end
+            end
+        elseif data.mounts and not it.excess then
+            data.base_used=data.base_used+it.w*it.h
+        end
+        if (not side or slot==side) and (not slot or side or cfg.show_mount_contents) then
+            add_rows(group,it,items,cfg)
+        end
+    end
+    if side then
+        local group=data.mounts and data.mounts[side]
+        if not group or (data.excess or 0)>0 then return end
+        finish(group,cfg,cfg.max_rows)
+        return group
+    end
+    finish(data,cfg,cfg.max_rows)
+    for _,group in pairs(data.mounts or {}) do finish(group,cfg,cfg.max_pouch_rows) end
+    return data
+end
+
+local function inspect(s,id,sec,which,view,key,cfg)
+    local side=(which=="left" or which=="right") and which or nil
+    local data,entries,saved,grid,items
+    if not view and (which=="hip" or which=="bag" or which=="rig" or side) then
+        data,entries,saved,grid,items=worn(s,id,which)
+    else
+        data,entries,saved,grid,items=boxes.peek(id,sec,view,which=="loot",side,key)
+    end
+    if not data then return end
+    data=summarize(data,entries,saved,grid,items,side,cfg)
+    if not data or (side and data.sec~=sec) then return end
+    data.sec=sec
+    data.label=store.label(id,sec)
+    if not cfg.show_pouch_weight and profiles.pouch(sec) then data.weight=nil end
+    local lock=store.lock_marker({ids={id}})
+    local mark=inventory_tetris_distribution.marker(id,sec)
+    data.flags=lock..(mark~="" and lock~="" and " " or "")..mark
+    return data
+end
+
+-- The native dialog is a positioning anchor. Its visible frame can be
+-- much taller, and can grow again after parts or crafting rows are added.
+position=function(info,w)
+    local cursor=GetCursorPosition()
+    local x,y,dx,dy=cursor.x,cursor.y,w.width,w.height
+    local native=info and info.dialog
+    local r
+    if native and native.IsShown and native:IsShown() then
+        local frame=info.frame or native
+        local anchor=frame.GetAbsoluteRect and frame or native
+        if anchor.GetAbsoluteRect then
+            r=Frect():set(0,0,0,0)
+            anchor:GetAbsoluteRect(r)
+        elseif native.GetWndPos then
+            local p=native:GetWndPos()
+            r=Frect():set(p.x,p.y,p.x+frame:GetWidth(),p.y+frame:GetHeight())
+        end
+        if r and frame.GetWidth and frame.GetHeight then
+            r:set(r.x1,r.y1,r.x1+frame:GetWidth(),r.y1+frame:GetHeight())
+        end
+    end
+    local gap=profiles.tooltip_config().preview_gap
+    local left,top
+    local function try(px,py)
+        if left then return end
+        px=math.max(4,math.min(1020-dx,px))
+        py=math.max(4,math.min(764-dy,py))
+        if x>=px-3 and x<px+dx+3 and y>=py-3 and y<py+dy+3 then return end
+        if r and px<r.x2+gap and px+dx>r.x1-gap and py<r.y2+gap and py+dy>r.y1-gap then return end
+        left,top=px,py
+    end
+    if r then
+        try(r.x2+gap,r.y1)
+        try(r.x1-gap-dx,r.y1)
+        try(r.x1,r.y2+gap)
+        try(r.x1,r.y1-gap-dy)
+    end
+    try(x+18,y-25)
+    try(x-dx-18,y-25)
+    try(x-dx/2,y+26)
+    try(x-dx/2,y-dy-12)
+    local root=w.ui.root
+    if not left then
+        -- Native info always wins when both panels cannot fit.
+        root:Show(false)
+        return
+    end
+    if left~=w.x or top~=w.y then
+        root:SetWndPos(vector2():set(left,top))
+        w.x,w.y=left,top
+    end
+    if not root:IsShown() then root:Show(true) end
+end
+
+function hide(s)
+    s.tip=nil
+    if s.tip_info then s.tip_info.it_preview=nil s.tip_info=nil end
+    if s.tip_panel and s.tip_visible then s.tip_panel.ui.root:Show(false) end
+    s.tip_visible=nil
+end
+
+-- Worn rig and pouch slots have no native cell. Let the usual item info
+-- control handle dwell, sizing and dismissal for those actor objects too.
+-- Private window contents never get passed to the game's item inspector.
+local function native_slot(cc,s,info,id,sec,which)
+    if not installed or not info.Update or s.native_hover_failed or not profiles.native_hover(sec)
+        or (cc.hold and cc.hold.ico and cc.hold.ico:IsShown()) then return end
+    local gear=inventory_tetris_equipment
+    local obj
+    if which=="rig" then obj=gear.rig()
+    elseif which=="left" or which=="right" then obj=gear.mounted_object(which) end
+    if not obj or obj:id()~=id or obj:section()~=sec then return end
+    local ok,err=pcall(info.Update,info,obj,sec)
+    if ok then return true end
+    s.native_hover_failed=true
+    printf("[Inventory Tetris] Equipped item hover unavailable (%s)",tostring(err))
+end
+
+-- Refresh ownership, counts and binder state on schedule. Skip the
+-- window writes (and icon reinitialization) when the visible rows match.
+local function same_group(a,b,limit)
+    if not a or not b then return a==b end
+    if a.label~=b.label or a.sec~=b.sec or a.weight~=b.weight or a.capacity~=b.capacity or a.used~=b.used
+        or a.base_used~=b.base_used or a.base_capacity~=b.base_capacity or #a.rows~=#b.rows then return false end
+    for i=1,math.min(limit,#a.rows) do
+        if a.rows[i].label~=b.rows[i].label or a.rows[i].sec~=b.rows[i].sec or a.rows[i].quantity~=b.rows[i].quantity then return false end
+    end
+    return true
+end
+
+local function same_preview(a,b,cfg)
+    if not a or a.saved~=b.saved or a.unverified~=b.unverified or a.flags~=b.flags
+        or a.limit~=b.limit or a.files~=b.files or a.excess~=b.excess
+        or not same_group(a,b,cfg.max_rows) then return false end
+    if not a.mounts or not b.mounts then return a.mounts==b.mounts end
+    return same_group(a.mounts.left,b.mounts.left,cfg.max_pouch_rows)
+        and same_group(a.mounts.right,b.mounts.right,cfg.max_pouch_rows)
+end
+
+local function tick(cc,s,suppressed,info)
+    local cfg,gui=profiles.tooltip_config(),cc.owner
+    if suppressed or s.label_editor or s.command_dialog or s.help_dialog or (not cfg.enabled and not info) or not s.board or s.partial or (s.review and not s.review.reclaim) or s.dirty or s.staged
+        or s.syncing or s.drag or s.quick_press or s.sort_press or s.take or s.capture or s.loot
+        or s.menu_press or (gui.possible_kind and not gui.possible_kind.s_all)
+        or (s.window and (s.window.drag or s.window.moving or s.window.list))
+        or gui.item_in_hold or gui.update_info or gui.tg_info or (gui.item_props and gui.item_props:IsShown())
+        or (gui.mode~="inventory" and gui.mode~="loot") or not cc:IsShown()
+        or inventory_tetris_transfer.busy() or inventory_tetris_distribution.pending() or inventory_tetris_pickups.received()
+        or not db.actor:alive() then return hide(s) end
+    local picker=gui.CC.picker
+    if picker and picker:IsShown() and picker:IsCursorOverWindow() then return hide(s) end
+    local id,sec,which,view,stamp=candidate(cc,s,cfg,info)
+    if not id then return hide(s) end
+    -- Without the released backpack, the player often has HOLD items.
+    -- Only the independently verified marker side can be inspected then.
+    if s.review and which~="loot" and not (view and view.path[1].source
+        and view.path[1].source.kind=="release") then return hide(s) end
+    local equipped=not view and (which=="hip" or which=="rig" or which=="left" or which=="right" or which=="bag")
+    local found=info and equipped and native_slot(cc,s,info,id,sec,which)
+    if not cfg.enabled or (equipped and not cfg.equipped) then hide(s) return found end
+    local tip,now=s.tip,time_global()
+    local r=store.record(id)
+    local key=stamp or (r and r.key)
+    if not tip or tip.id~=id or tip.sec~=sec or tip.which~=which or tip.view~=view
+        or tip.key~=key or tip.board~=s.board or tip.partner~=gui.npc_id then
+        hide(s)
+        tip={id=id,sec=sec,which=which,view=view,key=key,board=s.board,partner=gui.npc_id,due=now+cfg.delay_ms}
+        s.tip=tip
+    end
+    if now>=tip.due then
+        local data=inspect(s,id,sec,which,view,key,cfg)
+        if not data then hide(s) return found end
+        if tip.icons~=cfg.show_icons or tip.contents~=cfg.show_contents or tip.rows~=cfg.max_rows
+            or tip.pouch_rows~=cfg.max_pouch_rows or not same_preview(tip.data,data,cfg) then
+            browser.tooltip_panel(cc,s,data,cfg)
+            tip.icons,tip.contents=cfg.show_icons,cfg.show_contents
+            tip.rows,tip.pouch_rows=cfg.max_rows,cfg.max_pouch_rows
+        end
+        tip.data,tip.due=data,now+cfg.refresh_ms
+    end
+    if tip.data then
+        s.tip_visible=true
+        if s.tip_info then s.tip_info.it_preview=nil end
+        s.tip_info=gui.item_info
+        if s.tip_info then s.tip_info.it_preview=s.tip_panel end
+        position(s.tip_info,s.tip_panel)
+    end
+    return found
+end
+
+-- An optional UI skin can omit an icon or widget method. Isolate that
+-- fault to previews for this opening, leaving inventory input intact.
+function update(cc,s,suppressed,info)
+    if s.tooltip_failed then return end
+    local ok,result=pcall(tick,cc,s,suppressed,info)
+    if ok then return result end
+    s.tooltip_failed=true
+    pcall(hide,s)
+    printf("[Inventory Tetris] Container preview disabled for this opening (%s)",tostring(result))
+end

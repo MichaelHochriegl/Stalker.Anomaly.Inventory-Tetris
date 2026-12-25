@@ -1,0 +1,52 @@
+<w>
+    <editor x="304" y="266" width="416" height="236" stretch="1">
+        <texture r="23" g="24" b="21">ui_inGame2_white_rect</texture>
+        <header x="2" y="2" width="412" height="33" stretch="1">
+            <texture>ui_inGame2_white_rect</texture>
+        </header>
+        <title x="15" y="6" width="386" height="25">
+            <text font="letterica18" vert_align="c" align="l"/>
+        </title>
+        <input x="15" y="46" width="386" height="31">
+            <text x="6" font="letterica18" vert_align="c" align="l"/>
+            <texture>ui_inGame2_edit_box_2</texture>
+        </input>
+        <status x="16" y="84" width="384" height="22">
+            <text font="letterica16" vert_align="c" align="l"/>
+        </status>
+        <chip x="0" y="0" width="38" height="32" stretch="1">
+            <text align="c" font="letterica18"/>
+            <texture>ui_button_ordinary</texture>
+        </chip>
+        <apply x="15" y="187" width="122" height="34" stretch="1">
+            <text align="c" font="letterica18">st_it_label_apply</text>
+            <texture>ui_button_ordinary</texture>
+        </apply>
+        <clear x="147" y="187" width="122" height="34" stretch="1">
+            <text align="c" font="letterica18">st_it_label_clear</text>
+            <texture>ui_button_ordinary</texture>
+        </clear>
+        <cancel x="279" y="187" width="122" height="34" stretch="1">
+            <text align="c" font="letterica18">st_it_label_cancel</text>
+            <texture>ui_button_ordinary</texture>
+        </cancel>
+    </editor>
+    <wheel_mark x="4" y="52" width="42" height="12" stretch="1">
+        <texture a="205">ui_item_count_back</texture>
+        <text font="arial_14" align="c" vert_align="c"/>
+    </wheel_mark>
+    <group x="0" y="0" width="1" height="1"/>
+    <shortcut_button x="0" y="0" width="22" height="17" stretch="1">
+        <texture>ui_inGame2_white_rect</texture>
+        <text font="letterica18" align="c" vert_align="c"/>
+    </shortcut_button>
+    <tile x="0" y="0" width="1" height="1" stretch="1">
+        <texture>ui_inGame2_white_rect</texture>
+    </tile>
+    <caption x="0" y="0" width="1" height="1">
+        <text font="letterica16" align="l" vert_align="c"/>
+    </caption>
+    <total x="0" y="0" width="1" height="1">
+        <text font="letterica16" align="r" vert_align="c"/>
+    </total>
+</w>

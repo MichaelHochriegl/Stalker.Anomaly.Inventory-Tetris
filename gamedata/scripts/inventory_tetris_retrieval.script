@@ -1,0 +1,235 @@
+-- A transient wheel or quick-slot request. No client objects, storage transactions or
+-- item-use reservations survive a frame here. FDDA owns the actual use.
+local access=inventory_tetris_access
+local active
+
+function pending() return active~=nil end
+
+local function leave(t,interrupt)
+    local step=t.step
+    if not step then return end
+    t.step=nil
+    local function stop()
+        -- Only this action's effects. Do not stop or flush the LAM2 queue.
+        pcall(game.stop_hud_motion)
+        if step.cam then pcall(level.remove_cam_effector,2190) end
+        local sound=t.queue.snd_obj
+        if sound and not rawequal(sound,t.previous_sound) and (not t.sound or rawequal(t.sound,sound)) then
+            pcall(function() sound:stop() end)
+        end
+    end
+    if interrupt then stop() end
+    local ok,err=pcall(step.exit,step)
+    if not ok then
+        -- An optional animation patch can throw before the template
+        -- restores FOV or unlocks input. Recover each effect separately.
+        if not interrupt then stop() end
+        local fov=rawget(_G,"lam_fov_manager")
+        if t.fov and fov and fov.restore_fov then pcall(fov.restore_fov) end
+        if step.disable_input then pcall(level.enable_input) end
+        if step.only_allow_movekeys then
+            liz_fdda_input_manager.is_input_disabled=false
+            pcall(game.set_actor_allow_ladder,true)
+        end
+        access.notice("Backpack animation cleanup failed "..tostring(err))
+    end
+    t.sound,t.previous_sound,t.fov=nil,nil,nil
+    return ok
+end
+
+function cancel()
+    local t=active
+    if not t then return end
+    active=nil
+    if t.action then t.action.hands=nil end
+    leave(t,true)
+end
+
+local function moving(cfg)
+    return IsMoveState("mcClimb") or (cfg.cancel_on_sprint and IsMoveState("mcSprint"))
+end
+
+local function valid(t)
+    return active==t and db.actor and db.actor:alive() and time_global()<t.deadline
+        and not access.inventory_open() and not inventory_tetris_release.pending()
+        and not inventory_tetris_transfer.busy() and not access.magazine_busy()
+        and not moving(t.cfg) and not t.queue.has_queued_actions()
+end
+
+-- Construct normal FDDA inventory templates, never the slot-changing
+-- equip actions. The stock idle waits for a visible inventory and would
+-- otherwise queue its own close on the first frame.
+local function templates(bp,faction)
+    local open=bp.get_template_action_backpack_open(faction)
+    local idle=bp.get_template_action_backpack_idle(faction)
+    local close=bp.get_template_action_backpack_close(faction)
+    -- Some FDDA builds return backpack_open_stalker for an unknown close.
+    if open.sec==close.sec or close.sec:find("backpack_open",1,true) then return end
+    for _,step in ipairs({open,idle,close}) do
+        if not (step.enter and step.execute and step.exit and step.speed>0
+            and ini_sys:section_exist(step.sec) and ini_sys:line_exist(step.sec,step.anm)) then return end
+        if step~=idle and not (game.get_motion_length(step.sec,step.anm,step.speed)>0) then return end
+    end
+    return {open,idle,close}
+end
+
+local function prepare(queue)
+    local bp=rawget(_G,"liz_fdda_redone_backpack")
+    local mcm=rawget(_G,"liz_fdda_redone_mcm")
+    if mcm and mcm.get_config and mcm.get_config("backpack/enable")==false then return false end
+    if not (bp and mcm and queue and queue.add_action and queue.is_running and queue.has_queued_actions
+        and queue.states and rawget(_G,"liz_fdda_input_manager")) then return end
+    local faction=character_community(db.actor):sub(7)
+    local ok,steps=pcall(templates,bp,faction)
+    if ok and steps then return steps end
+    if faction~="stalker" then return templates(bp,"stalker") end
+end
+
+-- LAM2 advances on both success and failure. Keep the three motions in
+-- one skippable action. Only a successful close may submit the item.
+local function action_for(t,steps,resolve,use)
+    local queue=t.queue
+    local state=queue.states
+    local ms=access.search_ms(t.id,t.sec,t.cfg)
+    local wait=ms/1000
+    t.deadline=time_global()+t.cfg.animation_timeout_ms+ms
+    access.notice(string.format("Searching pack #%d for %s #%d, hold %d ms",t.pack,t.sec,t.id,ms))
+    steps[2].only_allow_movekeys=true
+    steps[2].on_execute=function(_,time)
+        return time<wait and state.running or state.success
+    end
+    local index,started=0,0
+    local action={hands=2,tag="inventory_tetris_search",can_skip=true,anm="anm_ea_show"}
+    local function advance(time)
+        if not valid(t) then return state.fail end
+        if t.step then
+            local result=t.step:execute(time-started)
+            if result~=state.success then return result end
+            if not leave(t,false) then return state.fail end
+        end
+        local obj=resolve(t)
+        if not obj or not valid(t) then return state.fail end
+        if index==#steps then
+            active=nil
+            access.notice("Backpack search complete, requesting use of #"..t.id)
+            use(obj)
+            return state.success
+        end
+        index,started=index+1,time
+        local step=steps[index]
+        t.previous_sound=queue.snd_obj
+        -- FDDA also forces a default FOV for open and close when absent.
+        t.fov=index~=2 or (ini_sys.r_float_ex and ini_sys:r_float_ex(step.sec,"hud_fov"))
+        t.step=step
+        step:enter()
+        if step.snd then t.sound=queue.snd_obj end
+        return state.running
+    end
+    action.execute=function(_,time)
+        local ok,result=pcall(advance,time)
+        if not ok then access.notice("Backpack retrieval stopped "..tostring(result)) end
+        if ok and (result==state.running or result==state.success) then return result end
+        if active==t then cancel() end
+        return state.fail
+    end
+    action.on_skip=function()
+        -- LAM2 has already stopped motion, camera and sound on this path.
+        if active==t then active=nil end
+        leave(t,false)
+    end
+    action.exit=function()
+        if active==t then cancel() end
+    end
+    return action
+end
+
+-- A dry run may build templates, but never enters them or reserves an
+-- item. The actual request repeats the preflight after the wheel closes.
+local function plan(preview)
+    local cfg=inventory_tetris_profiles.access_config().retrieval
+    local queue=rawget(_G,"lam2")
+    if not cfg.enabled or not access.enabled("backpack_retrieval") then return "immediate" end
+    if access.magazine_busy() or (queue and queue.is_running and queue.is_running()) then return "busy" end
+    local ok,steps=pcall(prepare,queue)
+    if ok and steps then
+        if moving(cfg) then return "busy" end
+        return "search",cfg,queue,steps
+    end
+    if ok and steps==false then return "immediate" end
+    if not preview then
+        access.notice("Backpack animations unavailable, fallback "..cfg.unavailable..(ok and "" or " ("..tostring(steps)..")"))
+    end
+    return cfg.unavailable
+end
+
+function status()
+    if active or inventory_tetris_release.pending() then return "busy" end
+    local mode=plan(true)
+    return mode
+end
+
+local function dispatch(t,gui,resolve,use)
+    if gui then gui:Close() end
+    if active~=t or not resolve(t) or access.inventory_open() then return end
+    local mode,cfg,queue,steps=plan(false)
+    if mode=="search" then
+        t.cfg,t.queue=cfg,queue
+        t.action=action_for(t,steps,resolve,use)
+        if active==t and not queue.is_running() then
+            queue.add_action(t.action)
+            return true
+        end
+        return
+    end
+    if mode~="immediate" then return end
+    -- Opt-out / unavailable before starting only. No fallback on interruption.
+    local live=resolve(t)
+    if active==t and live then
+        active=nil
+        use(live)
+    end
+end
+
+function request(t,gui,resolve,use)
+    if active then
+        if gui then gui:Close() end
+        return
+    end
+    active=t -- watch for unregister or slot changes even inside Close()
+    local ok,queued=pcall(dispatch,t,gui,resolve,use)
+    if (not ok or not queued) and active==t then cancel() end
+    if not ok then access.notice("Backpack request stopped "..tostring(queued)) end
+end
+
+function start()
+    RegisterScriptCallback("on_before_key_press",function(_,bind,dis,flags)
+        if active and active.cfg and active.cfg.cancel_on_fire and not dis
+            and (not flags or flags.ret_value~=false) and bind==(key_bindings and key_bindings.kWPN_FIRE or 30) then
+            cancel()
+        end
+    end)
+    local function changed(id)
+        if active and (id==active.id or id==active.pack) then cancel() end
+    end
+    local function moved(obj)
+        if active and obj then changed(obj:id()) end
+    end
+    for _,event in ipairs({"actor_item_to_slot","actor_item_to_ruck","actor_item_to_belt",
+        "actor_on_item_drop","actor_on_item_take","actor_on_item_use"}) do
+        RegisterScriptCallback(event,moved)
+    end
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if active and se then changed(se.id) end
+    end)
+    for _,event in ipairs({"actor_on_before_death","actor_on_net_destroy","on_before_level_changing",
+        "load_state","on_option_change"}) do RegisterScriptCallback(event,cancel) end
+    RegisterScriptCallback("GUI_on_show",function(name)
+        if name=="UIInventory" then cancel() end
+    end)
+    RegisterScriptCallback("actor_on_update",function()
+        if active and active.deadline and (time_global()>=active.deadline or not active.queue.is_running()
+            or moving(active.cfg)) then
+            cancel()
+        end
+    end)
+end

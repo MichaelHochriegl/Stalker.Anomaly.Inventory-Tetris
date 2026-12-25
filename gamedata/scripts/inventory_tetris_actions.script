@@ -1,0 +1,512 @@
+-- A command lives only while its inventory, board and exact physical
+-- subject still agree. No engine item references or callbacks in saves.
+local boxes,store=inventory_tetris_containers,inventory_tetris_storage
+local win,keys,controls=inventory_tetris_window,inventory_tetris_shortcuts,inventory_tetris_controls
+local cfg,bag,layout=inventory_tetris_profiles,inventory_tetris_inventory,inventory_tetris_layout
+local route,loot=inventory_tetris_distribution,inventory_tetris_loot
+local changed="Inventory changed. Select the item again."
+local function title(sec)
+    local k=SYS_GetParam(0,sec,"inv_name_short") or SYS_GetParam(0,sec,"inv_name")
+    local label=k and game.translate_string(k)
+    return label and label~="default" and label or sec
+end
+
+local function idle(cc,s)
+    local g=cc.owner
+    return s and s.live and s.board and not (s.filtered or s.partial or s.dirty or s.staged or s.syncing
+        or s.take or s.drag or s.capture or s.quick_press or s.sort_press or s.loot or s.label_editor or s.help_dialog
+        or s.label_request or cc.sorter or cc.deferred or g.item_in_hold or g.update_info or g.tg_info
+        or (s.window and (s.window.drag or s.window.moving or s.window.list))
+        or (game.only_movekeys_allowed and game.only_movekeys_allowed()))
+        and (g.mode=="inventory" or g.mode=="loot") and g:IsShown() and db.actor:alive()
+        and not store.blocked() and not inventory_tetris_transfer.busy() and not route.pending()
+        and not bag.initializing(g)
+end
+
+local function sendable(s)
+    return s.controls.send_to and cfg.quick_config().enabled
+end
+
+local function eligible_move(t)
+    local it=t.it or (t.loot and t.loot.item)
+    if not it or boxes.locked(t.id) or store.guarded_stack(it,"quick")
+        or (t.window and store.guarded_path(t.view.path,"quick")) then return false end
+    local q=cfg.quick_config()
+    if not q.enabled or (t.loot and not q.from_loot) then return false end
+    if not cfg.expansion_config().allow_quick_transfer then
+        if t.window and (cfg.pouch(t.view.path[#t.view.path].sec) or layout.in_mount(t.source,it)) then return false end
+        if not t.window and it.rig and layout.in_mount(t.board.rig,it) then return false end
+    end
+    return true
+end
+
+-- Called twice by Context Menu Overhaul. No path reads or writes here.
+function allowed(gui,obj,source)
+    local cc=gui.CC.actor_bag
+    local s=cc and cc.inventory_tetris_state
+    if not obj or not idle(cc,s) or not sendable(s) or inventory_tetris_ground.protected(obj:section()) then return false end
+    local id=obj:id()
+    if source=="npc_bag" then
+        local panel=gui.CC.npc_bag
+        local ci=panel and panel.cell[panel.indx_id[id]]
+        local same=cfg.same_source_config()
+        return gui.mode=="loot" and cfg.quick_config().from_loot
+            and (cfg.loot_config().enabled or (same.enabled and same.loose_to_container))
+            and ci and ci.ID==id and ci.area and ci.section==obj:section() and ci:IsShown()
+            and not loot.hidden(gui.npc_id,id) and not boxes.locked(id) and not store.guarded(id,"quick")
+    end
+    if source~="actor_bag" then return false end
+    local it=s.board.by_index[cc.indx_id[id]]
+    return it and it.ids[1]==id and it.sec==obj:section() and not it.excess and bag.loose(obj)
+        and eligible_move({id=id,it=it,board=s.board})
+end
+
+local function capture(cc,s,it,w,slot,m,d)
+    local t={board=s.board,window=w,slot=slot,owner=cc.owner.npc_id,mode=cc.owner.mode,
+        it=it,loot=d,watched={},members={}}
+    if w then
+        if not w.board or w.view.board~=w.board or w.list then return end
+        t.source,t.view=w.board,w.view
+        local path=w.view.path
+        local leaf=path[#path]
+        t.public=path[1].source
+        for _,p in ipairs(path) do t.watched[p.id]=true end
+        if m then
+            if not m.id then return end
+            t.mount,t.id,t.sec=m,m.id,m.item.sec
+        elseif not it then t.header,t.id,t.sec=true,leaf.id,leaf.sec
+        elseif w.pick_item==it then t.pick=w.pick end
+    elseif slot then
+        local u=s.targets[slot]
+        if not u.object or not boxes.kind(u.sec) then return end
+        t.id,t.sec=u.object,u.sec
+    elseif d then
+        t.id,t.sec,t.public=d.stack[1],d.item.sec,true
+        if d.concealed[t.id] or loot.hidden(d.source,t.id) then return end
+    elseif not it then return end
+    if it then
+        if it.excess then return end
+        t.id,t.sec=it.ids[1],it.sec
+        for i,id in ipairs(it.ids) do t.members[i],t.watched[id]=id,true end
+    end
+    if d then for _,id in ipairs(d.stack) do t.watched[id]=true end end
+    if inventory_tetris_ground.protected(t.sec) then return end
+    t.watched[t.id]=true
+    if t.owner then t.watched[t.owner]=true end
+    t.container=boxes.kind(t.sec)
+    return t
+end
+
+function window_item(cc,s,w,it)
+    if idle(cc,s) and not s.command_request then s.command_request=capture(cc,s,it,w) end
+end
+
+local function native(gui,id,source)
+    local cc=gui.CC.actor_bag
+    local s=cc.inventory_tetris_state
+    if not allowed(gui,level.object_by_id(id),source) then return end
+    if source=="actor_bag" then return capture(cc,s,s.board.by_index[cc.indx_id[id]]) end
+    local p=gui.CC.npc_bag
+    return capture(cc,s,nil,nil,nil,nil,loot.quick_selection(gui,p.cell[p.indx_id[id]]))
+end
+
+-- name_func runs in the host's final list pass, after predicate checks.
+function subject(gui,id,source)
+    local ok,t=pcall(native,gui,id,source)
+    gui.CC.actor_bag.inventory_tetris_state.native_subject=ok and t or nil
+    return "st_it_send"
+end
+
+function request(gui,id,source)
+    local s=gui.CC.actor_bag.inventory_tetris_state
+    local t=s.native_subject
+    s.native_subject=nil
+    if t and t.id==id and (t.loot and "npc_bag" or "actor_bag")==source then
+        t.action="send"
+        s.command_request=t
+    end
+end
+
+local function hover(cc,s)
+    local w,it,m=win.tooltip_hit(s)
+    if w then return capture(cc,s,it,w,nil,m) end
+    local slot=inventory_tetris_slots.target(cc,s)
+    if slot then return capture(cc,s,nil,nil,slot) end
+    local item,_,ci=win.shortcut_hit(cc,s)
+    if ci then
+        return capture(cc,s,nil,nil,nil,nil,loot.quick_selection(cc.owner,ci))
+    end
+    return capture(cc,s,item)
+end
+
+local function valid(cc,s,t)
+    if not t or t.expired or not idle(cc,s) or s.board~=t.board or cc.owner.npc_id~=t.owner
+        or cc.owner.mode~=t.mode or not bag.current(s,bag.snapshot()) then return false end
+    if t.slot then return inventory_tetris_slots.matches(t.slot,t.id,t.sec) end
+    if t.loot then
+        local src=cc.owner.CC.npc_bag
+        local ci=src and src.cell[t.loot.index]
+        return ci and ci.ID==t.id and ci.section==t.sec and not loot.hidden(t.owner,t.id)
+            and allowed(cc.owner,level.object_by_id(t.id),"npc_bag")
+    end
+    if t.it then
+        if #t.members~=#t.it.ids or t.it.sec~=t.sec then return false end
+        for i,id in ipairs(t.members) do if id~=t.it.ids[i] then return false end end
+    end
+    if not t.window then return bag.interactive(s,t.it,nil,true) end
+    local w=t.window
+    if w.view~=t.view or w.board~=t.source or w.view.board~=w.board then return false end
+    local leaf=t.view.path[#t.view.path]
+    if boxes.find(leaf.id)~=t.view then return false end
+    if t.mount then
+        local m=w.mounts and w.mounts[t.mount.side]
+        return m and m.id==t.id and m.key==t.mount.key and store.mount_matches(t.id,t.sec,m.key)
+    end
+    if t.header then return leaf.id==t.id and leaf.sec==t.sec end
+    if t.pick~=(w.pick_item==t.it and w.pick or nil) then return false end
+    return boxes.verified(w.view,t.it,true)
+end
+
+local function row(rows,cmd,text,hint,target,blocked)
+    local r={cmd=cmd,text=text,hint=hint,target=target,blocked=blocked}
+    rows[#rows+1]=r
+    return r
+end
+
+local labels={manual="Manual",automatic="Automatic",preferred="Preferred"}
+local next_mode={manual="automatic",automatic="preferred",preferred="manual"}
+local locations={{true,"Tactical rig","rig"},{"hip","Hip pouch","hip"},{"pocket","Pockets","pockets"},{false,"Backpack","bag"}}
+local function location(t)
+    if t.slot=="rig" then return true end
+    if t.slot=="bag" then return false end
+    if t.slot=="hip" then return "hip" end
+    if t.it and not t.window then return layout.location(t.it) end
+end
+
+local function player(cc,s,t,where,commit)
+    return keys.player_move(cc,s,t.it,t.window,where,commit)
+end
+
+local function main_rows(cc,s,t)
+    local rows,f={},s.controls
+    local function add(cmd,text,hint,target)
+        return row(rows,cmd,text,f.shortcut_hints and (hint or controls.hint(f,cmd)) or "",target)
+    end
+    local owned=not t.public
+    if t.container and (t.it or t.loot) and boxes.can_open(t.sec) then add("open","Open container") end
+    if owned and t.container and cfg.field().labels_enabled then
+        add("label","Edit container label",f.key_label==0 and cfg.field().label_shortcut and "Alt+RMB" or nil)
+    end
+    if t.it and cfg.locks_config().enabled then
+        local locked=true
+        for _,id in ipairs(t.it.ids) do if not store.pinned(id) then locked=false end end
+        local noun=t.container and "container" or #t.it.ids>1 and "stack" or "item"
+        add("lock",(locked and "Unlock " or "Lock ")..noun,f.key_lock==0 and controls.chord(cfg.locks_config().lock_modifier) or nil)
+    end
+    if owned and (t.header or t.it) and route.eligible(t.sec) then
+        local mode=store.route(t.id,t.sec) or "manual"
+        add("route","Automatic loot  /  "..labels[mode],controls.hint(f,"route").." >")
+    end
+    if eligible_move(t) then
+        if t.it then
+            local dest=not t.window and not location(t) or false
+            if player(cc,s,t,dest,false) then
+                add("player",dest and "Move to rig" or "Move to backpack",
+                    t.window and t.window==s.window and controls.chord(cfg.quick_config().container_modifier)
+                    or not t.window and controls.chord(cfg.quick_config().rig_modifier) or "",dest)
+            end
+        end
+        if sendable(s) then add("send","Send to",controls.hint(f,"send").." >") end
+    end
+    local sort=cfg.sort_config()
+    if sort.enabled and t.container and not t.mount then
+        local label=t.slot and location(t)~=nil and "Sort grid" or "Sort contents"
+        local view=boxes.find(t.id)
+        if (t.slot and location(t)~=nil and sort[t.slot=="bag" and "backpack" or t.slot])
+            or (view and boxes.sortable(view,sort))
+            or (owned and t.it and sort.containers and not boxes.locked(t.id) and store.record(t.id)) then
+            add("sort",label)
+        end
+    end
+    if t.mount or t.slot=="left" or t.slot=="right" then add("detach","Detach pouch") end
+    if t.it and t.window and t.window.details and t.window.details[t.it] then add("pick","Select individual item") end
+    return rows
+end
+
+local function choose(cc,s,t,d,commit,scan)
+    if not eligible_move(t) then return false,"Locked" end
+    if d.where~=nil then return player(cc,s,t,d.where,commit) end
+    if t.window and not cfg.quick_config().between_windows then return false,"Transfers disabled" end
+    if not cfg.expansion_config().allow_quick_transfer and cfg.pouch(d.sec) then return false,"Move manually" end
+    if d.window and (d.window.board~=d.board or d.window.view.board~=d.board
+        or boxes.find(d.id)~=d.window.view or d.window.list) then return false,changed end
+    if t.loot then return loot.choose(cc,s,t.loot,d,commit,scan) end
+    return boxes.choose(cc,s,t.window,t.it,t.pick,d,commit,scan)
+end
+
+local function destinations(cc,s,t)
+    local rows,options={},s.controls
+    local scan={nodes={}}
+    local function add(d,text)
+        local ok,reason,waiting=choose(cc,s,t,d,false,scan)
+        if not ok and not waiting and not options.show_unavailable then return end
+        local hint=waiting and "Check" or d.capacity and (d.used.." / "..d.capacity) or ""
+        local blocked=not ok and not waiting and (reason or "Unavailable") or nil
+        local r=row(rows,"target",text,blocked and "Blocked" or hint,d,blocked)
+        r.tint=cfg.label_color(d.label)
+        for _,link in ipairs(d.path or {}) do t.watched[link.id]=true end
+    end
+    if t.it then
+        for _,loc in ipairs(locations) do
+            local grid=layout.destination(s.board,loc[1])
+            if grid and grid.capacity>0 and loc[1]~=location(t) then
+                local slot=s.targets and s.targets[loc[3]]
+                local label=slot and slot.object and store.label(slot.object,slot.sec)
+                add({where=loc[1],used=grid.used,capacity=grid.capacity,label=label},cfg.label_title(label,loc[2]))
+            end
+        end
+    end
+    local it=t.it or t.loot.item
+    local targets={}
+    for _,w in ipairs(s.windows or {}) do
+        local path=w.view.path
+        local link=path[#path]
+        if w~=t.window and w.board and not w.list and (options.nested_destinations or #path==1)
+            and boxes.accepts_item(w.view,it) then
+            targets[#targets+1]={window=w,board=w.board,path=path,id=link.id,sec=link.sec,order=w.number}
+        end
+    end
+    if options.closed_targets then
+        for _,d in ipairs(boxes.destinations(s,{manual=it.sec,allow_nested=options.nested_destinations})) do
+            targets[#targets+1]=d
+        end
+    end
+    table.sort(targets,function(a,b)
+        if a.order~=b.order then return (a.order or 99)<(b.order or 99) end
+        return a.id<b.id
+    end)
+    for _,d in ipairs(targets) do
+        d.label=store.label(d.id,d.sec)
+        local text=cfg.label_title(d.label,title(d.sec))
+        local root=d.path[1]
+        local prefix=d.window and string.format("%02d  ",d.order) or ""
+        if root.source then prefix=prefix.."Loot / " end
+        if #d.path>1 then
+            local parent=d.path[#d.path-1]
+            local mark=store.label(parent.id,parent.sec)
+            prefix=prefix..(cfg.short_label(mark,10) or title(parent.sec):sub(1,10)).." / "
+        end
+        add(d,prefix..text)
+    end
+    -- Number duplicates, including unlabelled identical cases.
+    local count={}
+    for _,r in ipairs(rows) do count[r.text]=(count[r.text] or 0)+1 end
+    for _,r in ipairs(rows) do
+        if count[r.text]>1 and r.target.id then r.text="#"..r.target.id.."  "..r.text end
+    end
+    return rows
+end
+local function sort(cc,s,t)
+    if t.slot then return inventory_tetris.sort_action(cc,s,nil,location(t)) end
+    for _,w in ipairs(s.windows or {}) do
+        if w.view.path[#w.view.path].id==t.id then return inventory_tetris.sort_action(cc,s,w) end
+    end
+    if not t.public and not s.review and not inventory_tetris_access.magazine_busy() and not inventory_tetris_pickups.received() then
+        return boxes.sort_closed(t.view,t.id,t.sec,cfg.sort_config())
+    end
+end
+
+local function run(cc,s,t,r)
+    local cmd=r.cmd
+    if cmd=="target" then
+        local d=r.target
+        if d.path and not d.window then d.wake=true end
+        local ok,reason,wait=choose(cc,s,t,d,false)
+        if not ok then return false,reason,wait end
+        return choose(cc,s,t,d,true)
+    elseif cmd=="player" then return player(cc,s,t,r.target,true)
+    elseif cmd=="open" then
+        if t.window then return win.enter_item(cc,s,t.window,t.it) end
+        cc.owner:IT_Open(t.id,t.loot and "npc_bag" or "actor_bag")
+        return boxes.find(t.id)~=nil
+    elseif cmd=="label" then
+        s.label_request={id=t.id,sec=t.sec,view=t.view,slot=t.slot}
+        return true
+    elseif cmd=="lock" then return keys.toggle(s,t.it)
+    elseif cmd=="assign" then
+        if t.view and not boxes.label_member(t.view,t.id,t.sec) then return false,changed end
+        return route.assign(s,t.id,t.sec,r.target)
+    elseif cmd=="sort" then return sort(cc,s,t)~=nil
+    elseif cmd=="pick" then return win.select_member(s,t.window,t.it)
+    elseif cmd=="detach" then
+        if t.mount then
+            return inventory_tetris_mounts.move(cc,s,{view=t.view,side=t.mount.side,id=t.id},{public=t.view.path[1].source})
+        end
+        return inventory_tetris_pouches.change(cc,s,t.slot,nil)
+    end
+end
+
+local function release(t)
+    if t.awake then boxes.release_targets({t.awake});t.awake=nil end
+end
+
+local function show(cc,s,t,page)
+    local rows
+    if page=="send" then
+        rows=destinations(cc,s,t)
+        if #rows==0 then row(rows,"none","No compatible destination",nil,nil,"Check space, filters and locks.") end
+    elseif page=="route" then
+        rows={}
+        local current=store.route(t.id,t.sec) or "manual"
+        for _,id in ipairs({"manual","automatic","preferred"}) do
+            row(rows,"assign",labels[id],current==id and "[x]" or "",id)
+        end
+    else rows=main_rows(cc,s,t) end
+    if #rows==0 then return end
+    t.page=page
+    inventory_tetris_action_menu.show(cc,s,t,rows)
+end
+
+function cancel(s)
+    local d=s.command_dialog
+    if d then
+        release(d.subject)
+        d:close()
+    end
+end
+
+local function press(cc,s,t,r)
+    if not valid(cc,s,t) then cancel(s);return end
+    if r.cmd=="back" then
+        if t.page and t.action~="send" then
+            release(t)
+            t.wait=nil
+            show(cc,s,t,nil)
+        else cancel(s) end
+        return
+    end
+    if r.blocked then return r.blocked end
+    if r.cmd=="send" or r.cmd=="route" then show(cc,s,t,r.cmd);return end
+    if r.cmd=="target" and r.target.path and not r.target.window then t.awake=r.target end
+    local ok,reason,waiting=run(cc,s,t,r)
+    if waiting then
+        local now=time_global()
+        if not t.wait then t.wait={row=r,limit=now+2400} end
+        if now<t.wait.limit then
+            t.wait.next=now+180
+            return "Waiting for storage..."
+        end
+        reason="Storage offline. Try again."
+    end
+    t.wait=nil
+    if ok or not valid(cc,s,t) then cancel(s);return end
+    release(t)
+    return reason or "Action unavailable."
+end
+
+local function dispatch(cc,s,t,r)
+    local ok,why=pcall(press,cc,s,t,r)
+    if not ok then
+        cancel(s)
+        printf("[Inventory Tetris] Action cancelled (%s)",tostring(why))
+    elseif why and s.command_dialog then s.command_dialog:status(why) end
+end
+
+function select_row(cc,s,t,r)
+    if not t.wait or r.cmd=="back" then dispatch(cc,s,t,r) end
+end
+
+function clear(s)
+    cancel(s)
+    s.native_subject,s.command_request,s.command_down=nil,nil,nil
+end
+
+function expire(s,id)
+    local function invalidate(t)
+        if t and t.watched[id] then t.expired=true end
+    end
+    invalidate(s.native_subject)
+    invalidate(s.command_request)
+    if s.command_dialog then invalidate(s.command_dialog.subject) end
+end
+
+local function launch(cc,s,t)
+    if not valid(cc,s,t) then return end
+    inventory_tetris_tooltip.hide(s)
+    if t.action and t.action~="actions" then
+        for _,r in ipairs(main_rows(cc,s,t)) do
+            if r.cmd==t.action then
+                if r.cmd=="route" then
+                    r.cmd="assign"
+                    r.target=next_mode[store.route(t.id,t.sec) or "manual"]
+                end
+                dispatch(cc,s,t,r)
+                return
+            end
+        end
+        return
+    end
+    show(cc,s,t,nil)
+end
+
+function update(cc,s)
+    if s.native_subject and not (cc.owner.item_props and cc.owner.item_props:IsShown()) then s.native_subject=nil end
+    if s.command_dialog then
+        local t=s.command_dialog.subject
+        if t.expired or s.board~=t.board or not idle(cc,s) or cc.owner.npc_id~=t.owner
+            or not s.command_dialog:IsShown() then cancel(s)
+        elseif s.command_dialog.pending then
+            local ok,err=pcall(s.command_dialog.commit,s.command_dialog)
+            if not ok then
+                cancel(s)
+                printf("[Inventory Tetris] Menu selection cancelled (%s)",tostring(err))
+            end
+        elseif t.wait and time_global()>=t.wait.next then dispatch(cc,s,t,t.wait.row) end
+    elseif s.command_request and not (cc.owner.item_props and cc.owner.item_props:IsShown()) then
+        local t=s.command_request
+        s.command_request=nil
+        local ok,err=pcall(launch,cc,s,t)
+        if not ok then
+            cancel(s)
+            printf("[Inventory Tetris] Action menu unavailable (%s)",tostring(err))
+        end
+    end
+end
+
+local function invoke(cc,s,action)
+    if action=="close" then
+        if not s.window then return end
+        win.close(s)
+        return true
+    end
+    if action=="previous" or action=="next" then return win.cycle(s,action=="next" and 1 or -1) end
+    local t=hover(cc,s)
+    if action=="sort" and (not t or not t.container) then
+        local w,can=win.sort_target(s,false)
+        if w and can then inventory_tetris.sort_action(cc,s,w);return true end
+        if not w then
+            local where=inventory_tetris_view.sort_target(cc,s,false)
+            if where~=nil then inventory_tetris.sort_action(cc,s,nil,where);return true end
+        end
+        return
+    end
+    if not t then return end
+    if action=="open" and not (t.container and (t.it or t.loot)) then return end
+    t.action=action
+    s.command_request=t
+    return true
+end
+
+function key(cc,s,k,event)
+    if s.command_down==k then
+        if event==ui_events.WINDOW_KEY_RELEASED then s.command_down=nil end
+        return true
+    end
+    if event~=ui_events.WINDOW_KEY_PRESSED or s.command_down or s.command_request then return end
+    local gui=cc.owner
+    if not idle(cc,s) or keys.mask(gui,s)~=0 or (gui.item_props and gui.item_props:IsShown())
+        or (gui.CC.picker and gui.CC.picker:IsShown()) then return end
+    local ok,used=pcall(invoke,cc,s,s.controls.keys[k])
+    if not ok then printf("[Inventory Tetris] Shortcut unavailable (%s)",tostring(used));return end
+    if used then s.command_down=k;return true end
+end

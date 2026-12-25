@@ -1,0 +1,79 @@
+; Wearable hip pouches. Restart after editing.
+; Only new private corpse loot and newly marked random world stashes qualify.
+[settings]
+corpses = true
+marked_stashes = true
+logging = false
+; Forfeit this award if either kind of pouch is already present.
+skip_existing_pouch = true
+
+; Chance out of 10000, then tier shares out of 100. One shared roll per
+; source. The hip row must fit after the rig, backpack and expansion rows.
+;                chance, improvised, field, advanced
+[rates]
+novice       =     3, 100,  0,  0
+trainee      =     4,  90, 10,  0
+experienced  =     6,  75, 25,  0
+professional =     8,  55, 40,  5
+veteran      =    10,  35, 50, 15
+expert       =    15,  20, 50, 30
+master       =    20,  10, 45, 45
+legend       =    25,   5, 35, 60
+stash_common =    30,  50, 40, 10
+stash_rare   =   100,  10, 40, 50
+
+[aliases]
+army_npc = army
+greh_npc = greh
+
+; Relative weights in model order. Zero excludes a model. A missing or
+; invalid row forfeits the award. Stashes use their own pool.
+; Use [hip_slot] models in containers.ltx and add them to death_generic
+; keep_items. The Field hip pouch retains its original it_case_hip ID.
+[improvised]
+models   = it_hip_light
+stalker  = 1
+bandit   = 1
+renegade = 1
+csky     = 1
+ecolog   = 1
+freedom  = 1
+dolg     = 1
+army     = 1
+killer   = 1
+monolith = 1
+greh     = 1
+isg      = 1
+stash    = 1
+
+[field]
+models   = it_case_hip
+stalker  = 1
+bandit   = 1
+renegade = 1
+csky     = 1
+ecolog   = 1
+freedom  = 1
+dolg     = 1
+army     = 1
+killer   = 1
+monolith = 1
+greh     = 1
+isg      = 1
+stash    = 1
+
+[advanced]
+models   = it_hip_cartridge, it_hip_trail
+stalker  = 30, 70
+bandit   = 45, 55
+renegade = 25, 75
+csky     = 30, 70
+ecolog   = 10, 90
+freedom  = 55, 45
+dolg     = 75, 25
+army     = 80, 20
+killer   = 65, 35
+monolith = 70, 30
+greh     = 35, 65
+isg      = 60, 40
+stash    = 50, 50

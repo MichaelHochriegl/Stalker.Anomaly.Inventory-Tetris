@@ -1,0 +1,167 @@
+-- One binding snapshot per inventory session. Never change host key assignments.
+local fields={
+    {id="shortcut_button",def=true},
+    {id="shortcut_hints",def=true},
+    {id="window_actions",def=true},
+    {id="menu_navigation",def=true},
+    {id="warn_conflicts",def=true},
+    {id="send_to",def=true},
+    {id="closed_targets",def=true},
+    {id="nested_destinations",def=true},
+    {id="show_unavailable",def=false},
+    {id="key_actions",def=210},
+    {id="key_open",def=28},
+    {id="key_previous",def=201},
+    {id="key_next",def=209},
+    {id="key_label",def=0},
+    {id="key_lock",def=0},
+    {id="key_send",def=0},
+    {id="key_route",def=0},
+    {id="key_sort",def=0},
+    {id="key_close",def=0},
+}
+local defaults
+local function read()
+    local ini=ini_file([[inventory_tetris\shortcuts.ltx]])
+    local f={}
+    for i=0,ini:line_count("controls")-1 do
+        local ok,k,v=ini:r_line("controls",i,"","")
+        if ok then
+            v=v:gsub("%s","")
+            if v=="true" or v=="false" then f[k]=v=="true" else f[k]=tonumber(v) end
+        end
+    end
+    return f
+end
+
+local function valid(d,v)
+    return type(d)==type(v) and (type(d)=="boolean" or (v>=0 and v<=255 and v==math.floor(v)))
+end
+
+local function base()
+    if not defaults then
+        local ok,values=pcall(read)
+        defaults={}
+        for _,c in ipairs(fields) do
+            local v=ok and values[c.id]
+            if not ok or not valid(c.def,v) then v=c.def end
+            defaults[c.id]=v
+        end
+    end
+    return defaults
+end
+
+function menu(group)
+    local f=base()
+    for _,c in ipairs(fields) do
+        local key=type(c.def)=="number"
+        -- MCM uses -1 for an unbound key and treats zero as a conflict.
+        local v=f[c.id]
+        group[#group+1]={id=c.id,type=key and "key_bind" or "check",def=v==0 and -1 or v,val=key and 2 or 1}
+    end
+end
+
+local function option(m,path)
+    if m and m.get then
+        -- MCM logs missing optional add-ons even inside pcall(get).
+        if m.check_opt_table then
+            local ok,known=pcall(m.check_opt_table,path)
+            if not ok or not known then return end
+        end
+        local ok,v=pcall(m.get,path)
+        if ok then return v end
+    end
+end
+
+local reported={}
+local function reserved(k)
+    -- Native inventory tabs, Shift+T/P, rotation, repack, text and modal controls.
+    if k==1 or (k>=2 and k<=11) or k==14 or k==19 or k==20 or k==25 or k==29 or k==42
+        or k==54 or k==56 or k==63 or (k>=71 and k<=83) or k==157 or k==184
+        or k==200 or k==203 or k==205 or k==208 or k==211 then return true end
+    if dik_to_bind and key_bindings then
+        local ok,taken=pcall(function()
+            local b=dik_to_bind(k)
+            if not b then return false end
+            for _,name in ipairs({"kUSE","kINVENTORY","kACTIVE_JOBS","kCUSTOM15","kQUIT","kCONSOLE",
+                "kQUICK_USE_1","kQUICK_USE_2","kQUICK_USE_3","kQUICK_USE_4"}) do
+                if b==key_bindings[name] then return true end
+            end
+        end)
+        if ok then return taken end
+    end
+end
+
+function snapshot(m)
+    local f={keys={}}
+    local ltx=base()
+    local used={}
+    for _,path in ipairs({"magazines/hotkeys/key_load_mag","magazines/hotkeys/key_unload_mag",
+        "magazines/hotkeys/key_loadout_mag","drop_and_disassemble_item/key_drop",
+        "drop_and_disassemble_item/key_disa","drop_item/key_drop"}) do
+        local k=option(m,path)
+        if k then used[k]=path end
+    end
+    for _,c in ipairs(fields) do
+        local id=c.id
+        local v=option(m,(type(c.def)=="number" and "inventory_tetris/keys/" or "inventory_tetris/menus/")..id)
+        if v==-1 and type(c.def)=="number" then v=0 end
+        if not valid(c.def,v) then v=ltx[id] end
+        if type(v)=="number" and v~=0 then
+            local conflict=used[v] or (reserved(v) and "inventory")
+            if conflict then
+                local reason=id.." ("..v..") conflicts with "..conflict
+                if f.warn_conflicts and not reported[reason] then
+                    printf("[Inventory Tetris] Disabled shortcut %s",reason)
+                    reported[reason]=true
+                end
+                v=0
+            else
+                used[v]=id
+                f.keys[v]=id:sub(5)
+            end
+        end
+        f[id]=v
+    end
+    return f
+end
+
+local names={[12]="-",[13]="=",[15]="Tab",[26]="[",[27]="]",[28]="Enter",
+    [39]=";",[40]="'",[41]="`",[43]="\\",[51]=",",[52]=".",[53]="/",[55]="Num *",
+    [57]="Space",[58]="Caps Lock",[69]="Num Lock",[70]="Scroll Lock",[87]="F11",[88]="F12",
+    [100]="F13",[101]="F14",[102]="F15",[156]="Num Enter",[181]="Num /",[183]="PrtSc",
+    [197]="Pause",[199]="Home",[201]="PgUp",[207]="End",[209]="PgDn",[210]="Ins",
+    [219]="Left Win",[220]="Right Win",[221]="Menu"}
+local letters={[16]="QWERTYUIOP",[30]="ASDFGHJKL",[44]="ZXCVBNM"}
+
+-- Use MCM's keyboard layout even for LTX bindings. The binding itself
+-- always comes from the same conflict-checked snapshot as the dispatcher.
+function binding(f,action)
+    local k=f["key_"..action]
+    if not k or k==0 then return "" end
+    local m=rawget(_G,"ui_mcm")
+    local display=m and (m.display_key or m.dispaly_key)
+    if display then
+        local ok,name=pcall(display,k)
+        if ok and type(name)=="string" and name~="" and name~="<!!!>" then return name end
+    end
+    if names[k] then return names[k] end
+    for start,row in pairs(letters) do
+        if k>=start and k<start+#row then return row:sub(k-start+1,k-start+1) end
+    end
+    if k>=59 and k<=68 then return "F"..(k-58) end
+    return "DIK "..k
+end
+
+function hint(f,action)
+    return f.shortcut_hints and binding(f,action) or ""
+end
+
+function chord(mask,button)
+    local result=""
+    if mask==0 then return "" end
+    if mask%4>=2 then result="Ctrl+" end
+    if mask>=4 then result=result.."Alt+" end
+    if mask%2==1 then result=result.."Shift+" end
+    return result..(button or "LMB")
+end

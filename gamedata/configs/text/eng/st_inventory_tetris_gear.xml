@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_it_open"><text>Open container</text></string>
+    <string id="st_it_label"><text>Edit container label</text></string>
+    <string id="st_it_send"><text>Send to...</text></string>
+    <string id="st_it_label_apply"><text>Apply</text></string>
+    <string id="st_it_label_clear"><text>Clear label</text></string>
+    <string id="st_it_label_cancel"><text>Cancel</text></string>
+    <string id="st_it_automatic"><text>Mark for automatic loot</text></string>
+    <string id="st_it_preferred"><text>Prefer for automatic loot</text></string>
+    <string id="st_it_manual"><text>Remove loot assignment</text></string>
+    <string id="st_it_patrol"><text>Patrol chest rig</text></string>
+    <string id="st_it_patrol_desc"><text>A light chest rig with three short sleeves, one 2x2 drum pocket and two small loops. Items stay inside when you remove the rig. Drag it to TACTICAL RIG for quick access to ammunition and medical supplies.</text></string>
+    <string id="st_it_smersh"><text>Smersh-AK</text></string>
+    <string id="st_it_smersh_desc"><text>A belt and harness with four short sleeves, two 2x2 compartments and three single cells below. A long magazine needs a tall expansion pouch. Items stay inside when you remove the rig. Drag it to TACTICAL RIG to equip.</text></string>
+    <string id="st_it_cutaway"><text>Cut-down satchel</text></string>
+    <string id="st_it_cutaway_desc"><text>A canvas satchel cut down and slung high on the chest. The square pocket takes a drum or two standard magazines. Two small loops keep loose supplies handy.</text></string>
+    <string id="st_it_marsh"><text>Marsh straps</text></string>
+    <string id="st_it_marsh_desc"><text>Two narrow sleeves sewn onto a pair of shoulder straps. Each takes a long magazine. A bandage stuffed into the bottom leaves room for a shorter one.</text></string>
+    <string id="st_it_issue"><text>Issue chest panel</text></string>
+    <string id="st_it_issue_desc"><text>Three separate sleeves for standard magazines. Keep one empty to stow the magazine coming out of the weapon.</text></string>
+    <string id="st_it_hunter"><text>Hunter's belt</text></string>
+    <string id="st_it_hunter_desc"><text>Two flat pockets for ammunition and three small pockets for loose gear. Turn standard magazines sideways to slip them in. Worn in the tactical rig slot.</text></string>
+    <string id="st_it_drum"><text>Twin drum sling</text></string>
+    <string id="st_it_drum_desc"><text>Two staggered square pockets hang from a broad strap. Both take drums, leaving room to stow one while the spare is still in place. As a starting upgrade, this sling replaces your issued rig. Return it before starting to get the rig and your points back.</text></string>
+    <string id="st_it_type56"><text>Type 56</text></string>
+    <string id="st_it_type56_desc"><text>Three deep magazine sleeves flanked by four small pockets. The stitching runs the full length of each sleeve. Wide items have to go in the pack.</text></string>
+    <string id="st_it_scout"><text>Scout webbing</text></string>
+    <string id="st_it_scout_desc"><text>Two tall outer sleeves and two short ones surround a square pocket. The left straps take an extra magazine sleeve. The right straps carry supplies.</text></string>
+    <string id="st_it_field_mk2"><text>Field Mk II</text></string>
+    <string id="st_it_field_mk2_desc"><text>One large 3x3 pocket for bulky gear or mixed magazines. A long magazine slides sideways into the upper pocket. A short sleeve and four single pockets complete the panel.</text></string>
+    <string id="st_it_gunner"><text>Gunner's harness</text></string>
+    <string id="st_it_gunner_desc"><text>Six deep sleeves for long magazines and two small pockets for loose gear. The left side takes an extra tall pouch. None of the sleeves will take a drum.</text></string>
+    <string id="st_it_assault_mk2"><text>Assault Mk II</text></string>
+    <string id="st_it_assault_mk2_desc"><text>Ten separate sleeves for standard magazines and four small pockets below. The short dividers leave no room for long magazines or drums, even with both expansions fitted.</text></string>
+    <string id="st_it_supported_pouches"><text>Compatible pouches</text></string>
+    <string id="st_it_compatible_rigs"><text>Compatible rigs</text></string>
+    <string id="st_it_mount_both"><text>Either side</text></string>
+    <string id="st_it_mount_left"><text>Left only</text></string>
+    <string id="st_it_mount_right"><text>Right only</text></string>
+</string_table>

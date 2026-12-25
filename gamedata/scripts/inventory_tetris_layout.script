@@ -1,0 +1,448 @@
+-- Only one rectangle per displayed stack. Coordinates are one-based.
+-- No references to the game, windows or engine objects in the save format.
+local floor = math.floor
+local function whole(n, limit)
+    return type(n) == "number" and n >= 1 and n <= limit and floor(n) == n
+end
+
+function size(item, rotated)
+    if rotated then return item.h, item.w end
+    return item.w, item.h
+end
+
+-- Preserve the existing boolean rig flag in saves. A pocket is its own
+-- one-cell destination, never a row that long items can span.
+function location(item)
+    return item.hip and "hip" or item.pocket and "pocket" or item.rig or false
+end
+
+function destination(b,where)
+    if where=="hip" then return b.hip end
+    return where=="pocket" and b.pockets or where and b.rig or b
+end
+
+local function source(b,item)
+    return destination(b,location(item))
+end
+
+local function permits(grid,item)
+    if not grid then return false end
+    if grid.hip_policy and (item.mag or not grid.hip_policy.accepts(item.sec)) then return false end
+    if grid.no_containers and item.container then return false end
+    if grid.single and (item.mag or item.w~=1 or item.h~=1) then return false end
+    return true
+end
+
+function in_mount(grid,item)
+    local row=grid.map and grid.map[item.y]
+    return row and row[item.x] and row[item.x].side
+end
+
+function inside(grid,item,x,y,rotated)
+    if not permits(grid,item) then return false end
+    local w,h=size(item,rotated)
+    if not whole(x,grid.cols-w+1) or not whole(y,grid.rows-h+1) then return false end
+    -- Each compiled compartment is a verified rectangle. A single
+    -- lookup and two bounds checks reject holes and both kinds of seam.
+    if grid.map then
+        local p=grid.map[y][x]
+        return p~=nil and not (grid.skip_mounts and p.side) and x+w<=p.x+p.w and y+h<=p.y+p.h
+            and (not p.policy or (not item.container and p.policy.accepts(item.sec)))
+    end
+    return true
+end
+
+local function free(grid,item,x,y,rotated)
+    if not inside(grid,item,x,y,rotated) then return false end
+    local w,h=size(item,rotated)
+    for j=y,y+h-1 do
+        local row=grid.cells[j]
+        if row then
+            for i=x,x+w-1 do
+                if row[i] and row[i]~=item and row[i]~=item.ignore then return false end
+            end
+        end
+    end
+    return true
+end
+
+function fits(board,item,x,y,rotated,rig)
+    local grid=rig==nil and source(board,item) or destination(board,rig)
+    return free(grid,item,x,y,rotated)
+end
+
+-- Try the usual anchor first. In a tight gap the mouse can be over
+-- another square of the same footprint. Only consider placements that
+-- cover that empty square. Occupied targets keep their swap/deposit rules.
+function drag_position(board,item,cx,cy,turned,where,dx,dy)
+    local grid=destination(board,where)
+    local x,y=cx-(dx or 0),cy-(dy or 0)
+    if free(grid,item,x,y,turned) then return x,y,true end
+    local w,h=size(item,turned)
+    if (w==1 and h==1) or (grid.cells[cy] and grid.cells[cy][cx])
+        or not whole(cx,grid.cols) or not whole(cy,grid.rows) then return x,y,false end
+    local bx,by,distance
+    for row=math.max(1,cy-h+1),math.min(cy,grid.rows-h+1) do
+        for col=math.max(1,cx-w+1),math.min(cx,grid.cols-w+1) do
+            local score=(col-x)^2+(row-y)^2
+            if score>0 and (not distance or score<distance) and free(grid,item,col,row,turned) then
+                bx,by,distance=col,row,score
+            end
+        end
+    end
+    return bx or x,by or y,bx~=nil
+end
+
+local function stamp(grid,item,value)
+    local w,h=size(item,item.rotated)
+    grid.used=grid.used+(value and 1 or -1)*w*h
+    grid.count=grid.count+(value and 1 or -1)
+    for j=item.y,item.y+h-1 do
+        local row=grid.cells[j] or {}
+        grid.cells[j]=row
+        for i=item.x,item.x+w-1 do row[i]=value end
+    end
+end
+
+local function put(b,grid,item,x,y,rotated)
+    item.x,item.y,item.rotated=x,y,rotated
+    item.rig,item.pocket,item.excess=grid==b.rig,grid==b.pockets,false
+    item.hip=grid.hip_key
+    stamp(grid,item,item)
+end
+
+local function previous(item,saved)
+    local best
+    for _,id in ipairs(item.ids) do
+        local a=saved[id]
+        if a and a.sec==item.sec and (a.rig or a.pocket or a.hip or (a.w==item.w and a.h==item.h)) then
+            if a.rig then return a end
+            if not best or a.manual then best=a end
+        end
+    end
+    return best
+end
+
+-- Cache a scan position per shape only while building a layout. Every
+-- successful placement consumes space, so earlier candidates stay blocked.
+local function scan(grid,item,turned,starts)
+    -- A rejected container must not exhaust the shape cache for a
+    -- perfectly valid item of the same size on the next refit.
+    if not permits(grid,item) then return end
+    local w,h=size(item,turned)
+    local width=grid.cols
+    if w>width or h>grid.rows or (not item.ignore and grid.used+w*h>grid.capacity) then return end
+    local k=w*512+h
+    if grid.profile and grid.profile.mounts then k=item.sec.."/"..k end
+    local first=starts and starts[k] or 0
+    local limit=width*(grid.rows-h+1)
+    for n=first,limit-1 do
+        local x,y=n%width+1,floor(n/width)+1
+        if free(grid,item,x,y,turned) then
+            if starts then starts[k]=n+w end
+            return x,y
+        end
+    end
+    if starts then starts[k]=limit end
+end
+
+function vacancy(b,item,rotated,rig)
+    return scan(destination(b,rig),item,rotated)
+end
+
+local function fill(b,grid,item)
+    local turn=item.rotated
+    local x,y=scan(grid,item,turn,grid.starts)
+    if not x and item.h~=item.w then
+        turn=not turn
+        x,y=scan(grid,item,turn,grid.starts)
+    end
+    if not x then return false end
+    put(b,grid,item,x,y,turn)
+    return true
+end
+
+local function grid(cols,rows,profile)
+    return {cols=cols,rows=rows,cells={},used=0,count=0,starts={},profile=profile,
+            map=profile and profile.map,capacity=profile and profile.capacity or cols*rows}
+end
+
+function plan(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storage,hip,key)
+    rig_rows=rig_rows or 0
+    assert(whole(cols,256) and (bag_rows==0 or whole(bag_rows,512)), "invalid backpack geometry")
+    assert(rig_rows==0 or whole(rig_rows,64),"invalid rig size")
+    local b=grid(cols,bag_rows,storage)
+    b.items,b.by_index=entries,{}
+    b.rig,b.excess=grid(profile and profile.cols or cols,rig_rows,profile),{}
+    b.pockets=grid(pockets or 0,1)
+    b.pockets.single=true
+    local hp=hip and hip.profile
+    b.hip=grid(hp and hp.cols or 0,hp and hp.rows or 0,hp)
+    b.hip.hip_policy,b.hip.hip_key,b.hip.no_containers=hip,key,true
+    b.rig.no_containers,b.pockets.no_containers=true,true
+    local hip_wait={}
+    local fixed,manual,automatic,rig_wait,pocket_wait,loose={},{},{},{},{},{}
+    for _,item in ipairs(entries) do
+        assert(whole(item.w,256) and whole(item.h,128),"unsupported item footprint")
+        b.by_index[item.index]=item
+        local old=previous(item,saved)
+        local want=old and old.rig or false
+        if item.carried~=nil then want=item.carried end
+        local pocket=not want and not item.mag and old and old.pocket or false
+        item.hip=old and old.hip==key and not want and not pocket and key or nil
+        if repack and not item.fixed and not want and not pocket and not item.hip then old=nil end
+        item.pocket=pocket
+        item.old,item.rig,item.excess=old,want,false
+        item.x,item.y=nil,nil
+        item.manual=old and old.manual or false
+        local dest=item.fixed and fixed or item.manual and manual or automatic
+        dest[#dest+1]=item
+    end
+
+    -- Reserve every still-valid placement before finding new homes. A
+    -- smaller outfit must never dislodge a valid manual backpack placement.
+    for _,group in ipairs({fixed,manual,automatic}) do
+        for _,item in ipairs(group) do
+            local a=item.old
+            item.old=nil
+            item.rotated=a and a.rotated or false
+            local dest=source(b,item)
+            if a and location(a)==location(item) and
+                free(dest,item,a.x,a.y,item.rotated) then
+                put(b,dest,item,a.x,a.y,item.rotated)
+            else
+                local list=item.hip and hip_wait or item.rig and rig_wait or item.pocket and pocket_wait or loose
+                list[#list+1]=item
+            end
+        end
+    end
+    for _,item in ipairs(hip_wait) do
+        if not fill(b,b.hip,item) then
+            item.protected=true
+            loose[#loose+1]=item
+        end
+    end
+    for _,item in ipairs(rig_wait) do
+        if not fill(b,b.rig,item) then loose[#loose+1]=item end
+    end
+    for _,item in ipairs(pocket_wait) do
+        if not fill(b,b.pockets,item) then loose[#loose+1]=item end
+    end
+    -- A failed fit has no stored coordinates or quick-use privileges.
+    for _,item in ipairs(loose) do
+        if not fill(b,b,item) then
+            item.hip,item.rig,item.pocket,item.excess=nil,false,false,true
+            b.excess[#b.excess+1]=item
+        end
+    end
+    b.starts,b.rig.starts,b.pockets.starts=nil,nil,nil
+    return b
+end
+
+local function earlier(a,b)
+    if a.protected~=b.protected then return a.protected end
+    local x,y=a.w*a.h,b.w*b.h
+    if x~=y then return x>y end
+    return a.index<b.index
+end
+
+-- Native cells normally arrive in ascending index order. Within each
+-- protection/area group that is already the final tie-break order. Sort
+-- only the distinct groups. Preserve the old comparator for synthetic
+-- indices and mixed nil/false flags, which it treats differently.
+local function order_retry(items)
+    if #items<64 then return table.sort(items,earlier) end
+    local groups,keys={},{}
+    local previous,missing,explicit
+    for _,it in ipairs(items) do
+        if it.protected==nil then missing=true
+        elseif it.protected==false then explicit=true end
+        if (missing and explicit) or (previous and it.index<=previous) then
+            return table.sort(items,earlier)
+        end
+        previous=it.index
+        local area=it.w*it.h
+        -- Negative keys precede every unprotected item. Larger areas
+        -- precede smaller ones on either side of zero.
+        local key=it.protected and -area or 1/area
+        local group=groups[key]
+        if not group then
+            group={}
+            groups[key]=group
+            keys[#keys+1]=key
+        end
+        group[#group+1]=it
+    end
+    table.sort(keys)
+    local i=0
+    for _,key in ipairs(keys) do
+        for _,it in ipairs(groups[key]) do
+            i=i+1
+            items[i]=it
+        end
+    end
+end
+
+-- Try one deterministic pack pass before proposing drops. Work on
+-- copies so that a worse result cannot invalidate the first layout.
+function arrange(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storage,hip,key)
+    local board=plan(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storage,hip,key)
+    if #board.excess==0 or bag_rows==0 then return board end
+    local retry={}
+    for i,it in ipairs(entries) do
+        retry[i]={index=it.index,ids=it.ids,ci=it.ci,sec=it.sec,w=it.w,h=it.h,
+                  source_w=it.source_w,source_h=it.source_h,fixed=it.fixed,
+                  carried=it.carried,protected=it.protected,mag=it.mag,container=it.container,stack_key=it.stack_key}
+    end
+    order_retry(retry)
+    local alt=plan(retry,cols,bag_rows,saved,rig_rows,true,pockets,profile,storage,hip,key)
+    local function cost(b)
+        local protected,objects=0,0
+        for _,it in ipairs(b.excess) do
+            if it.protected then protected=protected+1 end
+            objects=objects+#it.ids
+        end
+        return protected,objects
+    end
+    local p,n=cost(board)
+    local pp,nn=cost(alt)
+    if pp<p or (pp==p and nn<n) then return alt end
+    return board
+end
+
+-- Only for drawing and hit testing the items about to drop. The backpack
+-- keeps its real row count. No placement can target an unowned square.
+function project_drops(b,detached)
+    b.draw_cols=b.cols
+    for _,it in ipairs(b.excess) do
+        if detached or it.ci then b.draw_cols=math.max(b.draw_cols,it.w) end
+    end
+    local marks=grid(b.draw_cols,128*#b.excess)
+    local last=0
+    for _,it in ipairs(b.excess) do
+        if detached or it.ci then
+            local x,y=scan(marks,it,false,marks.starts)
+            assert(x,"invalid drop footprint")
+            it.x,it.y,it.rotated=x,y,false
+            stamp(marks,it,it)
+            last=math.max(last,y+it.h-1)
+            it.y=y+b.rows
+        end
+    end
+    for y,row in pairs(marks.cells) do b.cells[b.rows+y]=row end
+    b.draw_rows=b.rows+last
+end
+
+function move(b,item,x,y,rotated,rig)
+    if rig==nil then rig=location(item) end
+    local dest=destination(b,rig)
+    if item.excess or b.by_index[item.index]~=item or not free(dest,item,x,y,rotated) then return false end
+    stamp(source(b,item),item,nil)
+    put(b,dest,item,x,y,rotated)
+    item.manual=true
+    return true
+end
+
+-- An exact exchange needs no temporary free cell. Limit it to one grid
+-- so it cannot change the quick-use or magazine state of either stack.
+function exchange_target(b,item,x,y,turned,where)
+    if item.excess or where~=location(item) or turned~=item.rotated or b.by_index[item.index]~=item then return end
+    local row=source(b,item).cells[y]
+    local other=row and row[x]
+    if not other or other==item or other.excess or other.x~=x or other.y~=y
+        or other.index<1 or b.by_index[other.index]~=other then return end
+    local w,h=size(item,turned)
+    local ow,oh=size(other,other.rotated)
+    if w==ow and h==oh then return other end
+end
+
+function exchange(b,item,other)
+    local where=location(item)
+    if exchange_target(b,item,other.x,other.y,item.rotated,where)~=other then return false end
+    local g=source(b,item)
+    local x,y=item.x,item.y
+    stamp(g,item,nil)
+    stamp(g,other,nil)
+    put(b,g,item,other.x,other.y,item.rotated)
+    put(b,g,other,x,y,other.rotated)
+    item.manual,other.manual=true,true
+    return true
+end
+
+-- Keep the same square of the item under the cursor through both turns.
+function rotate(item, dx, dy, rotated)
+    if item.w == item.h then return dx,dy,rotated end
+    if rotated then return dy, item.h-1-dx, false end
+    return item.h-1-dy, dx, true
+end
+
+-- Store the grabbed cell separately from the continuous pointer offset.
+-- Source icon pixels, logical squares and destination pixels can all differ.
+function grab(d,u,v)
+    local w,h=size(d.physical or d.item,d.rotated)
+    if u and v and u>=0 and u<1 and v>=0 and v<1 then
+        d.gx,d.gy=u*w,v*h
+        d.dx,d.dy=floor(d.gx),floor(d.gy)
+    else
+        -- Native list rows and keyboard holds may have no spatial hit.
+        d.centered=true
+        d.gx,d.gy=w/2,h/2
+        d.dx,d.dy=floor((w-1)/2),floor((h-1)/2)
+    end
+end
+
+function grab_grid(d,col,row)
+    local w,h=size(d.item,d.rotated)
+    grab(d,(col-(d.item.x-1))/w,(row-(d.item.y-1))/h)
+end
+
+-- Also used to try the other orientation without changing the live grip.
+function turned_grip(d)
+    local item=d.physical or d.item
+    if d.centered then
+        local w,h=size(item,not d.rotated)
+        return floor((w-1)/2),floor((h-1)/2)
+    end
+    return rotate(item,d.dx,d.dy,d.rotated)
+end
+
+function turn_drag(d)
+    local item=d.physical or d.item
+    if item.w==item.h then return end
+    d.dx,d.dy=turned_grip(d)
+    if d.gx then
+        if d.rotated then d.gx,d.gy=d.gy,item.h-d.gx
+        else d.gx,d.gy=item.h-d.gy,d.gx end
+    end
+    d.rotated=not d.rotated
+end
+
+function remember(out, item)
+    if item.excess then return end
+    local a = {x=item.x, y=item.y, w=item.w, h=item.h, sec=item.sec,
+               rotated=item.rotated, manual=item.manual, hip=item.hip, rig=item.rig, pocket=item.pocket==true}
+    for _,id in ipairs(item.ids) do out[id] = a end
+end
+
+function positions(board)
+    local result = {}
+    for _,item in ipairs(board.items) do remember(result, item) end
+    return result
+end
+
+-- Entries are keyed by ID and guarded by section and unrotated dimensions.
+-- Copy primitives individually so stack members don't share save references.
+function snapshot(src)
+    local out = {}
+    if type(src) ~= "table" then return out end
+    for id,a in pairs(src) do
+        if whole(id,65535) and type(a)=="table" and not a.overflow and type(a.sec)=="string"
+           and #a.sec>0 and #a.sec<=256 and whole(a.x,256) and whole(a.y,16384)
+           and whole(a.w,256) and whole(a.h,128) then
+            out[id] = {sec=a.sec, x=a.x, y=a.y, w=a.w, h=a.h,
+                       rotated=a.rotated==true, manual=a.manual==true,
+                       hip=not a.rig and not a.pocket and whole(a.hip,9007199254740991) and a.hip or nil, rig=a.rig==true, pocket=a.pocket==true and a.rig~=true}
+        end
+    end
+    return out
+end

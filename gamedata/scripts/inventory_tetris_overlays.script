@@ -1,0 +1,265 @@
+-- Only decorate projected cells. Do not edit the native counters, their
+-- fonts, add-on preferences, cell areas or the underlying inventory.
+local profiles=inventory_tetris_profiles
+local min,max=math.min,math.max
+local xml
+local function rect(win,x,y,w,h)
+    win:SetWndPos(vector2():set(x,y))
+    win:SetWndSize(vector2():set(w,h))
+end
+
+-- Grid pitch is in vertical X-Ray units. It is the same on both axes
+-- after aspect correction. Measure once per pane, including window zoom.
+function measure(pitch)
+    local f=profiles.field()
+    if not pitch or f.overlay_mode==3 then return end
+    local screen=device and device()
+    local height=screen and screen.height
+    local scale=type(height)=="number" and height>0 and height/768
+    if f.overlay_mode~=2 and (not scale or pitch*scale>=f.overlay_threshold) then return end
+    return min(pitch*.2,f.strip_pixels/(scale or 1))
+end
+
+function condition(sec,value)
+    if type(value)~="number" or not (value>=0 and value<=1) then return end
+    local power=SYS_GetParam(0,sec,"condition_bar")=="power_progess_bar"
+    local color=power and GetARGB(255,87,200,215) or value<.25 and GetARGB(255,226,86,62)
+        or value<.6 and GetARGB(255,230,188,85) or GetARGB(255,110,202,112)
+    return {value=value,color=color,text=math.ceil(value*100).."%"}
+end
+
+local function shown(win) return win and win:IsShown() end
+local function widget(pool,key,kind,parent)
+    if not pool[key] then
+        if not xml then xml=CScriptXmlInit(); xml:ParseFile("inventory_tetris.xml") end
+        local win=xml:InitStatic(kind,parent)
+        win:Show(false)
+        pool[key]=win
+    end
+    return pool[key]
+end
+
+local function replace(data,win)
+    if not shown(win) then return end
+    data[#data+1]=win
+    win:Show(false)
+end
+
+function release(record)
+    local data=record.compact
+    if not data then return end
+    if data.root then data.root:Show(false) end
+    for _,win in ipairs(data) do win:Show(true) end
+    record.compact=nil
+end
+
+-- Prefer the actual displayed total. Some engine builds expose no text
+-- getter for CUILines. Mirror UICellItem:Add_Counter only in that case.
+local function rounds(ci,obj)
+    local text=ci.cnt:TextControl()
+    local value=text.GetText and text:GetText()
+    if value then return value:match("^x(%d+)$") end
+    if not obj.ammo_get_count then return end
+    local total=obj:ammo_get_count()
+    for _,n in pairs(ci.childs or {}) do
+        if type(n)~="number" then return end
+        total=total+n
+    end
+    return tostring(total)
+end
+
+function small_font()
+    return GetFontSmall and GetFontSmall() or GetFontLetterica16Russian()
+end
+
+-- A tall single-column magazine may have less than 25 px for "14/30".
+-- Keep both numbers upright. Rotation usually gives us a single line.
+function magazine_lines(value,width,height,ratio)
+    if height>=25 and width<(#value*5+2)*ratio then
+        local n,cap=value:match("^(%d+)(/%d+)$")
+        if n then return n,cap end
+    end
+    return value
+end
+
+local function paint(s,ci,record,w,h,strip)
+    local f=profiles.field()
+    local sec,id=ci.section,ci.ID
+    if not (sec and id) then return end
+    local data={id=id,sec=sec}
+    record.compact=data
+    if not (shown(ci.cond_text) or shown(ci.bar) or shown(ci.cnt) or shown(ci.mag_ammo_count)) then return end
+    local obj=level.object_by_id(id)
+    if not obj or obj:section()~=sec then return end
+    local ratio=s.ratio or utils_xml.screen_ratio()
+    local stat,count,mag
+    local percent=shown(ci.cond_text)
+    if percent and ci.cond_text.GetText then
+        -- Leave custom status strings supplied by unrecognized mods alone.
+        local text=ci.cond_text:GetText()
+        if type(text)~="string" or not text:match("^%d+%%$") then return end
+    end
+    if (percent or (shown(ci.bar) and SYS_GetParam(1,sec,"use_condition",false)))
+        and not shown(ci.mag_ammo_count) and not shown(ci.med_uses)
+        and not (IsItem and IsItem("multiuse",sec)) then
+        stat=condition(sec,obj:condition())
+        data.text=stat and stat.text
+    end
+    if shown(ci.cnt) and profiles.loose_rounds(sec) then
+        count=rounds(ci,obj)
+        if count then data.text="x"..count end
+    elseif shown(ci.mag_ammo_count) and ci.mag_ammo_count.GetText then
+        mag=(ci.mag_ammo_count:GetText() or ""):match("^%d+/%d+$")
+        if mag then data.text=mag end
+    end
+    if not (stat and f.condition_strips or (count or mag) and f.compact_rounds) then return end
+    s.overlays=s.overlays or {}
+    local pool=s.overlays[ci] or {}
+    s.overlays[ci]=pool
+    local root=widget(pool,"root","group",ci.cell)
+    data.root=root
+    rect(root,0,0,w,h)
+    if pool.track then pool.track:Show(false) end
+    if pool.bg then pool.bg:Show(false) end
+    if stat and f.condition_strips then
+        local track=widget(pool,"track","tile",root)
+        local fill=widget(pool,"fill","tile",track)
+        local height=min(strip,h*.25)
+        rect(track,0,h-height,w,height)
+        track:SetTextureColor(GetARGB(237,55,56,52))
+        rect(fill,0,0,w*stat.value,height)
+        fill:SetTextureColor(stat.color)
+        fill:Show(stat.value>0)
+        track:Show(true)
+        replace(data,ci.cond_text)
+        replace(data,ci.cond_text_bg)
+        replace(data,ci.bar)
+    end
+    if (count or mag) and f.compact_rounds then
+        local bg=widget(pool,"bg","tile",root)
+        local label=widget(pool,"label","caption",bg)
+        local text=label:TextControl()
+        local value,cap=mag or count,nil
+        if mag then value,cap=magazine_lines(mag,w,h,ratio) end
+        local width=min(w,(max(#value,cap and #cap or 0)*6+3)*ratio)
+        local height=min(h,12)
+        local span=cap and 2*height or height
+        rect(bg,0,mag and h-span or 0,width,span)
+        bg:SetTextureColor(profiles.color("surface",218))
+        rect(label,ratio,0,width-ratio,height)
+        text:SetFont(small_font())
+        text:SetText(value)
+        local color=mag and ci.mag_ammo_count.GetTextColor and ci.mag_ammo_count:GetTextColor() or profiles.color("text")
+        text:SetTextColor(color)
+        label:Show(true)
+        if cap then
+            local second=widget(pool,"capacity","caption",bg)
+            rect(second,ratio,height,width-ratio,height)
+            local t=second:TextControl()
+            t:SetFont(small_font())
+            t:SetText(cap)
+            t:SetTextColor(color)
+            second:Show(true)
+        elseif pool.capacity then pool.capacity:Show(false) end
+        bg:Show(true)
+        if mag then
+            replace(data,ci.mag_ammo_count)
+            replace(data,ci.mag_ammo_count_bg)
+        else replace(data,ci.cnt) end
+    end
+    if s.loot_labels then
+        -- Looting Takes Time can change a silhouette without calling Set.
+        -- The loot display pass checks visibility before the first draw.
+        s.loot_overlays=s.loot_overlays or {}
+        s.loot_overlays[ci]=data
+    else root:Show(true) end
+end
+
+function project(s,ci,record,w,h,pane)
+    if pane.strip==nil then pane.strip=measure(pane.dy) or false end
+    if not pane.strip or s.overlay_failed then return end
+    local ok,err=pcall(paint,s,ci,record,w,h,pane.strip)
+    if not ok then
+        release(record)
+        s.overlay_failed=true
+        printf("[Inventory Tetris] Using original item overlays (%s)",tostring(err))
+    end
+end
+
+-- Only the native inventory dialog that owns this projected item can
+-- inspect it. Other callers (encyclopedia, picker, Details) share the class.
+local function lookup(cc,id,sec)
+    local s=cc and (cc.inventory_tetris_state or cc.it_scale)
+    local index=s and cc.indx_id and cc.indx_id[id]
+    local ci=index and cc.cell[index]
+    local record=ci and ci.ID==id and ci.section==sec and s.native[ci]
+    local d=record and record.compact
+    if not (d and d.id==id and d.sec==sec and ci.cell:IsShown()) then return end
+    if s.loot_labels and inventory_tetris_loot.hidden(cc.owner.npc_id,id) then return end
+    return d
+end
+
+local function subject(info)
+    local gui=info.owner
+    if not (gui and rawequal(gui.item_info,info) and gui.CC and info.id and info.section
+        and info.frame and info.dialog and info.dialog:IsShown() and not gui.item_in_hold) then return end
+    local cc=gui.CC
+    local trade=gui.mode=="trade"
+    local data=lookup(trade and cc.actor_trade_bag or cc.actor_bag,info.id,info.section)
+        or lookup(trade and cc.npc_trade_bag or gui.mode=="loot" and cc.npc_bag,info.id,info.section)
+    if data and not inventory_tetris_containers.kind(info.section) then return data end
+end
+
+function clear_info(info)
+    local p=info.it_inspection
+    if not p then return end
+    if p.root then p.root:Show(false) end
+    if p.height and info.frame and info.frame:GetHeight()==p.height then
+        info.frame:SetWndSize(vector2():set(info.frame:GetWidth(),p.base))
+    end
+    p.data,p.height=nil,nil
+end
+
+-- Append inside the native frame, below existing add-ons. Leave the
+-- description cache unchanged. A full frame can still fit a text-only row.
+function inspect(info)
+    local data=subject(info)
+    local p=info.it_inspection
+    local frame=info.frame
+    if p and p.data then
+        if p.data==data and frame:GetHeight()==p.height and frame:GetWidth()==p.width then return end
+        clear_info(info)
+    end
+    if not data then return end
+    local ratio=utils_xml.screen_ratio()
+    local w,h=inventory_tetris_inventory.footprint(data.sec)
+    local width,base=frame:GetWidth(),frame:GetHeight()
+    local space=width/ratio-24
+    local icon=profiles.field().overlay_inspection and utils_xml.get_icons_texture and utils_xml.get_item_axis
+        and w<=2 and h<=2 and base+66<=764 and space>=184
+    if (not icon and not data.text) or base+22>764 or space<64 then return end
+    if not p then p={} info.it_inspection=p end
+    local root=widget(p,"root","group",info.dialog)
+    local picture=widget(p,"picture","tile",root)
+    local label=widget(p,"label","caption",root)
+    picture:Show(false)
+    local offset=0
+    if icon then
+        local dy=min(56/h,100/w)
+        if inventory_tetris_window.art(picture,{sec=data.sec,w=w,h=h},false,0,4,dy*ratio,dy,255) then
+            offset=w*dy+12
+        end
+    end
+    if offset==0 and not data.text then return end
+    local extra=offset>0 and 66 or 22
+    rect(root,12*ratio,base-3,space*ratio,extra)
+    rect(label,offset*ratio,(extra-18)/2,(space-offset)*ratio,18)
+    label:TextControl():SetText(data.text or "")
+    label:TextControl():SetTextColor(profiles.color("text"))
+    label:Show(data.text~=nil)
+    p.data,p.base,p.width,p.height=data,base,width,base+extra
+    frame:SetWndSize(vector2():set(width,p.height))
+    root:Show(true)
+    local pos=info.dialog:GetWndPos()
+    if pos.y+p.height>768 then info.dialog:SetWndPos(vector2():set(pos.x,768-p.height)) end
+end

@@ -1,0 +1,201 @@
+-- Match the search panel to the actor's measured grid. The native bag
+-- keeps its columns, reservations, object IDs, search masks and sorting.
+local active
+local function dirty_groups(cc)
+    if cc.inv_sections then cc.inv_sections.dirty=true end
+    if cc.it_loot then cc.it_loot.dirty=true end
+end
+
+local function restore(cc,s)
+    s.painting=true
+    cc.grid_size,cc.grid_line=s.size,s.line
+    for ci in pairs(s.native) do
+        local ok,err=pcall(inventory_tetris_view.restore_cell,s,ci,false)
+        if not ok then
+            s.native[ci]=nil
+            printf("[Inventory Tetris] Could not restore loot cell (%s)",tostring(err))
+        end
+    end
+    -- Cells created by an incremental AddItem inherit the current size.
+    -- Restore those defaults too, before the next use of the pool.
+    for _,ci in ipairs(cc.cell) do
+        if ci.grid_size==s.compact then ci.grid_size,ci.grid_line=s.size,s.line end
+    end
+    s.painting,s.pane,s.scanning,s.hit=false,nil,false,nil
+    dirty_groups(cc)
+end
+
+function hide()
+    local cc=active
+    active=nil
+    if cc then
+        local ok,err=pcall(restore,cc,cc.it_scale)
+        if not ok then printf("[Inventory Tetris] Loot view cleanup failed (%s)",tostring(err)) end
+    end
+end
+
+local function watch(ci,s)
+    if ci.it_loot_watched then return end
+    ci.it_loot_watched=true
+    local function hook(name)
+        local base=ci[name]
+        if not base then return end
+        ci[name]=function(self,...)
+            if not s.painting and s.native[self] then
+                inventory_tetris_view.restore_cell(s,self,false)
+                s.dirty=true
+            end
+            return base(self,...)
+        end
+    end
+    hook("Set")
+    hook("Reset")
+    hook("Update")
+end
+
+local function render(cc,s)
+    if cc.sorter or cc.deferred or cc.ignore_scroll or cc.owner.item_in_hold then return end
+    local p=s.pane
+    s.painting=true
+    -- Inventory Sections lays out the measured hit windows with this
+    -- pitch. Without it, preserve even the holes of a timed search.
+    local resize=cc.grid_size~=s.compact or cc.grid_line~=p.gapy
+    cc.grid_size,cc.grid_line=s.compact,p.gapy
+    for _,ci in ipairs(cc.cell) do
+        local a=ci.area
+        if a and ci.ID and ci.section and ci.cell:IsShown() and not s.native[ci] then
+            watch(ci,s)
+            local w,h=inventory_tetris_inventory.footprint(ci.section,a)
+            local x,y=(a.x-1)*p.dx+p.gapx/2,(a.y-1)*p.dy+p.gapy/2
+            inventory_tetris_view.draw_loot(s,ci,x,y,w*p.dx-p.gapx,h*p.dy-p.gapy)
+        end
+    end
+    s.painting,s.dirty=false,false
+    dirty_groups(cc)
+    if resize then cc:Scroll_Reinit(true) end
+end
+
+local function display(cc,s)
+    if s.dirty then render(cc,s) end
+    for ci,mark in pairs(s.loot_overlays or {}) do
+        local visible=ci.ID==mark.id and ci.section==mark.sec and cc.indx_id[mark.id]==ci.indx
+            and not inventory_tetris_loot.hidden(cc.owner.npc_id,mark.id)
+        if visible~=mark.visible then
+            mark.visible=visible
+            mark.root:Show(visible)
+        end
+    end
+    -- Search masks may change without replacing a cell. Never expose a
+    -- hidden item's name, or label an entire native stack as one shell.
+    for ci,mark in pairs(s.loot_marks or {}) do
+        local id=mark.id
+        local se=alife_object(id)
+        local visible=ci.ID==id and ci.section==mark.sec and cc.indx_id[id]==ci.indx
+            and not (ci.childs and next(ci.childs)) and se and se.parent_id==cc.owner.npc_id
+            and not inventory_tetris_loot.hidden(cc.owner.npc_id,id) and inventory_tetris_storage.label(id,mark.sec)==mark.label
+        visible=not not visible
+        if visible~=mark.visible then
+            mark.visible=visible
+            local tag=s.identifiers[ci]
+            tag.bg:Show(visible and mark.text)
+            tag.strip:Show(visible and mark.strip)
+        end
+    end
+end
+
+local function service(cc,s)
+    if not s.dirty and not (s.loot_marks and next(s.loot_marks))
+        and not (s.loot_overlays and next(s.loot_overlays)) then return end
+    local ok,err=pcall(display,cc,s)
+    if not ok then
+        hide()
+        printf("[Inventory Tetris] Using native loot sizes (%s)",tostring(err))
+    end
+end
+
+-- GAMMA can skip a visible item when its unsorted row is off screen.
+-- Only recover a native miss. Check the current section rectangle, cell
+-- identity and search status before forwarding the ordinary hover event.
+local function grouped_hit(cc)
+    local groups=cc.inv_sections
+    if not (groups and groups.live and groups.placed and cc:IsCursorOverWindow()) then return end
+    local mouse,r=GetCursorPosition(),Frect():set(0,0,0,0)
+    cc.scroll:GetAbsoluteRect(r)
+    if mouse.x<r.x1 or mouse.y<r.y1 or mouse.x>=r.x2 or mouse.y>=r.y2 then return end
+    cc.st:GetAbsoluteRect(r)
+    local x,y=mouse.x-r.x1,mouse.y-r.y1
+    for ci,e in pairs(groups.placed) do
+        if not e.folded and e.y and e.height and e.x and e.width
+            and y>=e.y and y<e.y+e.height and x>=e.x and x<e.x+e.width
+            and rawequal(ci,cc.cell[ci.indx]) and ci.ID==e.id and cc.indx_id[e.id]==ci.indx
+            and ci:IsShown() and ci:IsCursorOverWindow() and cc:IsCellVisible(ci)
+            and (cc.owner.mode=="trade" or not inventory_tetris_loot.hidden(cc.owner.npc_id,e.id)) then return ci end
+    end
+end
+
+local function attach(cc)
+    local s={native={}}
+    cc.it_scale=s
+    local update,callback=cc.Update,cc.Callback
+    cc.Callback=function(self,name,...)
+        if name=="On_CC_Add" or name=="On_CC_Remove" then s.dirty=true end
+        return callback(self,name,...)
+    end
+    local hover=cc.On_Hover
+    if hover==utils_ui.UICellContainer.On_Hover then hover=nil end
+    cc.On_Hover=function(self,idx,...)
+        if idx==false and s.scanning then
+            s.hit=grouped_hit(self)
+            if s.hit then idx=s.hit.indx end
+        end
+        return (hover or utils_ui.UICellContainer.On_Hover)(self,idx,...)
+    end
+    cc.Update=function(self,...)
+        if not rawequal(active,self) then return update(self,...) end
+        local pending=self.sorter or self.deferred
+        service(self,s)
+        local info,no_info,hidden=...
+        s.scanning=not hidden and not pending and rawequal(active,self)
+        local result=update(self,...)
+        local ci=s.hit
+        s.scanning,s.hit=false,nil
+        if ci and not result and self.hover.idx==ci.indx and ci.ID and ci:IsShown() then
+            if info then
+                if no_info or self.hold.ico:IsShown() then info:Update()
+                elseif not self.disable_info then info:Update(level.object_by_id(ci.ID),ci.section,ci.flags) end
+            end
+            result=true
+        end
+        if pending and rawequal(active,self) and not self.sorter and not self.deferred then
+            s.dirty=true
+            service(self,s)
+        end
+        return result
+    end
+    return s
+end
+
+function match(gui,pane)
+    local cc
+    if gui.mode=="trade" then cc=gui.CC.npc_trade_bag
+    elseif gui.mode=="loot" then cc=gui.CC.npc_bag end
+    if not (pane and cc and cc.scroll and cc.st and cc.cell and cc.grid_size
+        and cc.grid_line and cc.Update and cc.Callback and cc.Scroll_Reinit and cc.On_Hover and cc.IsCellVisible)
+        or cc.manual or cc.showcase or cc.disable_scroll then
+        hide()
+        return
+    end
+    local s=cc.it_scale or attach(cc)
+    if rawequal(active,cc) and s.pane.dx==pane.dx and s.pane.dy==pane.dy and s.pane.gapy==pane.gapy then
+        service(cc,s)
+        return
+    end
+    hide()
+    active=cc
+    s.size,s.line=cc.grid_size,cc.grid_line
+    s.overlay_failed=nil
+    s.loot_labels=gui.mode=="loot"
+    s.pane={dx=pane.dx,dy=pane.dy,gapx=pane.gapx,gapy=pane.gapy}
+    s.compact,s.dirty=pane.dy-pane.gapy,true
+    service(cc,s)
+end

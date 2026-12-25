@@ -1,0 +1,975 @@
+-- Parse once, before the inventory hooks are installed. A profile holds
+-- immutable geometry only. All live item and occupancy state is per board.
+local rigs,backpacks,ratings,default,cases
+local function check(ok,why)
+    if not ok then error(why,0) end
+end
+
+local function rectangle(w,h)
+    check(w>=1 and w<=32 and h>=0 and h<=64,"size outside 1..32 columns or 0..64 rows")
+    return {cols=w,rows=h,capacity=w*h,parts={{x=1,y=1,w=w,h=h}}}
+end
+
+function parse(spec)
+    local w,h=spec:match("^(%d+)x(%d+)$")
+    if w then
+        check(tonumber(h)>0,"empty rectangle")
+        return rectangle(tonumber(w),tonumber(h))
+    end
+    local result={map={},parts={},capacity=0,rows=0}
+    local by_letter={}
+    for line in (spec.."/"):gmatch("([^/]*)/") do
+        local y=result.rows+1
+        check(y<=64 and #line<=32 and line:match("^[A-Za-z.]+$"),"invalid map row "..y)
+        check(not result.cols or result.cols==#line,"unequal row widths")
+        result.rows,result.cols=y,#line
+        local row={}
+        result.map[y]=row
+        for x=1,#line do
+            local letter=line:sub(x,x)
+            if letter~="." then
+                local p=by_letter[letter]
+                if not p then
+                    p={x=x,y=y,w=1,h=1,n=0}
+                    by_letter[letter]=p
+                    result.parts[#result.parts+1]=p
+                end
+                check(x>=p.x,"invalid compartment "..letter)
+                p.w,p.h,p.n=math.max(p.w,x-p.x+1),y-p.y+1,p.n+1
+                row[x]=p
+                result.capacity=result.capacity+1
+            end
+        end
+    end
+    check(result.capacity>0,"empty layout")
+    for letter,p in pairs(by_letter) do
+        check(p.w*p.h==p.n,"nonrectangular or disconnected compartment "..letter)
+    end
+    return result
+end
+
+local function read(ini,section,parse_line)
+    check(ini and ini:section_exist(section),"missing ["..section.."]")
+    local entries={}
+    for i=0,ini:line_count(section)-1 do
+        local found,key,value=ini:r_line(section,i,"","")
+        check(found and key and value,"unreadable ["..section.."] line "..(i+1))
+        if section=="wrist" and key:match("_label$") then
+            value=value:match("^%s*(.-)%s*$")
+        else
+            value=value:gsub("%s","")
+        end
+        local ok,p=pcall(parse_line,value)
+        if not ok then error("["..section.."] "..key.." - "..tostring(p),0) end
+        entries[key]=p
+    end
+    return entries
+end
+
+local function access_defaults()
+    return {food="prefer_ready",drink="prefer_ready",indicators=true,quick_slots=true,
+        rank={pockets=1,hip=2,rig=3,pouches=4},sections={}}
+end
+local access=access_defaults()
+function access_config() return access end
+
+local function read_access()
+    local ini=ini_file([[inventory_tetris\access.ltx]])
+    local cfg=access_defaults()
+    local function mode(v)
+        check(v=="prefer_ready" or v=="ready_only" or v=="native","invalid wheel mode "..v)
+        return v
+    end
+    for k,v in pairs(read(ini,"quick_wheel",function(v) return v end)) do
+        if k=="indicators" or k=="quick_slots" then
+            check(v=="true" or v=="false","invalid quick_wheel key "..k)
+            cfg[k]=v=="true"
+        elseif k=="ready_order" then
+            local rank,n={},0
+            for name in (v..","):gmatch("([^,]*),") do
+                check(cfg.rank[name] and not rank[name],"invalid or duplicate ready_order source "..name)
+                n=n+1
+                rank[name]=n
+            end
+            if n==3 and not rank.hip then
+                local after=rank.pockets
+                for k,r in pairs(rank) do if r>after then rank[k]=r+1 end end
+                rank.hip=after+1
+            else check(n==4,"ready_order needs pockets, hip, rig and pouches") end
+            cfg.rank=rank
+        else
+            check(k=="food" or k=="drink","unknown quick_wheel key "..k)
+            cfg[k]=mode(v)
+        end
+    end
+    if ini:section_exist("wheel_sections") then cfg.sections=read(ini,"wheel_sections",mode) end
+    return cfg
+end
+
+local function parse_rig(line)
+    -- Old overrides may still include the three obsolete Priler limits.
+    return parse(line:match("^%d+,%d+,%d+,(.+)$") or line)
+end
+
+local attachments={WP_SCOPE=true,WP_GLAUN=true,WP_SILEN=true}
+local types={}
+function types.rig(sec)
+    return rigs and rigs[sec]~=nil
+end
+function types.magazine(sec)
+    return SYS_GetParam(1,sec,"is_mag",false)
+end
+function types.ammo(sec)
+    if types.magazine(sec) or SYS_GetParam(1,sec,"is_component",false) then return false end
+    local class=SYS_GetParam(0,sec,"class")
+    return class=="AMMO" or class=="AMMO_S" or (IsItem and IsItem("ammo",sec))
+end
+-- Match the native round counter. Grenades are counted as individual items.
+function loose_rounds(sec)
+    return types.ammo(sec) and not (IsItem and IsItem("grenade_ammo",sec))
+end
+
+-- A rule change can expand a full grid or a locker. Never change this
+-- choice underneath a character, even before the first inventory open.
+local stacking,exceptions
+function load_stacking(data)
+    local saved=data and data.inventory_tetris_stacking
+    if saved~=nil or data and (data.inventory_tetris or data.inventory_tetris_storage) then
+        exceptions=type(saved)=="table" and saved or nil
+    else
+        exceptions=stacking.restrict_stacks and stacking.exceptions or nil
+    end
+end
+function save_stacking(data)
+    data.inventory_tetris_stacking=false
+    if exceptions then
+        local copy={}
+        for sec,v in pairs(exceptions) do if v==true then copy[sec]=true end end
+        data.inventory_tetris_stacking=copy
+    end
+end
+function exception(sec)
+    if not exceptions or exceptions[sec]~=true then return false end
+    return not types.magazine(sec) and not SYS_GetParam(1,sec,"is_component",false)
+        and SYS_GetParam(0,sec,"kind")~="i_part" and not SYS_GetParam(1,sec,"quest_item",false)
+        and not SYS_GetParam(1,sec,"dont_stack",false)
+end
+function split_ammo(sec)
+    return stacking.split_ammo_on_shift_drag and loose_rounds(sec)
+end
+function split_ammo_enabled()
+    return stacking.split_ammo_on_shift_drag
+end
+function preserve_servings()
+    return stacking.preserve_servings
+end
+function exact_manual_use()
+    return stacking.exact_manual_use
+end
+function stack_candidate(sec)
+    return loose_rounds(sec) or exception(sec)
+end
+function individual(sec)
+    return exceptions~=nil and not stack_candidate(sec)
+end
+function types.weapon(sec)
+    local class=SYS_GetParam(0,sec,"class") or ""
+    return class:sub(1,3)=="WP_" and not attachments[class]
+end
+function types.medical(sec)
+    return inventory_tetris_access.medical(sec)
+end
+
+local function rule(line)
+    local allow,deny={},{}
+    for token in (line..","):gmatch("([^,]*),") do
+        local sign,key=token:match("^(%-?)(.+)$")
+        local tag=key and key:match("^type:([%w_]+)$")
+        check(key and (key=="*" or key:match("^kind:[%w_]+$") or key:match("^section:[%w_.%-]+$")
+            or types[tag]),"invalid case filter "..token)
+        local list=sign=="-" and deny or allow
+        if tag then list[#list+1]=types[tag] else list[key]=true end
+    end
+    check(next(allow),"empty allow list")
+    local function matches(list,sec,k)
+        if list["*"] or list[k] or list["section:"..sec] then return true end
+        for _,predicate in ipairs(list) do if predicate(sec) then return true end end
+        return false
+    end
+    local function accepts(sec)
+        local k="kind:"..(SYS_GetParam(0,sec,"kind") or "")
+        return not matches(deny,sec,k) and matches(allow,sec,k)
+    end
+    return {accepts=accepts,specialized=not allow["*"]}
+end
+
+local behavior_fields={stack_by=true,withdraw=true,withdraw_shift=true,display=true,allow_rigs=true,view=true}
+local modes={stack=true,one=true,fullest="magazine",emptiest="magazine",
+    highest_condition="condition",lowest_condition="condition"}
+
+local function behavior(c,key,policy)
+    local header="behavior_"..key
+    local config=c:section_exist(header) and read(c,header,function(v) return v end) or {}
+    local function valid(ok,why) check(ok,"["..header.."] "..why) end
+    for k in pairs(config) do valid(behavior_fields[k],"unknown key "..k) end
+    local by,display=config.stack_by or "state",config.display or "count"
+    local view=config.view or "grid"
+    valid(view=="grid" or view=="files","expected grid or files")
+    valid(not config.allow_rigs or config.allow_rigs=="true" or config.allow_rigs=="false","invalid allow_rigs")
+    policy.allow_rigs=config.allow_rigs=="true"
+    policy.files=view=="files"
+    valid(not policy.allow_rigs or (not policy.files and policy.stack_limit==1),"rigs need an unstacked grid")
+    valid(not policy.files or (display=="count" and by=="state"),"files need state stacking and count display")
+    valid(by=="state" or by=="section","invalid stack_by")
+    valid(display=="count" or display=="magazine" or display=="condition","invalid display")
+    valid(by~="section" or display~="count","section stacks require magazine or condition display")
+    policy.stack_by,policy.display=by,display
+    policy.withdraw=config.withdraw or (by=="section" and "one" or "stack")
+    policy.withdraw_shift=config.withdraw_shift or "one"
+    for _,field in ipairs({"withdraw","withdraw_shift"}) do
+        local mode=policy[field]
+        valid(modes[mode]==true or modes[mode]==display,"invalid "..field.." for "..display)
+        valid(by~="section" or mode~="stack","section stacks require single withdrawals")
+    end
+end
+
+local function apply_distribution(c,registry)
+    if c:section_exist("distribution") then
+        local priorities=read(c,"distribution",function(line)
+            local enabled,rank=line:match("^(%a+),(%d+)$")
+            check((enabled=="true" or enabled=="false") and tonumber(rank)<=1000,"expected true/false, priority 0..1000")
+            return enabled=="true" and tonumber(rank) or false
+        end)
+        for sec,rank in pairs(priorities) do
+            check(registry[sec],"unknown distribution case "..sec)
+            registry[sec].priority=rank
+        end
+    end
+end
+
+local function read_cases(c)
+    local rules=read(c,"rules",rule)
+    local policies=c:section_exist("policies") and read(c,"policies",function(line)
+        local key,kg,cap,mode=line:match("^([%w_]+),(%d+%.?%d*),(%d+),(%a+)$")
+        kg,cap=tonumber(kg),tonumber(cap)
+        check(key and rules[key],"expected filter, cargo kg, stack limit and mode")
+        check(kg and kg<math.huge and cap and cap>=1 and cap<=65535,"invalid weight or stack limit")
+        check(mode=="auto" or mode=="manual","expected auto or manual stacking")
+        return {accepts=rules[key].accepts,specialized=rules[key].specialized,max_weight=kg,stack_limit=cap,auto=mode=="auto"}
+    end) or {}
+    for key,p in pairs(policies) do behavior(c,key,p) end
+    local registry=c:section_exist("containers") and read(c,"containers",function(line)
+        local spec,key=line:match("^([^,]+),([%w_]+)$")
+        local p=policies[key]
+        -- 0.9 allowed direct filter names and retained native stacks.
+        check(spec and (p or rules[key]),"expected layout and a known policy or filter")
+        local config={profile=parse(spec)}
+        for k,v in pairs(p or {accepts=rules[key].accepts,specialized=rules[key].specialized,max_weight=0,stack_limit=65535,auto=false,
+            stack_by="state",withdraw="stack",withdraw_shift="one",display="count"}) do config[k]=v end
+        if config.files then
+            check(config.profile.cols==1 and not config.profile.map and config.profile.rows<=24,"files require 1x1 through 1x24")
+        end
+        return config
+    end) or {}
+    apply_distribution(c,registry)
+    return registry
+end
+
+function case(sec)
+    return cases and cases[sec]
+end
+
+local style,display
+-- One definition of slider bounds for LTX, MCM and saved preference checks.
+local controls={
+    {id="storage_width",min=316,max=410,def=352},
+    {id="grid_scale",min=70,max=100,def=100},
+    {id="grid_align",min=0,max=100,def=50},
+    {id="slot_cells",min=2,max=5,def=3},
+    {id="icon_scale",min=65,max=100,def=100},
+    {id="text_size",min=1,max=3,def=2},
+    {id="window_scale",min=70,max=160,def=100},
+    {id="window_x",min=4,max=750,def=25},
+    {id="window_y",min=4,max=650,def=122},
+    {id="match_loot_size",def=true},
+    {id="match_trade_size",def=true},
+    {id="overlay_mode",overlay=true,min=1,max=3,def=1},
+    {id="overlay_threshold",overlay=true,min=20,max=80,def=36},
+    {id="condition_strips",overlay=true,def=true},
+    {id="strip_pixels",overlay=true,min=1,max=5,def=2},
+    {id="compact_rounds",overlay=true,def=true},
+    {id="overlay_inspection",overlay=true,def=true},
+    {id="labels_enabled",labels=true,def=true},
+    {id="label_stripes",labels=true,def=true},
+    {id="label_names",labels=true,def=true},
+    {id="label_loot",labels=true,def=true},
+    {id="label_width",labels=true,min=1,max=5,def=3},
+    {id="label_palette",labels=true,min=1,max=3,def=1},
+    {id="label_shortcut",labels=true,def=true}
+}
+local function valid_display(c,v)
+    if not c.min then return type(v)=="boolean" end
+    return type(v)=="number" and v>=c.min and v<=c.max and math.floor(v)==v
+end
+local function field_kit(ini)
+    local function raw(v) return v end
+    local f=read(ini,"field_kit",raw)
+    local w=read(ini,"wrist",raw)
+    local function number(t,k,lo,hi,integer)
+        local v=tonumber(t[k])
+        check(v and v>=lo and v<=hi and (not integer or v==math.floor(v)),"invalid field_kit.ltx "..k)
+        t[k]=v
+    end
+    local function boolean(t,k)
+        check(t[k]=="true" or t[k]=="false","expected true or false for "..k)
+        t[k]=t[k]=="true"
+    end
+    boolean(f,"equipment")
+    for _,c in ipairs(controls) do
+        local v=f[c.id]
+        if c.min then v=tonumber(v)
+        elseif v=="true" then v=true
+        elseif v=="false" then v=false end
+        -- Bad display preferences must not disable storage on a loaded save.
+        if not valid_display(c,v) then
+            if f[c.id] and printf then printf("[Inventory Tetris] Invalid %s, using %s",c.id,tostring(c.def)) end
+            v=c.def
+        end
+        f[c.id]=v
+    end
+    -- Older field_kit.ltx overrides contain only the flat UI colours.
+    f.compact_wrist=f.compact_wrist or "true"
+    boolean(f,"compact_wrist")
+    f.metal=f.metal or "52,54,51"
+    f.lining=f.lining or "83,86,81"
+    f.plate=f.plate or "126,119,96"
+    number(f,"cell_size",16,64)
+    number(f,"section_gap",4,24)
+    number(f,"compartment_gap",0,8)
+    number(f,"grid_line",0,2)
+    number(f,"contrast",0,255,true)
+    number(f,"empty_opacity",0,255,true)
+    for _,k in ipairs({"accent","rim","well","surface","text","muted","metal","lining","plate"}) do
+        local r,g,b=(f[k] or ""):match("^(%d+),(%d+),(%d+)$")
+        check(r and math.max(tonumber(r),tonumber(g),tonumber(b))<=255,"invalid RGB color "..k)
+        f[k]={tonumber(r),tonumber(g),tonumber(b)}
+    end
+    boolean(w,"enabled")
+    w.cols=0
+    for _,k in ipairs({"bracer","forearm","wrist"}) do
+        number(w,k,1,4,true)
+        local label=w[k.."_label"]
+        check(label and #label>=1 and #label<=16,"invalid Wrist label "..k)
+        w.cols=w.cols+w[k]
+    end
+    f.wrist=w
+    return f
+end
+
+function field() return display or style end
+
+-- Save the slot number, so changing palette never rewrites a label.
+local palettes={
+    {{219,112,96},{233,158,92},{224,202,112},{154,193,118},{100,197,174},{125,173,216},{193,149,204},{219,219,210}},
+    {{255,92,86},{255,156,62},{255,228,76},{142,232,86},{66,226,194},{93,175,255},{231,133,255},{255,255,255}},
+    {{255,119,99},{255,172,46},{255,238,128},{178,223,140},{90,247,233},{108,190,255},{255,159,224},{255,255,255}}
+}
+function label_color(m)
+    if not m or m.color==0 then return end
+    local rgb=palettes[field().label_palette][m.color]
+    return GetARGB(255,rgb[1],rgb[2],rgb[3])
+end
+
+function label_title(m,base)
+    return m and m.name~="" and (m.name.." / "..base) or base
+end
+
+function short_label(m,n)
+    if m and m.name~="" and n>=2 then
+        if #m.name<=n then return m.name end
+        return m.name:sub(1,n-1).."."
+    end
+end
+
+function display_controls()
+    -- MCM may gather the menu before on_game_start.
+    local defaults=style
+    if not defaults then
+        local ok,values=pcall(function() return field_kit(ini_file([[inventory_tetris\field_kit.ltx]])) end)
+        if ok then defaults=values end
+    end
+    return controls,defaults
+end
+
+function caption_font()
+    local size=field().text_size
+    local fn=size==1 and rawget(_G,"GetFontSmall") or size==3 and rawget(_G,"GetFontLetterica18Russian")
+    return fn and fn() or GetFontLetterica16Russian()
+end
+
+function text_factor()
+    return field().text_size==3 and 1.15 or 1
+end
+local deposits,windows,transfers,loot,external,same_source,distribution
+local quick,locks,sorting,tooltips,safety,recovery
+function recovery_config() return recovery end
+function safety_config() return safety end
+local session={}
+function tooltip_config() return session.container_tooltips or tooltips end
+function sort_config() return session.smart_sort or sorting end
+function quick_config() return quick end
+function locks_config() return locks end
+function distribution_config() return distribution end
+function deposits_config() return deposits end
+function windows_config() return session.windows or windows end
+function transfers_config() return transfers end
+function loot_config() return loot end
+function external_config() return external end
+function same_source_config() return same_source end
+
+local function targets(value)
+    local result={}
+    for k in (value..","):gmatch("([^,]*),") do
+        check(k=="rig" or k=="pack" or k=="case","invalid container target "..k)
+        result[k]=true
+    end
+    return result
+end
+
+-- Match exact chords independently of spelling order. Never bind a plain click.
+local function chord(value,label)
+    if value=="off" then return 0 end
+    local bits={shift=1,ctrl=2,alt=4}
+    local mask=0
+    for token in (value.."+"):gmatch("([^+]*)%+") do
+        check(bits[token],label)
+        mask=mask+bits[token]
+        bits[token]=nil
+    end
+    return mask
+end
+
+local function sort_order(value)
+    local allowed={priority=true,size=true,section=true,count=true}
+    local keys={}
+    for k in (value..","):gmatch("([^,]*),") do
+        check(allowed[k],"invalid or repeated smart_sort order key "..k)
+        allowed[k]=nil
+        keys[#keys+1]=k
+    end
+    return keys
+end
+
+-- Compile once, classify once per section per sort. The comparison
+-- function never queries the game or depends on localized item names.
+local function sort_priority(line)
+    local predicates,seen={},{}
+    for token in (line..","):gmatch("([^,]*),") do
+        check(not seen[token] and token:match("^%a+:"),"invalid or repeated priority "..token)
+        seen[token]=true
+        if token=="type:container" then
+            predicates[#predicates+1]=function(_,it) return it.container end
+        else
+            predicates[#predicates+1]=rule(token).accepts
+        end
+    end
+    return function(it)
+        for i,test in ipairs(predicates) do if test(it.sec,it) then return i end end
+        return #predicates+1
+    end
+end
+
+local function priorities(ini)
+    local lists=ini:section_exist("sorting_priorities") and read(ini,"sorting_priorities",sort_priority) or {}
+    lists.backpack=lists.backpack or sort_priority("type:container,type:weapon,type:magazine,type:ammo,type:medical,kind:i_food,kind:i_drink,kind:i_part")
+    lists.rig=lists.rig or sort_priority("type:magazine,type:ammo,type:medical")
+    lists.pockets=lists.pockets or sort_priority("type:medical,type:ammo")
+    lists.hip=lists.hip or lists.pockets
+    lists.case=lists.case or sort_priority("type:weapon,type:magazine,type:ammo,type:medical,kind:i_food,kind:i_drink")
+    return lists
+end
+
+-- Older interaction overrides can omit sections introduced in later builds.
+local function settings(ini,section,defaults,file)
+    if not ini:section_exist(section) then return defaults end
+    local raw=read(ini,section,function(v) return v end)
+    -- Ignore retired drop settings in older interaction.ltx overrides.
+    if section=="magazine_return" then
+        raw.drop_offset_cm,raw.drop_at_feet,raw.drop_speed_cm_s=nil,nil,nil
+    end
+    for k,v in pairs(raw) do
+        local label="invalid "..(file or "interaction.ltx").." ["..section.."] "..k
+        check(defaults[k]~=nil,label)
+        if type(defaults[k])=="boolean" then
+            check(v=="true" or v=="false",label)
+            defaults[k]=v=="true"
+        elseif k=="order" then
+            defaults[k]=sort_order(v)
+        elseif k=="targets" then
+            defaults[k]=targets(v)
+        elseif k:match("_modifier$") then
+            defaults[k]=chord(v:lower(),label)
+        elseif k=="quick_release" then
+            check(v=="release" or v=="keep" or v=="block",label)
+            defaults[k]=v
+        elseif k=="timing" then
+            check(v=="fixed" or v=="dynamic",label)
+            defaults[k]=v
+        elseif k=="unavailable" then
+            check(v=="immediate" or v=="block",label)
+            defaults[k]=v
+        elseif k:match("_quantity$") then
+            check(v=="one" or v=="stack",label)
+            defaults[k]=v
+        else
+            local n=tonumber(v)
+            local lo,hi=0,160
+            if k=="animation_timeout_ms" then lo,hi=1000,60000
+            elseif section=="backpack_retrieval" then lo,hi=0,10000
+            elseif k=="max_open" then lo,hi=1,4
+            elseif k=="max_rows" then lo,hi=1,12
+            elseif k=="max_pouch_rows" then lo,hi=1,6
+            elseif k=="delay_ms" then lo,hi=0,2500
+            elseif k=="grid_wait_ms" then lo,hi=0,1000
+            elseif k=="refresh_ms" then lo,hi=200,5000
+            elseif k=="pickup_timeout_ms" or k=="transfer_timeout_ms" then lo,hi=1000,30000
+            elseif k=="recovery_timeout_ms" then lo,hi=1000,60000
+            elseif k=="pouch_retry_ms" then lo,hi=35,1000
+            elseif k=="compatibility_icon_size" then lo,hi=24,60
+            elseif k=="preview_gap" then lo,hi=0,32
+            elseif k=="release_poll_ms" then lo,hi=100,2000
+            elseif k=="storage_refresh_ms" then lo,hi=250,5000
+            elseif k=="confirmation_ms" then lo,hi=10000,300000
+            elseif k=="target_wait_ms" then lo,hi=0,10000 end
+            check(n and n==math.floor(n) and n>=lo and n<=hi,label)
+            defaults[k]=n
+        end
+    end
+    return defaults
+end
+
+local function search_defaults()
+    return {enabled=true,timing="dynamic",base_ms=1500,extra_cell_ms=200,other_stack_ms=30,
+        full_pack_ms=1000,depth_ms=800,
+        max_search_ms=4500,cancel_on_sprint=true,cancel_on_fire=true,unavailable="immediate",animation_timeout_ms=15000}
+end
+local function read_search()
+    return settings(ini_file([[inventory_tetris\access.ltx]]),"backpack_retrieval",search_defaults(),"access.ltx")
+end
+
+-- Read only preference sections during MCM discovery. It can happen before
+-- the storage registry, the actor and even the game session exist.
+local preferences
+function preference_defaults()
+    if preferences then return preferences end
+    local defs={}
+    local files,sections={},{}
+    local function option(id,file,section,key,default,lo,hi)
+        local ok,value=pcall(function()
+            if not files[file] then files[file]=ini_file("inventory_tetris\\"..file..".ltx") end
+            local ini,ref=files[file],file.."/"..section
+            if not sections[ref] then
+                sections[ref]=ini:section_exist(section) and read(ini,section,function(v) return v end) or {}
+            end
+            local v=sections[ref][key]
+            if lo then return tonumber(v) end
+            if v=="true" or v=="false" then return v=="true" end
+        end)
+        local c={def=default,min=lo,max=hi,section=section,key=key}
+        if ok and valid_display(c,value) then c.def=value end
+        defs[id]=c
+        return c
+    end
+    local function base(id,default,file,section,key)
+        option(id,file or "interaction",section or "preferences",key or id,default).legacy=true
+    end
+    for _,id in ipairs({"enabled","medicine","wheel_provisions","reloads","require_mag_space","lines"}) do
+        base(id,true)
+    end
+    base("strict_loose",false)
+    base("logging",false)
+    base("loadout",true,"field_kit","field_kit","equipment")
+    base("wheel_indicators",true,"access","quick_wheel","indicators")
+    base("quick_slots",true,"access","quick_wheel","quick_slots")
+    base("backpack_retrieval",true,"access","backpack_retrieval","enabled")
+    base("distribution",true,"interaction","automatic_distribution","enabled")
+    for _,key in ipairs({"from_ground","fast_transfer"}) do
+        option(key,"interaction","automatic_distribution",key,true).source=true
+    end
+    option("max_open","interaction","windows","max_open",4,1,4)
+    option("remember_positions","interaction","windows","remember_positions",true)
+    option("close_focused_on_escape","interaction","windows","close_focused_on_escape",true)
+    option("container_previews","interaction","container_tooltips","enabled",true)
+    option("delay_ms","interaction","container_tooltips","delay_ms",400,0,2500)
+    option("show_buttons","interaction","smart_sort","show_buttons",true)
+    option("auto_rotate","interaction","smart_sort","auto_rotate",true)
+    preferences=defs
+    return defs
+end
+
+-- Capture once per opening. Do not edit the parsed LTX or change a drag,
+-- an open window or a pending sort when the player opens MCM.
+function end_display()
+    display=nil
+    session={}
+end
+function begin_display(m)
+    end_display()
+    if not (style and m and m.get) then return end
+    for _,c in ipairs(controls) do
+        local path=(c.labels or c.overlay) and "inventory_tetris/items/" or "inventory_tetris/kit/"
+        local id=path..c.id
+        local origin=c.id=="window_x" or c.id=="window_y"
+        local known=true
+        if origin and m.check_opt_table then
+            local ok,found=pcall(m.check_opt_table,id)
+            known=ok and found
+        end
+        if known then
+            local ok,v=pcall(m.get,id)
+            if ok and valid_display(c,v) and v~=style[c.id] then
+                display=display or setmetatable({},{__index=style})
+                display[c.id]=v
+            end
+        end
+    end
+    local sources={windows=windows,container_tooltips=tooltips,smart_sort=sorting}
+    for id,c in pairs(preference_defaults()) do
+        local base=sources[c.section]
+        if base then
+            local path=c.section=="smart_sort" and "inventory_tetris/loot/" or "inventory_tetris/windows/"
+            local ok,value=pcall(m.get,path..id)
+            if ok and valid_display(c,value) and value~=base[c.key] then
+                local copy=session[c.section] or setmetatable({},{__index=base})
+                copy[c.key]=value
+                session[c.section]=copy
+            end
+        end
+    end
+end
+
+local hip_options,legacy
+function hip_config() return hip_options end
+function hip(sec)
+    local p=case(sec)
+    if p and p.hip then return p end
+end
+
+-- Alpha.1 allowed fifteen singles, including magazines. Leave the old
+-- layout available for withdrawal until that specific locker is empty.
+function storage_policy(sec,r)
+    if legacy and sec=="it_case_hip" and r and r.count>0 and not r.hip_version then return legacy end
+    return case(sec)
+end
+
+local function read_hips(c)
+    hip_options=settings(c,"hip_equipment",{enabled=true,allow_loaded_swaps=true,show_weight=true,compact=true},"containers.ltx")
+    if not c:section_exist("hip_slot") then hip_options.enabled=false; return end
+    for sec,v in pairs(read(c,"hip_slot",function(value) return value end)) do
+        local p=cases[sec]
+        check((v=="true" or v=="false") and p and not p.files and not p.allow_rigs
+            and p.stack_by=="state" and p.profile.cols<=12 and p.profile.rows<=8,"invalid hip pouch "..sec)
+        local accept=p.accepts
+        p.hip,p.wearable=true,v=="true"
+        p.accepts=function(section) return not types.magazine(section) and accept(section) end
+    end
+    legacy={profile=parse("ABCDE/FGHIJ/KLMNO"),max_weight=5,stack_limit=99,auto=false,legacy=true,
+        stack_by="state",withdraw="stack",withdraw_shift="one",display="count",accepts=function() return false end}
+end
+
+local expansions,mounts,returns,native,crafting
+function crafting_config() return crafting end
+function return_config() return returns end
+function expansion_config() return expansions end
+function pouch(sec)
+    local p=case(sec)
+    return p and p.family and p
+end
+function mount_allowed(sec,side,item)
+    local slots=mounts and mounts[sec]
+    local allowed=slots and slots[side]
+    return expansions and expansions.enabled and allowed and (not item or allowed[item]) or false
+end
+
+-- Loot follows actual mount rules even when native hover info is hidden.
+function mountable(item)
+    for sec in pairs(mounts) do
+        if mount_allowed(sec,"left",item) or mount_allowed(sec,"right",item) then return true end
+    end
+    return false
+end
+
+-- Native descriptions are cached by section or object. Only project the
+-- compiled attachment rules here, never a particular rig's occupancy.
+function hover_config() return native end
+function native_hover(sec)
+    return expansions.enabled and ((mounts[sec] and native.show_supported_pouches)
+        or (native.show_compatible_rigs and pouch(sec)~=nil))
+end
+
+function compatible_mounts(sec)
+    if not native_hover(sec) then return end
+    local slots=mounts[sec]
+    local result={}
+    local function add(item,left,right)
+        if left or right then
+            local side=left and (right and "both" or "left") or "right"
+            result[side]=result[side] or {}
+            table.insert(result[side],item)
+        end
+    end
+    if slots then
+        for item in pairs(slots.left or {}) do add(item,true,slots.right and slots.right[item]) end
+        for item in pairs(slots.right or {}) do
+            if not (slots.left and slots.left[item]) then add(item,false,true) end
+        end
+        return result,"st_it_supported_pouches"
+    else
+        for rig,s in pairs(mounts) do add(rig,s.left and s.left[sec],s.right and s.right[sec]) end
+        if next(result) then return result,"st_it_compatible_rigs" end
+    end
+end
+
+local function sides(line)
+    local t={}
+    for side in (line..","):gmatch("([^,]*),") do
+        check((side=="left" or side=="right") and not t[side],"invalid mount "..side)
+        t[side]=true
+    end
+    return t
+end
+
+-- Compile once so all attachment paths use the same exact section lookup.
+-- Permissions gate new attachments only. Saved contents keep their lanes.
+local function mount_permissions(line,rules,list)
+    local include,exclude={},{}
+    for token in (line..","):gmatch("([^,]*),") do
+        local neg,name=token:match("^(%-?)(.+)$")
+        local sec=name and name:match("^section:([%w_]+)$")
+        check((sec and list[sec]) or rules[name],"unknown pouch or family "..token)
+        check(not include[name] and not exclude[name],"duplicate mount rule "..name)
+        local set=neg=="-" and exclude or include
+        set[name]=true
+    end
+    local allowed={}
+    for sec,p in pairs(list) do
+        local key="section:"..sec
+        if (include[key] or include[p.family]) and not exclude[key] and not exclude[p.family] then
+            allowed[sec]=true
+        end
+    end
+    check(next(allowed),"no compatible pouches")
+    return allowed
+end
+
+local function read_pouches(ini,profiles)
+    mounts=read(ini,"rig_mounts",sides)
+    for sec in pairs(mounts) do
+        check(profiles[sec] and profiles[sec].cols<=28,"invalid modular rig "..sec)
+    end
+    local rules=read(ini,"rules",rule)
+    local list=read(ini,"pouches",function(v)
+        local spec,name=v:gsub(",%d+,%d+,%d+$",""):match("^([^,]+),([%w_]+)$")
+        check(rules[name],"expected grid and pouch family")
+        local g=parse(spec)
+        check(g.cols<=2 and g.rows<=3,"pouch must fit a 2x3 mount")
+        return {profile=g,family=name,accepts=rules[name].accepts,specialized=rules[name].specialized,
+            max_weight=0,stack_limit=65535,stack_by="state",withdraw="stack",withdraw_shift="one",
+            display="count",auto=false}
+    end)
+    for _,side in ipairs({"left","right"}) do
+        local allowed=read(ini,"mount_"..side,function(v) return mount_permissions(v,rules,list) end)
+        check(allowed.accepts,"missing default for mount_"..side)
+        for key in pairs(allowed) do
+            check(key=="accepts" or profiles[key],"unknown rig in mount_"..side.." "..key)
+        end
+        for sec,slots in pairs(mounts) do
+            if slots[side] then slots[side]=allowed[sec] or allowed.accepts end
+        end
+    end
+    apply_distribution(ini,list)
+    for sec,p in pairs(list) do
+        if not expansions.allow_auto_distribution then p.priority=false end
+        check(not profiles[sec] and not cases[sec],"duplicate pouch section "..sec)
+        cases[sec]=p
+    end
+end
+
+-- Reserve two columns per side. Removing the left pouch cannot shift
+-- positions, locks or magazine readiness on the right. Cache geometry
+-- by section only. Neither physical IDs nor occupancy belong in a profile.
+local composed={}
+function expanded(sec,equipped)
+    local base=rig(sec)
+    if not base then return end
+    local left,right=equipped and equipped.left,equipped and equipped.right
+    if not left and not right and not mount_allowed(sec,"left") and not mount_allowed(sec,"right") then return base end
+    local key=sec.."/"..(left and left.sec or "").."/"..(right and right.sec or "")
+    if composed[key] then return composed[key] end
+    local g={cols=base.cols,rows=base.rows,capacity=0,map={},parts={},mounts={},options=expansions}
+    local function append(source,offset,side,policy)
+        g.cols=math.max(g.cols,offset+source.cols)
+        g.rows=math.max(g.rows,source.rows)
+        g.capacity=g.capacity+source.capacity
+        for y=1,g.rows do g.map[y]=g.map[y] or {} end
+        for _,part in ipairs(source.parts) do
+            local q={x=part.x+offset,y=part.y,w=part.w,h=part.h,side=side,policy=policy}
+            g.parts[#g.parts+1]=q
+            for y=q.y,q.y+q.h-1 do
+                for x=q.x,q.x+q.w-1 do g.map[y][x]=q end
+            end
+        end
+    end
+    append(base,0)
+    for i,side in ipairs({"left","right"}) do
+        local ref=equipped and equipped[side]
+        local policy=ref and pouch(ref.sec)
+        if policy or mount_allowed(sec,side) then
+            local offset=base.cols+(i-1)*2
+            g.mounts[side]={offset=offset,policy=policy,sec=ref and ref.sec}
+            if policy then append(policy.profile,offset,side,policy) end
+        end
+    end
+    composed[key]=g
+    return g
+end
+
+local function interaction(ini)
+    stacking=settings(ini,"stacking",{restrict_stacks=true,split_ammo_on_shift_drag=true,
+        preserve_servings=true,exact_manual_use=true})
+    stacking.exceptions=ini:section_exist("stack_exceptions") and read(ini,"stack_exceptions",function(v)
+        check(v=="true" or v=="false","expected true or false")
+        return v=="true"
+    end) or {matches=true,box_matches=true}
+    load_stacking()
+    returns=settings(ini,"magazine_return",{prefer_vacated_cells=true,allow_rotation=true,
+        drop_if_full=true})
+    expansions=settings(ini,"rig_expansions",{enabled=true,allow_loaded_attachment=true,allow_loaded_removal=true,
+        allow_unequipped_open=true,allow_quick_transfer=true,allow_auto_distribution=true,allow_smart_sort=true,
+        protect_loaded_overflow=true,show_empty_mounts=true,highlight_mounts=true,allow_stowed_mounts=true,allow_nested_mounts=true,
+        allow_external_mounts=true,allow_mount_transfers=true,allow_mount_swaps=true})
+    recovery=settings(ini,"recovery",{refresh_storage=true,restore_markers=true,
+        resume_empty_release=true,reconnect=true,confirmation_ms=60000,log_after_action=true})
+    safety=settings(ini,"storage_safety",{transfer_timeout_ms=6000,recovery_timeout_ms=6000,
+        pouch_retry_ms=150,audit_pouches=true,release_poll_ms=300,storage_refresh_ms=1000,
+        verify_nested_magazines=true,protect_loaded_overflow=true,audit_on_load=true})
+    native=settings(ini,"native_hover",{show_supported_pouches=true,show_compatible_rigs=true,
+        compatibility_icons=true,compatibility_icon_size=40,details_icons=true})
+    tooltips=settings(ini,"container_tooltips",{enabled=true,delay_ms=400,refresh_ms=750,preview_gap=6,
+        max_rows=6,show_contents=true,show_icons=true,equipped=true,nested=true,external=true,
+        show_rig_mounts=true,show_mount_contents=true,max_pouch_rows=4,show_magazine_details=true,
+        show_mixed_ammunition=true,show_pouch_weight=true})
+    sorting=settings(ini,"smart_sort",{enabled=true,sort_modifier=4,show_buttons=true,
+        backpack=true,rig=true,pockets=true,hip=true,containers=true,external_containers=true,
+        auto_rotate=true,order=sort_order("priority,size,section,count")})
+    sorting.priority=priorities(ini)
+    quick=settings(ini,"quick_transfers",{enabled=true,rig_modifier=1,container_modifier=4,
+        between_windows=true,from_loot=true,auto_rotate=true,player_quantity="stack",
+        loot_quantity="one",use_shift_withdrawal=false})
+    locks=settings(ini,"item_locks",{enabled=true,lock_modifier=6,show_markers=true,
+        protect_repack=true,protect_automatic=true,protect_overflow=true,protect_quick=true,
+        protect_bulk=true,protect_sell=true,protect_drop=true,protect_nested=true,quick_release="release"})
+    local used={}
+    for _,mask in ipairs({quick.enabled and quick.rig_modifier or 0,quick.enabled and quick.container_modifier or 0,
+        locks.enabled and locks.lock_modifier or 0}) do
+        check(mask==0 or not used[mask],"duplicate interaction.ltx modifier combination")
+        used[mask]=true
+    end
+    distribution=settings(ini,"automatic_distribution",{enabled=true,from_stashes=true,from_corpses=true,
+        from_ground=true,fast_transfer=true,
+        from_quick_release=false,double_click=true,take_all=true,shift_bypass_double_click=true,
+        ctrl_bypass_take_all=true,allow_nested=true,
+        auto_rotate=true,prefer_existing_stacks=true,prefer_matching_contents=true,prefer_specialized=true,
+        show_markers=true,show_summary=true,target_wait_ms=1500})
+    windows=settings(ini,"windows",{max_open=4,open_nested_separately=true,focus_on_click=true,
+        remember_positions=true,cascade_offset=28,close_focused_on_escape=true})
+    transfers=settings(ini,"window_transfers",{enabled=true,allow_nested=true,
+        allow_siblings=true,highlight_destinations=true})
+    loot=settings(ini,"loot_transfers",{enabled=true,from_stashes=true,from_corpses=true,rig_slot_transfers=true,
+        from_quick_release=true,open_containers=true,closed_containers=true,nested_containers=true,
+        targets=targets("rig,pack,case"),allow_rotation=true,auto_rotate=true,
+        highlight_destinations=true,show_rejection_reason=true,default_quantity="one",
+        ctrl_quantity="stack",pickup_timeout_ms=6000,grid_wait_ms=350})
+    same_source=settings(ini,"same_source_transfers",{enabled=true,allow_stashes=true,allow_corpses=true,
+        allow_quick_release=true,loose_to_container=true,container_to_loose=true,open_containers=true,
+        closed_containers=true,nested_containers=true,allow_rotation=true,auto_rotate=true,
+        default_quantity="one",ctrl_quantity="stack",show_return_target=true,
+        highlight_destinations=true,show_rejection_reason=true})
+    external=settings(ini,"external_containers",{enabled=true,allow_stashes=true,allow_corpses=true,
+        allow_quick_release=true,allow_nested=true,allow_withdrawal=true,allow_rearrangement=true,
+        allow_stash_deposits=true,allow_corpse_deposits=false,allow_quick_release_deposits=false,
+        allow_direct_transfers=true,show_owner=true,respect_loot_search=true})
+    local raw=read(ini,"deposits",function(v) return v end)
+    local options={targets={}}
+    for _,k in ipairs({"enabled","shift_one","auto_rotate","highlight_targets","show_rejection_reason","nested_targets","from_container"}) do
+        local v=raw[k]
+        check(v=="true" or v=="false","invalid interaction.ltx [deposits] "..k)
+        options[k]=v=="true"
+    end
+    for k in pairs(raw) do check(options[k]~=nil,"unknown deposit setting "..k) end
+    options.targets=targets(raw.targets or "")
+    return options
+end
+function color(key,alpha)
+    local c=style[key]
+    return GetARGB(alpha or 255,c[1],c[2],c[3])
+end
+
+function init()
+    if rigs then return end
+    local r=ini_file([[inventory_tetris\rigs.ltx]])
+    local b=ini_file([[inventory_tetris\backpacks.ltx]])
+    local profiles=read(r,"rigs",parse_rig)
+    local c=ini_file([[inventory_tetris\containers.ltx]])
+    cases=read_cases(c)
+    read_hips(c)
+    style=field_kit(ini_file([[inventory_tetris\field_kit.ltx]]))
+    deposits=interaction(ini_file([[inventory_tetris\interaction.ltx]]))
+    -- A typo in optional wheel preferences must not disable storage.
+    local ok,cfg=pcall(read_access)
+    access=ok and cfg or access_defaults()
+    if not ok and printf then printf("[Inventory Tetris] Invalid access.ltx (%s). Using defaults.",tostring(cfg)) end
+    -- Keep valid wheel restrictions even if only the timing section is wrong.
+    ok,cfg=pcall(read_search)
+    access.retrieval=ok and cfg or search_defaults()
+    if not ok and printf then printf("[Inventory Tetris] Invalid backpack retrieval (%s). Using defaults.",tostring(cfg)) end
+    read_pouches(ini_file([[inventory_tetris\pouches.ltx]]),profiles)
+    check(next(profiles),"empty [rigs]")
+    local packs=read(b,"backpacks",parse)
+    crafting=settings(b,"crafting",{allow_disassembly=true,allow_repair=true,
+        allow_workshop_stash=true,allow_nearby_stashes=true,
+        prefer_low_condition=true,prefer_partial_materials=true,allow_spare_substitution=false},"backpacks.ltx")
+    local levels=read(b,"ratings",parse)
+    check(levels.default and levels["0"],"ratings require default and 0")
+    local sorted={}
+    for key,p in pairs(levels) do
+        if key~="default" then
+            local kg=tonumber(key)
+            check(kg and kg>=0,"invalid weight threshold "..key)
+            sorted[#sorted+1]={kg=kg,profile=p}
+        end
+    end
+    table.sort(sorted,function(a,b) return a.kg>b.kg end)
+    rigs,backpacks,ratings,default=profiles,packs,sorted,levels.default
+end
+
+function rig(section)
+    return rigs and rigs[section]
+end
+
+-- Loot may only create explicitly configured packs. The normal inventory
+-- lookup below also supplies a rectangle for unknown third-party sections.
+function has_backpack(sec)
+    return backpacks and backpacks[sec]~=nil
+end
+
+function backpack(sec,override,rating)
+    if override~=nil or not sec then return rectangle(default.cols,override or 0) end
+    if backpacks[sec] then return backpacks[sec] end
+    if rating and rating>0 then
+        for _,entry in ipairs(ratings) do
+            if rating>=entry.kg then return entry.profile end
+        end
+    end
+    return default
+end

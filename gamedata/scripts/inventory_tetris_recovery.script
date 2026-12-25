@@ -1,0 +1,226 @@
+-- One-shot MCM actions run on the next actor update. No live game
+-- objects, MCM settings or queued repairs survive a save/load boundary.
+local store=inventory_tetris_storage
+local tx=inventory_tetris_transfer
+local config=inventory_tetris_profiles.recovery_config
+local ready,queued,offer,last
+
+local function idle()
+    local gui=ui_inventory and ui_inventory.GUI
+    return inventory_tetris_access.active() and not tx.busy() and not inventory_tetris_access.magazine_busy()
+        and not inventory_tetris_distribution.pending() and not inventory_tetris_pickups.status()
+        and not inventory_tetris_containers.opened() and not (gui and gui:IsShown())
+end
+
+-- Inspect active and quarantined records together. Never choose between
+-- two apparent owners or repurpose a destination of a late handover.
+local function index()
+    local used,claims,blocked={},{},{}
+    local function claim(map,id,r)
+        if map[id] then blocked[r],blocked[map[id]]=true,true end
+        map[id]=r
+    end
+    local keys,boxes={},{}
+    local function include(r)
+        claim(keys,r.key,r)
+        claim(boxes,r.box,r)
+        used[r.id],used[r.box]=true,true
+        if r.stationary then used[r.pack]=true end
+        for id in pairs(r.items) do
+            claim(claims,id,r)
+            used[id]=true
+        end
+        for _,field in ipairs({"awaiting","arrivals","forward","outbound"}) do
+            local pending=r[field]
+            if pending and next(pending) then
+                blocked[r]=true
+                for id in pairs(pending) do used[id]=true end
+            end
+        end
+    end
+    for _,r in store.records() do include(r) end
+    for _,r in store.quarantined() do include(r) end
+    local worn=inventory_tetris_equipment.saved()
+    if worn then
+        used[worn.id]=true
+        for _,ref in pairs(worn.mounts) do
+            used[ref.id]=true
+            if claims[ref.id] then blocked[claims[ref.id]]=true end
+        end
+    end
+    return {blocked=blocked,used=used}
+end
+
+-- Strict recovery needs a complete server enumeration. Offline subtrees
+-- can remain in their original lockers during a reconnection. Reweighing
+-- requires live objects throughout. Validate before changing any counts.
+local function verify(r,idx,tree,lost)
+    if r.stationary or idx.blocked[r] or tree.ids[r.id]
+        or inventory_tetris_containers.kind(r.sec)~=r.kind then return false end
+    if lost then
+        if not store.orphan(r) then return false end
+    elseif not store.valid(r) then return false end
+    if r.kind=="rig" and not inventory_tetris_pouches.audit(r.sec,r.items) then return false end
+    local server=store.server_children(r.box)
+    if not server then return false end
+    local box=store.inventory(r)
+    if not box and (tree.online or level.object_by_id(r.box)) then return false end
+    local list=box and store.children(box)
+    if list and box:is_inv_box_empty()~=(next(list)==nil) then return false end
+    for id in pairs(server) do if not r.items[id] then return false end end
+    for id in pairs(list or {}) do if not server[id] then return false end end
+    tree.ids[r.id],tree.ids[r.box]=r.key,r.id
+    local count=0
+    for id,p in pairs(r.items) do
+        local se=alife_object(id)
+        if not server[id] or not se or se.parent_id~=r.box or se:section_name()~=p.sec or tree.ids[id] then
+            return false
+        end
+        if list then
+            local obj=list[id]
+            local parent=obj and obj:parent()
+            if not obj or obj:section()~=p.sec or (parent and parent:id()~=r.box)
+                or not inventory_tetris_access.bound(id,p.sec) then return false end
+        end
+        local child=store.record(id)
+        if child then
+            if child.sec~=p.sec or not verify(child,idx,tree,false) then return false end
+        else
+            tree.ids[id]=r.box
+        end
+        count=count+1
+    end
+    if not tree.online and count~=r.count then return false end
+    tree[#tree+1]={record=r,list=list}
+    return true
+end
+
+local function refresh()
+    local idx,done=index(),{}
+    local count,checked=0,0
+    for _,r in store.records() do
+        if not r.stationary then
+            count=count+1
+            if not done[r] then
+                local tree={online=true,ids={}}
+                if verify(r,idx,tree,false) then
+                    for _,node in ipairs(tree) do
+                        if not done[node.record] then
+                            if not store.reconcile(node.record,node.list) then break end
+                            done[node.record]=true
+                            checked=checked+1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return string.format("Checked %d, skipped %d.",checked,count-checked)
+end
+
+local function find_match()
+    local bag,stable=inventory_tetris_inventory.snapshot()
+    if not stable then return nil,"Ruck changing." end
+    local idx,match=index()
+    for _,r in store.quarantined() do
+        local tree={ids={}}
+        if next(r.items) and verify(r,idx,tree,true) then
+            for id,obj in pairs(bag) do
+                local se=alife_object(id)
+                if obj:section()==r.sec and se and se.parent_id==db.actor:id() and se:section_name()==r.sec
+                    and not idx.used[id] and not inventory_tetris_equipment.equipped(id) and not store.pinned(id)
+                    and not inventory_tetris_ground.protected(r.sec) and inventory_tetris_inventory.loose(obj) then
+                    if match then return nil,"Multiple matches." end
+                    match={key=r.key,box=r.box,id=id,sec=r.sec,ids=tree.ids}
+                end
+            end
+        end
+    end
+    return match,"No unique match."
+end
+
+local function scan(cfg)
+    local checks=inventory_tetris_diagnostics.log()
+    if not checks then return "Scan failed. See log." end
+    local summary=string.format("%d checks flagged.",checks)
+    if not cfg.reconnect or not idle() or not store.has_quarantine() then return summary end
+    local match,why=find_match()
+    if not match then return summary.." "..why end
+    offer=match
+    offer.at=time_global()
+    printf("[Inventory Tetris recovery] Proposed %s locker #%d to spare #%d",match.sec,match.box,match.id)
+    return string.format("Locker #%d to spare #%d?",match.box,match.id)
+end
+
+local function reconnect(plan,cfg)
+    local age=time_global()-plan.at
+    if age<0 or age>cfg.confirmation_ms then return "Match expired. Scan again." end
+    local match=find_match()
+    local changed="Match changed. Scan again."
+    if not match or match.key~=plan.key or match.box~=plan.box or match.id~=plan.id or match.sec~=plan.sec then
+        return changed
+    end
+    for id,value in pairs(plan.ids) do if match.ids[id]~=value then return changed end end
+    for id in pairs(match.ids) do if not plan.ids[id] then return changed end end
+    for key,r in store.quarantined() do
+        if key==plan.key then
+            tx.hold_for_review()
+            store.reconnect(r,level.object_by_id(plan.id))
+            return string.format("Reconnected spare #%d.",plan.id)
+        end
+    end
+    return changed
+end
+
+local function run(id)
+    local plan=offer
+    offer=nil
+    if not db.actor:alive() then return "Actor unavailable." end
+    local cfg=config()
+    if id=="scan" then return scan(cfg) end
+    if store.blocked() then return "Storage suspended." end
+    if not idle() then return "Close inventory and wait." end
+    local result
+    if id=="refresh" and cfg.refresh_storage then result=refresh()
+    elseif id=="release" and (cfg.restore_markers or cfg.resume_empty_release) then
+        result=inventory_tetris_release.recover(cfg)
+    elseif id=="reconnect" and cfg.reconnect then
+        if not plan then return "Scan for a spare first." end
+        result=reconnect(plan,cfg)
+    end
+    if not result then return "Disabled in interaction.ltx." end
+    if cfg.log_after_action then inventory_tetris_diagnostics.log() end
+    return result
+end
+
+function queue(id)
+    if not ready or not (db and db.actor) then return "Load a game first." end
+    if queued then return "Queued. Resume play." end
+    if id=="status" then return last or "No report yet." end
+    if id=="reconnect" and not offer then return "Scan for a spare first." end
+    queued=id
+    return "Queued. Resume play."
+end
+
+local function update()
+    if not queued then return end
+    local id=queued
+    queued=nil
+    local ok,result=pcall(run,id)
+    if not ok then
+        printf("[Inventory Tetris recovery] %s failed (%s)",id,tostring(result))
+        result="Check the X-Ray log."
+    end
+    last=result
+    printf("[Inventory Tetris recovery] %s - %s",id,result)
+    inventory_tetris_access.diagnostic(result)
+end
+
+function start()
+    RegisterScriptCallback("load_state",function() ready,queued,offer,last=nil,nil,nil,nil end)
+    RegisterScriptCallback("actor_on_first_update",function() ready=true end)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if se and offer and (offer.ids[se.id] or offer.id==se.id) then offer=nil end
+    end)
+    RegisterScriptCallback("actor_on_update",update)
+end

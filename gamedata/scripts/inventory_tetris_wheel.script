@@ -1,0 +1,297 @@
+-- Haru's dynamic tabs rebuild from objects, but consumable buttons (also
+-- saved on custom tabs) only keep a section. Always resolve again on click.
+local access=inventory_tetris_access
+local hooked=setmetatable({},{__mode="k"})
+
+local function wrap(target,name,make)
+    if not target or type(target[name])~="function" then return end
+    local seen=hooked[target] or {}
+    if seen[name] then return end
+    target[name]=make(target[name])
+    seen[name]=true
+    hooked[target]=seen
+end
+
+local function policy(sec)
+    local qaw=rawget(_G,"haru_quick_action_wheel_mcm")
+    local manager=qaw and qaw.TAB_MANAGER
+    local tabs=manager and manager.dynamic_tab_handlers
+    local food=tabs and tabs.food
+    return access.wheel_policy(sec,food and food.valid_sections)
+end
+
+local function filter(base)
+    return function(self,...)
+        local list=base(self,...)
+        if type(list)~="table" then return list end
+        local requests={}
+        for _,entry in ipairs(list) do
+            local sec=entry.sec
+            local mode=policy(sec)
+            if mode then
+                requests[sec]={policy=mode,multi=IsItem and IsItem("multiuse",sec)}
+            end
+        end
+        access.wheel_choices(requests)
+        for i=#list,1,-1 do
+            local entry=list[i]
+            local result=requests[entry.sec]
+            if result then
+                entry.obj=result.obj
+                if not entry.obj then table.remove(list,i) end
+            end
+        end
+        return list
+    end
+end
+
+local marker_xml
+local function indicators()
+    return access.enabled("wheel_indicators") and inventory_tetris_profiles.access_config().indicators
+end
+
+local function mark(self,ready)
+    local qaw=rawget(_G,"haru_quick_action_wheel_mcm")
+    if not (indicators() and qaw and qaw.InitEx and self.container) then return end
+    if not marker_xml then
+        marker_xml=CScriptXmlInit()
+        marker_xml:ParseFile("inventory_tetris.xml")
+    end
+    local tag=qaw.InitEx(marker_xml,"Static","wheel_mark",self.container):TextControl()
+    tag:SetText(self.it_unavailable and "--" or ready and "READY" or "PACK")
+    tag:SetTextColor(self.it_unavailable and GetARGB(190,165,161,152)
+        or ready and GetARGB(255,185,211,162) or GetARGB(255,224,190,126))
+end
+
+-- QAW already iterates the inventory once when drawing a button. Count
+-- eligible servings in that pass and do no inventory scans in Update.
+local function draw(base)
+    return function(self,...)
+        local mode=policy(self.section)
+        local original=self.count_itr
+        self.it_unavailable=false
+        if not mode or not original then return base(self,...) end
+        self.count=0
+        local ready,scan=false,{}
+        self.count_itr=function(_,obj)
+            if obj:section()==self.section then
+                local units,where=access.wheel_units(obj,mode,self.is_multiuse,scan)
+                self.count=self.count+units
+                if where and where~="backpack" then ready=true end
+            end
+        end
+        local result=base(self,...)
+        self.count_itr=original
+        self.it_unavailable=self.count==0
+        mark(self,ready)
+        return result
+    end
+end
+
+local function select_supply(sec,mode,multi)
+    local choice={policy=mode,multi=multi}
+    access.wheel_choices({[sec]=choice})
+    return choice
+end
+
+local sources={pockets="Pocket",hip="Hip pouch",rig="Rig",pouches="Rig pouch"}
+local function hint(choice)
+    if not choice.obj then return "Unavailable" end
+    if choice.where~="backpack" then return sources[choice.where] end
+    local mode=inventory_tetris_retrieval.status()
+    if mode=="search" or mode=="immediate" then return "Backpack" end
+    return mode=="busy" and "Busy" or "Unavailable"
+end
+
+-- Haru only calls OnState on a transition. Let the original handler own
+-- highlights, icon animation and title resets, including on other tabs.
+local function state(base)
+    return function(self,prev,current,...)
+        local result=base(self,prev,current,...)
+        local qaw=rawget(_G,"haru_quick_action_wheel_mcm")
+        if indicators() and qaw and qaw.wheel_states and current==qaw.wheel_states.TOUCHED
+            and qaw.GUI and qaw.GUI.SetTitle then
+            local mode=policy(self.section)
+            if mode then
+                local supply=select_supply(self.section,mode,self.is_multiuse)
+                qaw.GUI:SetTitle(ui_item.get_sec_name(self.section).."\\n"..hint(supply))
+            end
+        end
+        return result
+    end
+end
+
+local function update(base)
+    return function(self,...)
+        -- Preserve the user's shortcut and its right-click removal action.
+        if self.it_unavailable then
+            self:GetCellItem():Colorize("hide")
+            return
+        end
+        return base(self,...)
+    end
+end
+
+-- Wheel close dispatches UI callbacks. Resolve again after close and at
+-- retrieval handoff. Never reselect a substitute by section.
+local function resolve(t)
+    if not (db.actor and db.actor:alive()) or policy(t.sec)~=t.mode or access.inventory_open()
+        or inventory_tetris_release.pending() or access.magazine_busy() then return end
+    if t.pack then
+        local shell=db.actor:item_in_slot(13)
+        if not shell or shell:id()~=t.pack or shell:section()~=t.pack_sec
+            or not inventory_tetris_inventory.belongs(db.actor,shell) then return end
+    end
+    local obj=level.object_by_id(t.id)
+    if obj and obj:section()==t.sec and access.source(obj,t.mode=="prefer_ready")==t.where
+        and not access.consuming(t.id,t.sec) and (not t.uses or obj:get_remaining_uses()==t.uses) then
+        return obj
+    end
+end
+
+-- Utjan's quick_use_prio can substitute the least-full bottle across
+-- the whole actor inventory when the section is on a quick slot. Keep
+-- both FDDA hooks on our chosen ID for this synchronous callback only.
+local submitting=false
+local function before_use(obj,sec,multi)
+    local fd=rawget(_G,"liz_fdda_redone_consumables")
+    local original,modified
+    local function exact(fn)
+        return function(candidate,...)
+            if candidate and candidate:section()==sec then candidate=obj end
+            return fn(candidate,...)
+        end
+    end
+    if multi and rawget(_G,"quick_use_prio") and fd and fd.originalAOIBU and fd.modifiedAOIBU then
+        original,modified=fd.originalAOIBU,fd.modifiedAOIBU
+        fd.originalAOIBU,fd.modifiedAOIBU=exact(original),exact(modified)
+    end
+    submitting=true
+    local ok,result=pcall(CInventory__eat,obj)
+    submitting=false
+    if original then fd.originalAOIBU,fd.modifiedAOIBU=original,modified end
+    if ok then return result end
+    access.notice("Quick-use callback failed "..tostring(result))
+    return false
+end
+
+-- FDDA can veto the immediate use and enqueue its own animation. Never retry.
+function use_exact(obj)
+    if submitting then return end
+    local id,sec=obj:id(),obj:section()
+    local multi=IsItem and IsItem("multiuse",sec)
+    local uses=multi and obj:get_remaining_uses()
+    if uses==0 or before_use(obj,sec,multi)==false then return end
+    -- Other before-use callbacks can take ownership or queue their own
+    -- animation. Never issue an immediate second use after that handoff.
+    local live=level.object_by_id(id)
+    if db.actor and db.actor:alive() and live and live:section()==sec and inventory_tetris_inventory.loose(live)
+        and (not multi or live:get_remaining_uses()==uses)
+        and not access.consuming(id,sec) and not inventory_tetris_transfer.busy() and not inventory_tetris_release.pending() then
+        db.actor:eat(live)
+    end
+end
+
+function busy()
+    local queue=rawget(_G,"lam2")
+    return submitting or inventory_tetris_retrieval.pending() or inventory_tetris_release.pending() or access.magazine_busy()
+        or inventory_tetris_transfer.busy() or (queue and queue.is_running and queue.is_running())
+end
+
+local function activate(sec,mode,multi,gui)
+    if busy() or access.inventory_open() then return end
+    local choice=select_supply(sec,mode,multi)
+    local obj,where=choice.obj,choice.where
+    if not obj then
+        access.notice("Supply unavailable for "..sec)
+        return
+    end
+    local t={id=obj:id(),sec=sec,where=where,mode=mode,uses=choice.multi and choice.remaining}
+    access.notice(string.format("%s %s #%d from %s",gui and "Wheel" or "Quick slot",sec,t.id,where))
+    if where=="backpack" then
+        local shell=db.actor:item_in_slot(13)
+        if not shell then return end
+        t.pack,t.pack_sec=shell:id(),shell:section()
+        return inventory_tetris_retrieval.request(t,gui,resolve,use_exact)
+    end
+    if gui then gui:Close() end
+    local live=resolve(t)
+    if live and not busy() then use_exact(live) end
+end
+
+local function click(base)
+    return function(self,...)
+        local sec=self.section
+        local mode=policy(sec)
+        if not mode then return base(self,...) end
+        local qaw=rawget(_G,"haru_quick_action_wheel_mcm")
+        local gui=qaw and qaw.GUI
+        if not gui or not gui.Close or (gui.IsShown and not gui:IsShown()) then return end
+        return activate(sec,mode,self.is_multiuse,gui)
+    end
+end
+
+-- Use the engine action, never a hard-coded physical key. Haru uses
+-- actions 61..64 on builds without named quick-use enum entries.
+local function quick_slot(bind)
+    for i=1,4 do
+        local action=key_bindings and key_bindings["kQUICK_USE_"..i]
+        if bind==(action or 60+i) then return i-1 end
+    end
+end
+
+function quick_use(key,bind,dis,flags)
+    if dis or not flags or flags.ret_value==false or not bind or not access.quick_slots() then return end
+    local slot=quick_slot(bind)
+    if not slot or not get_console_cmd
+        or not (db.actor and db.actor:alive()) or access.inventory_open() then return end
+    local sec=get_console_cmd(0,"slot_"..slot)
+    if not sec or sec=="" or not (IsItem and IsItem("consumable",sec)) then return end
+    local mode=policy(sec)
+    if not mode then return end
+    local qaw=rawget(_G,"haru_quick_action_wheel_mcm")
+    local tab=qaw and qaw.override_quick_keys and qaw.override_quick_keys[bind]
+    -- Haru opens its assigned tab itself, in either callback order.
+    -- Suppress the simultaneous engine use, including a rejected request.
+    flags.ret_value=false
+    if tab and qaw.TAB_MANAGER and qaw.TAB_MANAGER.tabs[tab] then return end
+    if qaw and qaw.GUI and qaw.GUI.IsShown and qaw.GUI:IsShown() then return end
+    if qaw and qaw.MCM_SETTINGS and qaw.MCM_SETTINGS.keybind==key and
+        (not mcm_keybinds or ui_mcm.get_mod_key(qaw.MCM_SETTINGS.second_key)) then return end
+    if mode=="blocked" then return end
+    activate(sec,mode,IsItem("multiuse",sec))
+end
+
+function install(manager,can_mag,can_ammo)
+    local tabs=manager.dynamic_tab_handlers
+    local classes=manager.classes
+    if not tabs or not classes then return end
+    wrap(tabs.meds,"GetItemTable",filter)
+    wrap(tabs.food,"GetItemTable",filter)
+    local consumable=classes.QConsumableWheelOption
+    wrap(consumable,"Draw",draw)
+    wrap(consumable,"OnState",state)
+    wrap(consumable,"Update",update)
+    wrap(consumable,"OnClick",click)
+    wrap(classes.QMagazineWheelOption,"CanLoadInActiveWeapon",function(base)
+        return function(self,obj,...)
+            return obj~=nil and can_mag(obj) and base(self,obj,...)
+        end
+    end)
+    wrap(classes.QMagazineWheelOption,"LoadInActiveWeapon",function(base)
+        return function(self,obj,...)
+            if not access.enabled("reloads") or access.inventory_open() then return base(self,obj,...) end
+            -- The magazine may have left the rig during GUI:Close().
+            local live=self.item_id and level.object_by_id(self.item_id)
+            if live and live:section()==self.section and db.actor:active_item() and self.CanLoadInActiveWeapon
+                and self:CanLoadInActiveWeapon(live) then
+                return base(self,live,...)
+            end
+        end
+    end)
+    wrap(classes.QAmmoWheelOption,"LoadInActiveWeapon",function(base)
+        return function(self,...)
+            if can_ammo(self) then return base(self,...) end
+        end
+    end)
+end

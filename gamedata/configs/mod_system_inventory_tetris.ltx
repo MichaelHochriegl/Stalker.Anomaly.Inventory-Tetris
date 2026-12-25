@@ -1,0 +1,180 @@
+; Real inventory objects. No custom class, slot index or outfit attachment.
+[it_rig_patrol]:af_base
+repair_type = it_fabric
+$spawn = "artefacts\af_kevlar"
+class = II_ATTCH
+kind = i_attach
+visual = dynamics\equipments\aa\kevlar
+description = st_it_patrol_desc
+inv_name = st_it_patrol
+inv_name_short = st_it_patrol
+inv_weight = 0.9
+cost = 3500
+icons_texture = ui\inventory_tetris_rigs
+inv_grid_x = 3
+inv_grid_y = 6
+inv_grid_width = 2
+inv_grid_height = 3
+dont_stack = true
+belt = false
+auto_attach = false
+attach_bone_name = bip01_r_hand
+attach_angle_offset = 0,0,0
+attach_position_offset = 0,0,0
+jump_height = 0
+af_rank = 0
+lights_enabled = false
+trail_light_color = 0,0,0
+trail_light_range = 0
+health_restore_speed = 0
+radiation_restore_speed = 0
+satiety_restore_speed = 0
+power_restore_speed = 0
+bleeding_restore_speed = 0
+tier = 1
+
+[it_rig_smersh]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_smersh_desc
+inv_name = st_it_smersh
+inv_name_short = st_it_smersh
+inv_weight = 2.1
+cost = 9600
+inv_grid_x = 5
+inv_grid_y = 6
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 3
+
+[it_rig_cutaway]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_cutaway_desc
+inv_name = st_it_cutaway
+inv_name_short = st_it_cutaway
+inv_weight = 0.42
+cost = 1100
+inv_grid_x = 0
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 1
+
+[it_rig_marsh]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_marsh_desc
+inv_name = st_it_marsh
+inv_name_short = st_it_marsh
+inv_weight = 0.48
+cost = 1200
+inv_grid_x = 2
+inv_grid_y = 0
+inv_grid_width = 1
+inv_grid_height = 3
+tier = 1
+
+[it_rig_issue]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_issue_desc
+inv_name = st_it_issue
+inv_name_short = st_it_issue
+inv_weight = 0.55
+cost = 1500
+inv_grid_x = 3
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 1
+
+[it_rig_hunter]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_hunter_desc
+inv_name = st_it_hunter
+inv_name_short = st_it_hunter
+inv_weight = 0.50
+cost = 1400
+inv_grid_x = 5
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 2
+tier = 1
+
+[it_rig_drum]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_drum_desc
+inv_name = st_it_drum
+inv_name_short = st_it_drum
+inv_weight = 0.78
+cost = 2600
+inv_grid_x = 7
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 1
+
+[it_rig_type56]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_type56_desc
+inv_name = st_it_type56
+inv_name_short = st_it_type56
+inv_weight = 0.82
+cost = 3700
+inv_grid_x = 0
+inv_grid_y = 3
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 1
+
+[it_rig_scout]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_scout_desc
+inv_name = st_it_scout
+inv_name_short = st_it_scout
+inv_weight = 1.22
+cost = 5300
+inv_grid_x = 2
+inv_grid_y = 3
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 2
+
+[it_rig_field_mk2]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_field_mk2_desc
+inv_name = st_it_field_mk2
+inv_name_short = st_it_field_mk2
+inv_weight = 1.65
+cost = 7400
+inv_grid_x = 4
+inv_grid_y = 3
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 2
+
+[it_rig_gunner]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_gunner_desc
+inv_name = st_it_gunner
+inv_name_short = st_it_gunner
+inv_weight = 1.85
+cost = 8700
+inv_grid_x = 6
+inv_grid_y = 3
+inv_grid_width = 2
+inv_grid_height = 3
+tier = 3
+
+[it_rig_assault_mk2]:it_rig_patrol
+repair_type = it_fabric
+description = st_it_assault_mk2_desc
+inv_name = st_it_assault_mk2
+inv_name_short = st_it_assault_mk2
+inv_weight = 2.30
+cost = 11200
+inv_grid_x = 0
+inv_grid_y = 6
+inv_grid_width = 3
+inv_grid_height = 3
+tier = 3
+
+; Private backing inventory. Never register this as a player stash.
+[it_storage_box]:hidden_box

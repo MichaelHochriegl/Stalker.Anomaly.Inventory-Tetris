@@ -1,0 +1,1032 @@
+-- Physical storage for portable containers. Only create hidden inventories,
+-- never create or release their children. Never infer a link by proximity.
+local BOX="it_storage_box"
+local KEY="inventory_tetris_storage_key"
+local persistence=inventory_tetris_persistence
+local state,unreadable,reason,conflicts
+-- Transient users can overlap a window or a journalled transfer. Only the
+-- switch flag belongs in the save, never a UI table, clock or map position.
+local users,holds,retry,legacy,reported
+-- Keep references to the live stationary records, including conflicts.
+-- The shell and receipt flags can change after registration. Indexing the
+-- immutable host avoids copying pending state or assuming a unique shell.
+local stations
+local next_check=0
+local function reset()
+    stations={}
+    state,unreadable,reason,conflicts=persistence.fresh(),nil,nil,{}
+    users,holds,retry,legacy,reported={},{},{},{},{}
+end
+reset()
+
+local function copy(t)
+    if type(t)~="table" then return t end
+    local out={}
+    for k,v in pairs(t) do out[k]=copy(v) end
+    return out
+end
+
+function save(data,job,hold)
+    if reason then data.inventory_tetris_storage=unreadable return end
+    if state.serial==0 and not job and not hold then data.inventory_tetris_storage=nil return end
+    data.inventory_tetris_storage=copy(state)
+    data.inventory_tetris_storage.job=copy(job)
+    data.inventory_tetris_storage.hold=hold or nil
+    if job and job.kind=="cargo" then
+        data.inventory_tetris_storage.version=job.context.public and 5 or job.context.from_path and 4 or 3
+    end
+end
+
+function blocked() return reason end
+-- A suspended registry cannot authorize a transfer. Its known markers
+-- still need protection against native deletion and shell recreation.
+function suspended_release(id)
+    local records=reason and type(unreadable)=="table" and unreadable.records
+    local r=type(records)=="table" and records[id]
+    return type(r)=="table" and r.stationary and r.kind=="release"
+end
+function conflict(id) return conflicts[id] end
+function has_storage() return next(state.records)~=nil or next(state.lost)~=nil end
+function has_quarantine() return next(state.lost)~=nil end
+
+local function decode(store,adapters)
+    local s=persistence.decode(copy(store),adapters)
+    return s,persistence.conflicts(s.records)
+end
+
+function load(data,adapters)
+    reset()
+    next_check=0
+    local store=data and data.inventory_tetris_storage
+    if store==nil then return end
+    local ok,s,issues=pcall(decode,store,adapters)
+    if not ok then
+        -- Never replace an unfamiliar payload with a new empty registry.
+        unreadable,reason=store,tostring(s)
+        printf("[Inventory Tetris] Storage suspended (%s)",reason)
+        return nil,true
+    end
+    state,conflicts=s,issues
+    for id,r in pairs(s.records) do
+        legacy[r]=true
+        if r.stationary then stations[id]=r end
+    end
+    local job=state.job
+    local hold=state.hold==true or next(conflicts)~=nil
+    state.job,state.hold=nil,nil
+    return job,hold
+end
+
+local function next_key()
+    state.serial=state.serial+1
+    return state.serial
+end
+
+-- Kept separate from the locker key (empty lockers can be retired).
+local MOUNT_KEY="inventory_tetris_mount_key"
+function mark_mount(id)
+    local key=next_key()
+    se_save_var(id,nil,MOUNT_KEY,key)
+    assert(se_load_var(id,nil,MOUNT_KEY)==key,"could not mark pouch")
+    return key
+end
+function mount_matches(id,sec,key)
+    local se=alife_object and alife_object(id)
+    return se and key and se:section_name()==sec and se_load_var(id,nil,MOUNT_KEY)==key
+end
+
+-- A lock belongs to a physical item lifetime. Stowing, equipping or
+-- retiring an empty locker must not retire the lock on its shell.
+local LOCK_KEY="inventory_tetris_lock_key"
+function pinned(id)
+    local mark=state.locks and state.locks[id]
+    if not mark or not alife_object or not se_load_var or not inventory_tetris_profiles.locks_config().enabled then return false end
+    local se=alife_object(id)
+    return se~=nil and se:section_name()==mark.sec and se_load_var(id,nil,LOCK_KEY)==mark.key
+end
+
+function toggle_lock(it)
+    if not inventory_tetris_profiles.locks_config().enabled or not (alife_object and se_load_var and se_save_var)
+        or not it.ids[1] then return nil end
+    local unlock=true
+    local changes={}
+    for _,id in ipairs(it.ids) do
+        local se=alife_object(id)
+        if not se or se:section_name()~=it.sec then return nil end
+        if not pinned(id) then unlock=false end
+    end
+    -- Stage every new stamp before publishing any changes to the save.
+    -- Already locked members of a mixed stack keep their original keys.
+    if not unlock then
+        for _,id in ipairs(it.ids) do
+            if not pinned(id) then
+                local key=next_key()
+                se_save_var(id,nil,LOCK_KEY,key)
+                if se_load_var(id,nil,LOCK_KEY)~=key then return nil end
+                changes[id]={sec=it.sec,key=key}
+            end
+        end
+    end
+    state.locks=state.locks or {}
+    for _,id in ipairs(it.ids) do
+        if unlock then state.locks[id]=nil
+        elseif changes[id] then state.locks[id]=changes[id] end
+    end
+    return not unlock
+end
+
+-- Walk manifests only. Checking a bulk action must never wake a locker.
+local function protected_tree(id,nested,seen)
+    if pinned(id) then return true end
+    local r=nested and state.records[id]
+    if not r then return false end
+    seen=seen or {}
+    if seen[id] then return true end
+    seen[id]=true
+    for child in pairs(r.items) do
+        if protected_tree(child,true,seen) then return true end
+    end
+    return false
+end
+
+function protecting(action)
+    if not state.locks or not next(state.locks) then return false end
+    local cfg=inventory_tetris_profiles.locks_config()
+    return cfg.enabled and (not action or cfg["protect_"..action])
+end
+
+function guarded(id,action)
+    if not protecting(action) then return false end
+    return protected_tree(id,inventory_tetris_profiles.locks_config().protect_nested)
+end
+
+function guarded_stack(it,action)
+    for _,id in ipairs(it.ids) do if guarded(id,action) then return true end end
+    return false
+end
+
+-- A destination is stationary. Protect the actual route, while allowing
+-- a different case under the same backpack to keep accepting pickups.
+function guarded_path(path,action)
+    if not protecting(action) then return false end
+    for _,link in ipairs(path) do if pinned(link.id) then return true end end
+    return false
+end
+
+function lock_marker(it)
+    if not state.locks or not inventory_tetris_profiles.locks_config().show_markers then return "" end
+    for _,id in ipairs(it.ids) do if pinned(id) then return "L" end end
+    return guarded_stack(it) and "L*" or ""
+end
+
+-- A case can be marked before its first deposit and after its empty locker
+-- is retired. Its item's serial is independent of every locker generation.
+local ROUTE_KEY="inventory_tetris_route_key"
+function routes() return pairs(state.routes or {}) end
+
+function route(id,sec)
+    local mark=state.routes and state.routes[id]
+    local se=mark and alife_object(id)
+    if se and se:section_name()==sec and mark.sec==sec and se_load_var(id,nil,ROUTE_KEY)==mark.key then
+        return mark.mode,mark.key
+    end
+end
+
+function mark_route(id,sec,mode)
+    local se=alife_object(id)
+    if not se or se:section_name()~=sec then return false end
+    state.routes=state.routes or {}
+    if mode=="manual" then state.routes[id]=nil return true end
+    if mode~="automatic" and mode~="preferred" then return false end
+    local key=next_key()
+    se_save_var(id,nil,ROUTE_KEY,key)
+    if se_load_var(id,nil,ROUTE_KEY)~=key then return false end
+    state.routes[id]={sec=sec,key=key,mode=mode}
+    return true
+end
+
+-- Labels follow the actual shell, never a locker, slot, public stash or
+-- section name. An empty shell may have no locker for its entire life.
+local LABEL_KEY="inventory_tetris_label_key"
+local function label_matches(id,sec,key)
+    local se=alife_object and alife_object(id)
+    return se and se:section_name()==sec and key and se_load_var(id,nil,LABEL_KEY)==key
+end
+
+function label(id,sec)
+    local m=state.labels and state.labels[id]
+    if m and m.sec==sec and inventory_tetris_profiles.field().labels_enabled and label_matches(id,sec,m.key) then
+        return m
+    end
+end
+
+-- Issue the token before showing the dialog. Even a new item of the
+-- same type using a recycled ID must fail the submit-time checks.
+function edit_label(id,sec)
+    if reason or not se_save_var or not se_load_var or not inventory_tetris_profiles.field().labels_enabled
+        or not inventory_tetris_containers.kind(sec) then return end
+    local se=alife_object and alife_object(id)
+    if not se or se:section_name()~=sec then return end
+    local m=label(id,sec)
+    local key=m and m.key
+    if not key then
+        key=next_key()
+        se_save_var(id,nil,LABEL_KEY,key)
+        if not label_matches(id,sec,key) then return end
+    end
+    return {id=id,sec=sec,key=key,session=state,original=m}
+end
+
+function apply_label(edit,name,color)
+    if reason or not edit or edit.session~=state or not inventory_tetris_profiles.field().labels_enabled
+        or not persistence.valid_label(name,color) or not label_matches(edit.id,edit.sec,edit.key)
+        or label(edit.id,edit.sec)~=edit.original then return false end
+    name=name:gsub("^ +",""):gsub(" +$",""):gsub(" +"," ")
+    local m
+    if name~="" or color>0 then m={sec=edit.sec,key=edit.key,name=name,color=color} end
+    state.labels=state.labels or {}
+    state.labels[edit.id]=m
+    edit.session=nil
+    return true
+end
+
+-- The public owner is never a portable locker. Give it a separate
+-- lifetime stamp so a saved request cannot target a recycled NPC ID.
+local PUBLIC_KEY="inventory_tetris_public_key"
+function public_ref(src)
+    local key=se_load_var(src.id,nil,PUBLIC_KEY)
+    if not key then
+        key=next_key()
+        se_save_var(src.id,nil,PUBLIC_KEY,key)
+        if se_load_var(src.id,nil,PUBLIC_KEY)~=key then return end
+    end
+    return {id=src.id,sec=src.sec,kind=src.kind,key=src.key,stamp=key}
+end
+
+function public_matches(src)
+    local se=alife_object(src.id)
+    return se and se:section_name()==src.sec and src.stamp and se_load_var(src.id,nil,PUBLIC_KEY)==src.stamp
+end
+
+local function stamped(id,key)
+    return se_load_var(id,nil,KEY)==key
+end
+
+local function stamp(id,key)
+    se_save_var(id,nil,KEY,key)
+    assert(stamped(id,key),"storage identity was not saved")
+end
+
+function record(id)
+    return state.records[id]
+end
+
+function count(id)
+    local r=state.records[id]
+    return r and r.count or 0
+end
+
+-- A deployment may still own the next engine event for the slot-13
+-- object. A fresh stamp would strand that object in the old locker.
+function releasing(id)
+    for _,r in pairs(stations) do
+        if r.stationary and not r.pack_removed and r.pack==id and (r.return_pending or (r.outbound and r.outbound[id])) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Check on both proposal and close. A container can acquire real cargo
+-- after the warning was painted, without changing its own ruck ID.
+function hold_overflow(id)
+    if reason or releasing(id) then return true end
+    local r=record(id)
+    if not r then return false end
+    if not valid(r) or r.stationary or (r.arrivals and next(r.arrivals)) then return true end
+    if not inventory_tetris_profiles.safety_config().protect_loaded_overflow
+        and not (inventory_tetris_profiles.pouch(r.sec) and inventory_tetris_profiles.expansion_config().protect_loaded_overflow) then return false end
+    if r.count>0 or next(r.items) or not consistent(r.box,{}) then return true end
+    local box=inventory(r)
+    return not box or not box:is_inv_box_empty() or next(children(box))~=nil
+end
+
+function has_stations()
+    return next(stations)~=nil
+end
+
+function records()
+    return pairs(state.records)
+end
+
+function quarantined()
+    return pairs(state.lost)
+end
+
+-- Tokens on BOTH server objects prevent an ID recycled for the same
+-- section from accidentally inheriting a full rig, or another mod's box.
+local function matches(id,sec,key)
+    local se=alife_object(id)
+    return key and se and se:section_name()==sec and stamped(id,key)
+end
+
+function valid(r)
+    return r and not conflicts[r.id] and r.box and matches(r.id,r.sec,r.key) and matches(r.box,BOX,r.key)
+end
+
+-- A removed outer item has no valid host. Its private locker still
+-- needs its own lifetime stamp, even when the client is offline.
+function orphan(r)
+    return not reason and state.lost[r.key]==r and not r.stationary and not r.recovery_invalid and not state.records[r.id]
+        and not alife_object(r.id) and not level.object_by_id(r.id) and matches(r.box,BOX,r.key)
+end
+
+-- A released backpack lives in a stationary locker, without a portable
+-- record of its own. Distinguish it from a replacement with the same ID.
+function bind_pack(r,obj)
+    assert(r.stationary and not record(obj:id()) and not releasing(obj:id()),"backpack is already bound")
+    stamp(obj:id(),r.key)
+    r.pack_key=r.key
+end
+
+function original_pack(r)
+    if r.pack_removed then return false end
+    local se=alife_object(r.pack)
+    return se and se:section_name()==r.section and (not r.pack_key or matches(r.pack,r.section,r.pack_key))
+end
+
+function host(r)
+    if not r or conflicts[r.id] or not matches(r.id,r.sec,r.key) then return end
+    local obj=level.object_by_id(r.id)
+    if obj and obj:section()==r.sec then return obj end
+end
+
+function private(id)
+    if type(id)~="number" or id<=0 or id>=65535 then return false end
+    local obj=level.object_by_id(id)
+    if obj then return obj:section()==BOX end
+    local se=alife_object and alife_object(id)
+    return se and se:section_name()==BOX
+end
+
+-- Native use and the vanilla search menu check these flags. Direct
+-- ownership events and iterate_inventory_box remain available to us.
+local function seal(box)
+    if box.inv_box_closed and box.inv_box_closed_status and not box:inv_box_closed_status() then
+        box:inv_box_closed(true,"")
+    end
+    if box.inv_box_can_take and box.inv_box_can_take_status and box:inv_box_can_take_status() then
+        box:inv_box_can_take(false)
+    end
+end
+
+-- CSE_ALifeItemBolt::can_save() is false. ALife releases such children
+-- on switch-offline. Ordinary inventory items with similar names are OK.
+function storable(obj)
+    return obj and not (IsBolt and IsBolt(obj))
+end
+
+local function finite(v)
+    return type(v)=="number" and v>-math.huge and v<math.huge
+end
+
+local function deferred(r,why)
+    if reported[r]==why then return end
+    reported[r]=why
+    if inventory_tetris_mcm and inventory_tetris_mcm.settings().logging then
+        printf("[Inventory Tetris] Private storage #%s for #%d deferred (%s)",tostring(r.box),r.id,why)
+    end
+end
+
+local function map_id(g)
+    if not finite(g) or g<0 or g>=65535 or g%1~=0 then return end
+    local graph=game_graph()
+    if graph and graph:valid_vertex_id(g) then
+        local v=graph:vertex(g)
+        return v and v:level_id()
+    end
+end
+
+-- The collision corner has no navigation cell. X-Ray can snap a point
+-- above/below the actor back to the floor. Keep the actor's graph IDs
+-- for ALife registration, but put the physical locker outside the grid.
+local function position()
+    local actor=db and db.actor
+    local bounds=actor and level.get_bounding_volume and level.get_bounding_volume()
+    local lo,hi=bounds and bounds.min,bounds and bounds.max
+    if not lo or not hi or not actor.level_vertex_id or not actor.game_vertex_id
+        or not game_graph or not alife or not alife() then return end
+    if not (finite(lo.x) and finite(lo.y) and finite(lo.z) and finite(hi.x) and finite(hi.y)
+        and finite(hi.z) and lo.x<hi.x and lo.z<hi.z and lo.y<=hi.y-1) then return end
+    local lv,gv=actor:level_vertex_id(),actor:game_vertex_id()
+    local map=map_id(gv)
+    if not finite(lv) or lv<0 or lv>=4294967295 or lv%1~=0 or not map or map~=alife():level_id() then return end
+    local p=vec_set(lo)
+    p.y=math.min(lo.y+50,hi.y-1)
+    return p,lv,gv,map
+end
+
+local function placed(se,p,map)
+    local v=se.position
+    return v and map_id(se.m_game_vertex_id)==map and math.abs(v.x-p.x)<.05
+        and math.abs(v.y-p.y)<.05 and math.abs(v.z-p.z)<.05
+end
+
+local function relocate(r,p,lv,gv,map)
+    local se=alife_object(r.box)
+    if not TeleportObject or not se or not valid(r) or se.parent_id~=65535 or not map_id(se.m_game_vertex_id) then
+        return deferred(r,"invalid teleport binding")
+    end
+    local ok,err=pcall(TeleportObject,r.box,p,lv,gv)
+    if not ok or not valid(r) or not placed(alife_object(r.box),p,map) then
+        return deferred(r,ok and "relocation unconfirmed" or tostring(err))
+    end
+    legacy[r],reported[r]=nil,nil
+    return true
+end
+
+local function locker(r)
+    local p,lv,gv=position()
+    if not p then
+        if inventory_tetris_mcm and inventory_tetris_mcm.settings().logging then
+            printf("[Inventory Tetris] Private storage placement unavailable for #%d",r.id)
+        end
+        error("private locker placement unavailable")
+    end
+    local se=assert(alife_create(BOX,p,lv,gv),"could not create private inventory")
+    assert(se.id and se.id>0 and se.id<65535 and se:section_name()==BOX,"invalid private inventory")
+    r.box=se.id
+    stamp(r.box,r.key)
+    state.records[r.id]=r
+    if r.stationary then stations[r.id]=r end
+    local box=level.object_by_id(r.box)
+    if box and box:section()==BOX then seal(box) end
+    return r
+end
+
+-- A world stash is also a host. Only its original backpack goes in the
+-- private locker. Its public inventory remains available to the loot UI.
+function stationary(kind,se,pack)
+    assert(not reason,"storage suspended")
+    assert(not record(se.id),"world inventory ID is already bound")
+    local key=next_key()
+    stamp(se.id,key)
+    local r={id=se.id,sec=se:section_name(),key=key,kind=kind,
+        stationary=true,items={},count=0,weight=0}
+    if pack then bind_pack(r,pack) end
+    return locker(r)
+end
+
+-- A reference without a box is enough for the other end of a swap.
+function reference(kind,obj,create)
+    assert(not reason,"storage suspended")
+    if not obj then return end
+    local id,sec=obj:id(),obj:section()
+    assert(not releasing(id),"backpack release still pending")
+    local r=state.records[id]
+    if r then
+        assert(r.kind==kind and r.sec==sec and valid(r) and host(r),"container identity changed")
+        if create and r.count==0 and sec=="it_case_hip" then r.hip_version=1 end
+        return r
+    end
+    local key=next_key()
+    stamp(id,key)
+    r={id=id,sec=sec,kind=kind,key=key,items={},count=0,weight=0,hip_version=sec=="it_case_hip" and 1 or nil,ammo_grouped=kind=="case" or nil}
+    if not create then return r end
+    r.base=obj:weight()
+    return locker(r)
+end
+
+local function pin(r)
+    local sim=alife()
+    sim:set_switch_online(r.box,true)
+    sim:set_switch_offline(r.box,false)
+    r.pinned=true
+end
+
+-- Wake throttling belongs to each locker. A child can start streaming
+-- immediately when its parent arrives, even inside a short filing timeout.
+local function wake_box(r)
+    local now=time_global()
+    if retry[r] and now<retry[r] and retry[r]-now<=1000 then return end
+    retry[r]=now+1000
+    local p,lv,gv,map=position()
+    local se=alife_object(r.box)
+    if not p or not se then return deferred(r,"map or graph unavailable") end
+    if not placed(se,p,map) then
+        -- An online server entity can still be waiting for client spawn.
+        if se.online then return deferred(r,"waiting for client spawn") end
+        if not relocate(r,p,lv,gv,map) then return end
+    end
+    legacy[r]=nil
+    if r.pinned then deferred(r,"waiting for locker") end
+    pin(r)
+end
+
+-- A table denotes an explicit transient user (a filing candidate, drag
+-- probe or menu selection). Windows and jobs already track their paths.
+function inventory(r,wake)
+    if not (r and not conflicts[r.id] and r.box and matches(r.box,BOX,r.key)) then return end
+    local box=level.object_by_id(r.box)
+    if box and (box:section()~=BOX or not box.iterate_inventory_box) then return end
+    if not wake then return box end
+    if state.records[r.id]~=r or not host(r) then return end
+    if type(wake)=="table" then
+        local list=users[wake]
+        if not list then list={}; users[wake]=list end
+        if not list[r] then list[r]=true; holds[r]=(holds[r] or 0)+1 end
+    end
+    if not box then wake_box(r); return end
+    -- A teleport can leave the outgoing client visible for one frame.
+    if alife_object(r.box).online==false then return end
+    if not r.pinned or retry[r] then
+        seal(box)
+        if not r.pinned then pin(r) end
+        retry[r],reported[r]=nil,nil
+    end
+    return box
+end
+
+function unpin(r)
+    if not r or holds[r] then return end
+    retry[r],reported[r]=nil,nil
+    if r.pinned and matches(r.box,BOX,r.key) then
+        alife():set_switch_offline(r.box,true)
+        r.pinned=nil
+    end
+end
+
+function release_user(user)
+    local list=users[user]
+    if not list then return end
+    users[user]=nil
+    for r in pairs(list) do
+        holds[r]=holds[r]>1 and holds[r]-1 or nil
+        if not inventory_tetris_containers.locked(r.id) and not inventory_tetris_transfer.using_locker(r.id) then unpin(r) end
+    end
+end
+
+function resume_pins(using)
+    for id,r in pairs(state.records) do
+        if r.pinned and not conflicts[id] then
+            if using(id) and valid(r) then
+                -- Offline endpoints wait for the journal to verify their
+                -- path and choose the destination map before awakening.
+                if level.object_by_id(r.box) then pin(r) end
+            else unpin(r) end
+        end
+    end
+    for _,r in pairs(state.lost) do if orphan(r) then unpin(r) end end
+end
+
+function children(box)
+    local list={}
+    box:iterate_inventory_box(function(_,obj) list[obj:id()]=obj end,box)
+    return list
+end
+
+-- The client can expose an empty box while ALife still owns children.
+-- Older builds lacking get_children retain the manifest and client checks.
+-- An unavailable server object or failed enumeration is not an empty set.
+function server_children(id)
+    local se=alife_object(id)
+    if not se then return false end
+    local sim=alife and alife()
+    if not sim or not sim.get_children then return nil end
+    local ok,ids=pcall(function()
+        local found={}
+        for child in sim:get_children(se) do found[child]=true end
+        return found
+    end)
+    if not ok then return false end
+    return ids
+end
+
+function consistent(id,contents)
+    local server=server_children(id)
+    if server==nil then return true end
+    if not server then return false end
+    for child in pairs(server) do if not contents[child] then return false end end
+    for child in pairs(contents) do if not server[child] then return false end end
+    return true
+end
+
+-- A portable shell is a single transfer item. Its descendants must stay
+-- with their own lockers, including when those lockers are offline.
+function intact(r,path,check_pouches,inspect)
+    if not valid(r) or r.stationary or not consistent(r.box,r.items) then return false end
+    path=path or {}
+    if path[r.id] then return false end
+    path[r.id]=true
+    if check_pouches and r.kind=="rig" and not inventory_tetris_pouches.audit(r.sec,r.items) then return false end
+    local n=0
+    for id,p in pairs(r.items) do
+        local se=alife_object(id)
+        if not se or se.parent_id~=r.box or se:section_name()~=p.sec then return false end
+        if p.mount and (r.kind~="rig" or not mount_matches(id,p.sec,p.mount_key)) then return false end
+        local nested=record(id)
+        if nested and not intact(nested,path,check_pouches,inspect) then return false end
+        n=n+1
+    end
+    return n==r.count and (not inspect or inspect(r))
+end
+
+local function weight(r)
+    if r.stationary then return end
+    local obj=host(r)
+    if not obj then return end
+    local desired=r.base+r.weight
+    if math.abs(obj:weight()-desired)>.0001 then
+        obj:set_weight(desired)
+        local actor=db.actor
+        if actor.get_total_weight_force_update then actor:get_total_weight_force_update()
+        elseif actor.get_total_weight then actor:get_total_weight() end
+    end
+end
+
+function reconnect(r,obj)
+    local id=obj:id()
+    local se=alife_object(id)
+    assert(orphan(r) and id~=r.id and not state.records[id] and not releasing(id)
+        and se and se.parent_id==db.actor:id() and se:section_name()==r.sec
+        and obj:section()==r.sec and inventory_tetris_inventory.loose(obj),"storage match changed")
+    local base=obj:weight()
+    -- Publish only after the replacement's stamp has been read back.
+    -- Keep the existing locker generation and all nested item IDs.
+    stamp(id,r.key)
+    r.id,r.base=id,base
+    state.records[id],state.lost[r.key]=r,nil
+    legacy[r]=true
+    next_check=0
+    unpin(r)
+    weight(r)
+end
+
+-- ALife may have reset a nested item's runtime mass while it was
+-- offline. Its own manifest includes its contents exactly once.
+function item_weight(obj)
+    local r=record(obj:id())
+    if r and not r.stationary and host(r) then
+        weight(r)
+        return r.base+r.weight
+    end
+    return obj:weight()
+end
+
+-- A private-to-private request can arrive after a timeout or a save.
+-- Keep the intended recipient with the original manifest until a real
+-- receipt arrives. Never treat a third party as that recipient.
+function expect(source,dest,id,hint,public)
+    if source then
+        assert(source~=dest and valid(source) and not source.stationary)
+        if source.forward then source.forward[id]=nil end
+        if source.awaiting then source.awaiting[id]=nil end
+        if source.arrivals then source.arrivals[id]=nil end
+    end
+    if not dest then
+        if public then
+            source.forward=source.forward or {}
+            local child=record(id)
+            source.forward[id]={public=public,sec=hint.sec,key=child and child.key,box=child and child.box}
+        end
+        return
+    end
+    assert(valid(dest) and not dest.stationary)
+    -- A reversal is a request too. Keep the original outbound proof
+    -- until the item is actually back, in case compensation stalls.
+    -- Hints are never membership. An event landing after recovery gets
+    -- its original placement only on a verified arrival in this locker.
+    dest.arrivals=dest.arrivals or {}
+    dest.arrivals[id]=copy(hint)
+    if source then
+        source.forward=source.forward or {}
+        source.forward[id]={id=dest.id,key=dest.key,box=dest.box,sec=hint.sec}
+    end
+end
+
+local function peer_receipt(r,id,sec,cache)
+    local link=r.forward and r.forward[id]
+    if not link or link.sec~=sec then return false end
+    if link.public then
+        local src=link.public
+        local child=record(id)
+        if (child and child.key)~=link.key or (child and child.box)~=link.box
+            or (child and not valid(child)) then return false end
+        local cache_key="public/"..src.id.."/"..src.stamp
+        local list=cache[cache_key]
+        if not list then
+            local owner,items=inventory_tetris_external.public_inventory(src)
+            if not owner then return false end
+            list=items
+            cache[cache_key]=items
+        end
+        local obj,se=list[id],alife_object(id)
+        local parent=obj and obj:parent()
+        return parent and parent:id()==src.id and obj:section()==sec and se
+            and se.parent_id==src.id and se:section_name()==sec
+    end
+    local peer=record(link.id)
+    if not peer or peer==r or peer.key~=link.key or peer.box~=link.box or not valid(peer) then return false end
+    local list=cache[link.box]
+    if not list then
+        local box=inventory(peer)
+        if not box then return false end
+        list=children(box)
+        if not consistent(link.box,list) then return false end
+        cache[link.box]=list
+    end
+    local obj,se=list[id],alife_object(id)
+    local owner=obj and obj:parent()
+    return se and se.parent_id==link.box and se:section_name()==sec and obj
+        and obj:section()==sec and (not owner or owner:id()==link.box)
+end
+
+-- Validate a newly observed edge against the recorded subtree. A
+-- malformed live inventory must not introduce a cycle on the next save.
+local function reaches(r,id,seen)
+    if r.id==id or r.items[id] then return true end
+    seen=seen or {}
+    if seen[r.id] then return true end
+    seen[r.id]=true
+    for child in pairs(r.items) do
+        local nested=record(child)
+        if nested and reaches(nested,id,seen) then return true end
+    end
+    seen[r.id]=nil
+    return false
+end
+
+-- Derive membership and total mass from live objects, using saved
+-- coordinates as hints only. A replacement child may have a new ID.
+function reconcile(r,contents,hints,returned)
+    if not valid(r) or not consistent(r.box,contents) then return false end
+    local late,peers=nil,{}
+    -- The box can spawn a few frames before its children. An empty
+    -- client list on that frame must never erase their placement hints.
+    for id,prior in pairs(r.items) do
+        if not contents[id] and not peer_receipt(r,id,prior.sec,peers) then
+            -- Only an authorized withdrawal with a matching receipt
+            -- may shrink a manifest. Either inventory can lag ALife.
+            local obj=hints and hints[id] and returned and returned[id]
+            -- A request can still land after the rollback deadline.
+            -- Only IDs explicitly requested from this locker qualify.
+            if not obj and r.awaiting and r.awaiting[id]==prior.sec then
+                if not late then
+                    local items,stable=inventory_tetris_inventory.snapshot()
+                    if not stable then return false end
+                    late=inventory_tetris_inventory.receipts(items,r.items)
+                end
+                obj=late[id]
+            end
+            local se=obj and alife_object(id)
+            if not (se and se.parent_id==db.actor:id()
+                and se:section_name()==prior.sec and obj:section()==prior.sec) then return false end
+        end
+    end
+    local items,n,kg={},0,0
+    for id,obj in pairs(contents) do
+        local se=alife_object(id)
+        local owner=obj:parent()
+        if not se or se.parent_id~=r.box or se:section_name()~=obj:section()
+            or (owner and owner:id()~=r.box) then return false end
+        local p=hints and hints[id] or r.items[id] or (r.arrivals and r.arrivals[id])
+        local sec=obj:section()
+        if r.items[id] and r.items[id].sec~=sec then return false end
+        if p and p.mount and (r.kind~="rig" or not mount_matches(id,sec,p.mount_key)) then return false end
+        local nested=record(id)
+        if nested and (nested.stationary or not valid(nested) or nested==r
+            or (not r.items[id] and reaches(nested,r.id))) then return false end
+        items[id]=p and p.sec==sec and p or {sec=sec}
+        n=n+1
+        kg=kg+item_weight(obj)
+    end
+    if r.awaiting then
+        for id,sec in pairs(r.awaiting) do
+            if not items[id] or items[id].sec~=sec then r.awaiting[id]=nil end
+        end
+        if not next(r.awaiting) then r.awaiting=nil end
+    end
+    if r.forward then
+        for id,link in pairs(r.forward) do
+            if not items[id] or items[id].sec~=link.sec or (r.arrivals and r.arrivals[id]) then
+                r.forward[id]=nil
+            end
+        end
+        if not next(r.forward) then r.forward=nil end
+    end
+    if r.arrivals then
+        for id in pairs(items) do r.arrivals[id]=nil end
+        if not next(r.arrivals) then r.arrivals=nil end
+    end
+    r.items,r.count,r.weight=items,n,kg
+    weight(r)
+    return true
+end
+
+-- Only a fully acknowledged, empty box can be retired. Keep a binding
+-- after a timeout so a delayed engine event still has a destination.
+function retire(r)
+    if not (valid(r) and r.count==0 and state.records[r.id]==r and host(r)) then return end
+    if r.return_pending or (r.outbound and next(r.outbound)) then return end
+    if r.arrivals and next(r.arrivals) then return end
+    local box=inventory(r)
+    if not box or next(r.items) or not box:is_inv_box_empty() or next(children(box))
+        or not consistent(r.box,{}) then return end
+    alife_release_id(r.box)
+    legacy[r],retry[r],reported[r]=nil,nil,nil
+    state.records[r.id],stations[r.id]=nil,nil
+    return true
+end
+
+local function unregister(se)
+    if not se or reason then return end
+    -- Keep the original record for diagnostics. A later object with
+    -- the same ID and section cannot replace a known destroyed child.
+    for _,lost in pairs(state.lost) do
+        if se.id==lost.box or lost.items[se.id] then lost.recovery_invalid=se.id end
+    end
+    if state.locks then state.locks[se.id]=nil end
+    if state.routes then state.routes[se.id]=nil end
+    if state.labels then state.labels[se.id]=nil end
+    local r=state.records[se.id]
+    -- A removed child can itself be a container inside a backpack.
+    -- Invalidate its outer placement before quarantining its own box.
+    for _,container in pairs(state.records) do
+        if container.items[se.id] then
+            container.items[se.id]=nil
+            container.count=math.max(0,container.count-1)
+            next_check=0
+        end
+        if container.stationary and container.pack==se.id then
+            container.pack_removed=true
+            container.return_pending,container.request=nil,nil
+        end
+        if container.outbound then container.outbound[se.id]=nil end
+        if container.awaiting then container.awaiting[se.id]=nil end
+        if container.forward then container.forward[se.id]=nil end
+        if container.arrivals then container.arrivals[se.id]=nil end
+        if container.cargo and container.phase=="live" then container.cargo[se.id]=nil end
+    end
+    if not r then return end
+    -- A shell destroyed by another script is not an ordinary drop.
+    -- Quarantine its link. Never free a potentially nonempty inventory.
+    legacy[r],retry[r],reported[r]=nil,nil,nil
+    unpin(r)
+    state.records[se.id],stations[se.id]=nil,nil
+    conflicts[se.id]=nil
+    state.lost[r.key]=r
+    printf("[Inventory Tetris] Container #%d removed externally. Preserved box #%d",se.id,r.box)
+end
+
+-- Rebuild the mass of a loaded tree from its leaves. Never force nested
+-- lockers online during background refresh or trust a stale parent link.
+local function refresh_tree(r,visited)
+    if visited[r.id] or r.stationary or not valid(r) then return end
+    visited[r.id]=true
+    local box=inventory(r)
+    if box then
+        local items=children(box)
+        for id,obj in pairs(items) do
+            local child=record(id)
+            local se=child and alife_object(id)
+            if se and se.parent_id==r.box and child.sec==obj:section() then
+                refresh_tree(child,visited)
+            end
+        end
+        if reconcile(r,items) then return end
+    end
+    weight(r)
+end
+
+-- The normal background pass starts at worn and carried items. After
+-- a timeout neither endpoint may belong to the actor. A changed server
+-- parent is a reason to poll, never proof that the move completed.
+local function late_receipt(r)
+    if r.arrivals then
+        for id in pairs(r.arrivals) do
+            local se=alife_object(id)
+            if se and se.parent_id==r.box then return true end
+        end
+    end
+    if r.forward then
+        for id,peer in pairs(r.forward) do
+            local se=alife_object(id)
+            if se and se.parent_id==(peer.public and peer.public.id or peer.box) then return true end
+        end
+    end
+    if r.awaiting then
+        for id in pairs(r.awaiting) do
+            local se=alife_object(id)
+            if se and se.parent_id==db.actor:id() then return true end
+        end
+    end
+end
+
+local function outermost(r,owners)
+    local seen={}
+    while not seen[r.id] do
+        seen[r.id]=true
+        local se=alife_object(r.id)
+        local parent=se and owners[se.parent_id]
+        if not parent or not parent.items[r.id] or parent.items[r.id].sec~=r.sec then break end
+        r=parent
+    end
+    return r
+end
+
+-- Teleporting a live box takes it offline. Require all three views of
+-- its membership to agree, with no pending handovers or attached users.
+local function idle_box(r,se,box)
+    if r.pinned or holds[r] or inventory_tetris_containers.locked(r.id) or r.return_pending
+        or r.outbound or r.arrivals or r.forward or r.awaiting or (se.online and not box)
+        or (r.stationary and (r.phase~="live" or not original_pack(r))) then return false end
+    local ids=server_children(r.box)
+    if not ids then return false end
+    local items=box and children(box)
+    local n=0
+    for id in pairs(ids) do
+        local child,item=alife_object(id),r.items[id]
+        if not child or child.parent_id~=r.box or not item or child:section_name()~=item.sec
+            or not storable(child) or (items and (not items[id] or items[id]:section()~=item.sec)) then return false end
+        n=n+1
+    end
+    for id in pairs(r.items) do if not ids[id] then return false end end
+    if items then for id in pairs(items) do if not ids[id] then return false end end end
+    return n==r.count
+end
+
+-- Check existing placements once during idle maintenance, never from
+-- load_state. Other levels move only on demand. Limit forced streaming
+-- transitions to one per pass, including after an upgrade with many boxes.
+local function migrate()
+    if not next(legacy) or not TeleportObject or inventory_tetris_transfer.busy() then return end
+    local p,lv,gv,map=position()
+    if not p then return end
+    for r in pairs(legacy) do
+        if state.records[r.id]~=r or conflicts[r.id] then
+            legacy[r]=nil
+        elseif valid(r) then
+            local se=alife_object(r.box)
+            local box=level.object_by_id(r.box)
+            if box and box:section()==BOX then seal(box) end
+            if map_id(se.m_game_vertex_id)~=map or placed(se,p,map) then
+                legacy[r]=nil
+            elseif (not box or box:section()==BOX) and idle_box(r,se,box) then
+                if relocate(r,p,lv,gv,map) then return end
+            end
+        end
+    end
+end
+
+function refresh(force)
+    if not next(state.records) then return end
+    local now=time_global()
+    local interval=inventory_tetris_profiles.safety_config().storage_refresh_ms
+    if not force and now>=next_check-interval and now<next_check then return end
+    next_check=now+interval
+    if not force then migrate() end
+    local visited,owners={}
+    for _,r in pairs(state.records) do
+        -- No journal is active during idle refresh. Recover a pin even
+        -- if an adapter failed partway through its finalization.
+        if not force and r.pinned and not r.stationary and not conflicts[r.id]
+            and not holds[r] and not inventory_tetris_containers.locked(r.id)
+            and not inventory_tetris_transfer.using_locker(r.id) then unpin(r) end
+        local obj=not visited[r.id] and not r.stationary and host(r)
+        local parent=obj and obj:parent()
+        if parent and parent:id()==db.actor:id() then
+            refresh_tree(r,visited)
+        elseif obj and not visited[r.id] and late_receipt(r) then
+            if not owners then
+                owners={}
+                for _,owner in pairs(state.records) do
+                    if not owner.stationary and valid(owner) then owners[owner.box]=owner end
+                end
+            end
+            refresh_tree(outermost(r,owners),visited)
+        end
+    end
+end
+
+function start()
+    if rawget(_G,"CGameObject_NetSpawn") then
+        -- CGameObject's callback runs before CInventoryBox restores its
+        -- flags from the server. Apply them after net_Spawn has returned.
+        local spawned={}
+        RegisterScriptCallback("game_object_on_net_spawn",function(obj)
+            if obj:section()==BOX then spawned[obj:id()]=true end
+        end)
+        RegisterScriptCallback("actor_on_update",function()
+            if not next(spawned) then return end
+            for id in pairs(spawned) do
+                local box=level.object_by_id(id)
+                if box and box:section()==BOX then seal(box) end
+                spawned[id]=nil
+            end
+        end)
+    end
+    RegisterScriptCallback("server_entity_on_unregister",unregister)
+    RegisterScriptCallback("actor_on_item_take",function(obj)
+        if obj and record(obj:id()) then next_check=0 end
+    end)
+end

@@ -1,0 +1,30 @@
+; Reopen inventory after MCM changes. Restart the game after LTX changes.
+; Existing mouse modifiers and smart sort stay in interaction.ltx.
+[controls]
+; Send to adds one native entry. Insert opens the full list of item actions.
+; Right-click ordinary contents. Nested gear and selectable stacks keep
+; their existing right-click behaviour. Item actions also work on them.
+window_actions = true
+shortcut_hints = true
+; Show the ? control in the rig header independently of action menu hints.
+shortcut_button = true
+send_to = true
+closed_targets = true
+nested_destinations = true
+show_unavailable = false
+menu_navigation = true
+warn_conflicts = true
+
+; X-Ray DIK codes. Zero disables a binding. Only unmodified key presses.
+; Insert 210, Enter 28, Page Up 201, Page Down 209.
+; Avoid native bindings, number keys, drag rotation and other mods' hotkeys.
+key_actions = 210
+key_open = 28
+key_previous = 201
+key_next = 209
+key_label = 0
+key_lock = 0
+key_send = 0
+key_route = 0
+key_sort = 0
+key_close = 0

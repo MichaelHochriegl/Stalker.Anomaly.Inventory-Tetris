@@ -1,0 +1,160 @@
+-- Leave tool choice, perks, notifications and physical spending to GAMMA.
+-- Neither of these actions should ever relocate or replace cargo.
+local craft=inventory_tetris_crafting
+local installed,disabled
+
+local function object(value)
+    if type(value)=="number" then return level.object_by_id(value) end
+    return value
+end
+
+local function storage(obj)
+    return obj and craft.storage_section(obj:section())
+end
+
+local function allowed(obj,key)
+    if disabled then return false end
+    return not obj:section():match("^it_") or inventory_tetris_profiles.crafting_config()[key]~=false
+end
+
+local function stamp(obj)
+    return obj and {token=craft.lifetime(obj:id()),sec=obj:section(),condition=obj:condition()}
+end
+
+local function matches(obj,preview)
+    return obj and preview and preview.token==craft.lifetime(obj:id())
+        and preview.sec==obj:section() and preview.condition==obj:condition()
+end
+
+local function guard_parts(parts,name)
+    local base=parts[name]
+    if type(base)~="function" then return end
+    parts[name]=function(value,...)
+        local obj=object(value)
+        if not obj then return false end
+        if not storage(obj) then
+            if inventory_tetris_transfer.busy() or inventory_tetris_equipment.equipped(obj:id())
+                or inventory_tetris_wrist.worn(obj:id()) then return false end
+            return base(value,...)
+        end
+        if not allowed(obj,"allow_disassembly") then return false end
+        local carried=craft.carried_scan()
+        if not carried(obj) then return false end
+        if name~="disassembly_item" then return base(value,...) end
+        local tool=...
+        if not tool or storage(tool) or not carried(tool)
+            or not parts.is_suitable_dtool or not parts.is_suitable_dtool(obj,tool) then return false end
+        -- The engine can keep an already discharged object visible until
+        -- unregister. Suppress rapid repeats and reentrant callbacks.
+        craft.mark_dismantling(obj:id())
+        return base(value,...)
+    end
+end
+
+-- Filter just this modal's lists. The nearby-stash integration can add a
+-- different copy of the target as repair material. Never offer storage as
+-- a sacrificial component. Preserve the correspondence with bonus labels.
+local function inventory(init,self,n,...)
+    local cc=self.CC and self.CC[n]
+    if (n~=1 and n~=2) or not cc or not cc.Reinit then return init(self,n,...) end
+    local reinit=cc.Reinit
+    local saved=reinit
+    if type(cc)=="table" then saved=rawget(cc,"Reinit") end
+    if n==1 then
+        self.it_repair_targets,self.it_kit={},nil
+    end
+    self.it_parts={}
+    cc.Reinit=function(panel,items,info,...)
+        if type(items)~="table" then return reinit(panel,items,info,...) end
+        local target=n==2 and self.CC[1]:GetCell_Selected(true)
+        local support=target and storage(target)
+        local kept,bonuses,carried={},info and {} or nil
+        for i,obj in ipairs(items) do
+            local gear=storage(obj)
+            local keep=not gear
+            if (n==1 and gear and allowed(obj,"allow_repair")) or (support and not gear) then
+                carried=carried or craft.carried_scan()
+                keep=carried(obj)
+            end
+            if keep then
+                kept[#kept+1]=obj
+                if bonuses then bonuses[#kept]=info[i] end
+                if gear then
+                    if not self.it_kit and self.obj then
+                        self.it_kit=stamp(self.obj)
+                        if self.isMultiUse or IsItem("multiuse",self.obj:section(),nil) then
+                            self.it_kit.uses=self.obj:get_remaining_uses()
+                        end
+                    end
+                    self.it_repair_targets[obj:id()]=stamp(obj)
+                end
+                if support then self.it_parts[obj:id()]=stamp(obj) end
+            end
+        end
+        if #kept==#items then return reinit(panel,items,info,...) end
+        return reinit(panel,kept,bonuses,...)
+    end
+    local function finish(ok,...)
+        cc.Reinit=saved
+        if not ok then
+            self.it_repair_targets,self.it_kit,self.it_parts={},{},{}
+            error((...),0)
+        end
+        return ...
+    end
+    return finish(pcall(init,self,n,...))
+end
+
+local function install_repairs(ui)
+    local init,repair=ui.InitInventory,ui.OnRepair
+    if not (init and repair) then return end
+    ui.InitInventory=function(self,n,...) return inventory(init,self,n,...) end
+    ui.OnRepair=function(self,...)
+        local target=self.CC[1]:GetCell_Selected(true)
+        local part=self.CC[2]:GetCell_Selected(true)
+        if storage(part) then return false end
+        if not storage(target) then return repair(self,...) end
+        local id=target:id()
+        local preview=self.it_repair_targets and self.it_repair_targets[id]
+        local condition=target:condition()
+        local after=self.con_val and self.con_val[4]
+        if not allowed(target,"allow_repair") or not matches(target,preview)
+            or not matches(self.obj,self.it_kit) or self.obj:section()~=self.section
+            or not after or after<=condition*100 or after>100
+            or (part and not matches(part,self.it_parts[part:id()])) then return false end
+        local carried=craft.carried_scan()
+        if not carried(target) or not carried(self.obj) or (part and not carried(part)) then return false end
+        -- GAMMA pools multi-use kits. Confirm the first actual unit that
+        -- the installed discharge loop will choose, not just the UI icon.
+        if self.isMultiUse then
+            if not self.CollectValidItems or self.it_kit.uses~=self.obj:get_remaining_uses() then return false end
+            self:CollectValidItems(self.obj,self.section)
+            local first=self.multiUseItemsObj and self.multiUseItemsObj[1]
+            local kit_id,count=next(first or {})
+            local kit=kit_id and level.object_by_id(kit_id)
+            if not kit or kit:section()~=self.section or not count or count<=0 or not carried(kit)
+                or kit:get_remaining_uses()~=count or next(first,kit_id)~=nil then return false end
+        end
+        self.it_repair_targets[id]=nil
+        return repair(self,...)
+    end
+end
+
+local function install()
+    if installed then return end
+    installed=true
+    if item_parts then
+        -- Repair Notifications reads the shared parts INI through this
+        -- namespace. Some versions of item_parts keep it local.
+        if not item_parts.ini_parts and itms_manager then item_parts.ini_parts=itms_manager.ini_parts end
+        guard_parts(item_parts,"menu_disassembly")
+        guard_parts(item_parts,"func_disassembly")
+        guard_parts(item_parts,"disassembly_item")
+    end
+    if item_repair and item_repair.UIRepair then install_repairs(item_repair.UIRepair) end
+end
+
+function start(failed)
+    disabled=failed
+    RegisterScriptCallback("actor_on_first_update",install)
+end

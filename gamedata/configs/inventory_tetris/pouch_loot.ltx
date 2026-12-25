@@ -1,0 +1,79 @@
+; Detached rig expansion pouches. Restart after editing.
+; Only new private corpse loot and newly marked random world stashes qualify.
+[settings]
+corpses = true
+marked_stashes = true
+logging = false
+; Forfeit this award if either kind of pouch is already present.
+skip_existing_pouch = true
+
+; One shared roll per source out of 10000. Rigs and backpacks keep their
+; chances first, then expansion pouches, then hip pouches. No retries.
+; The remaining columns are percentages of pouch finds and must total 100.
+;                chance, field, advanced, specialist
+[rates]
+novice       =     4, 100,  0,  0
+trainee      =     6, 100,  0,  0
+experienced  =    10,  95,  5,  0
+professional =    14,  85, 15,  0
+veteran      =    20,  70, 30,  0
+expert       =    25,  60, 35,  5
+master       =    32,  45, 45, 10
+legend       =    40,  35, 50, 15
+stash_common =    50,  85, 15,  0
+stash_rare   =   150,  45, 45, 10
+
+[aliases]
+army_npc = army
+greh_npc = greh
+
+; Relative weights in model order. Zero excludes a model. A missing or
+; invalid row forfeits the award. Stashes use their own pool.
+; Use sections from pouches.ltx and include each in death_generic keep_items.
+[field]
+models   = it_pouch_small, it_pouch_medium, it_pouch_medical, it_pouch_utility
+stalker  = 25, 15, 20, 40
+bandit   = 40, 15, 10, 35
+renegade = 35, 10, 10, 45
+csky     = 20, 20, 30, 30
+ecolog   = 10,  5, 50, 35
+freedom  = 20, 35, 15, 30
+dolg     = 25, 45, 20, 10
+army     = 30, 45, 15, 10
+killer   = 25, 35, 25, 15
+monolith = 20, 45, 20, 15
+greh     = 30, 15, 15, 40
+isg      = 20, 35, 30, 15
+stash    = 25, 25, 25, 25
+
+[advanced]
+models   = it_pouch_large, it_pouch_tall
+stalker  = 45, 55
+bandit   = 70, 30
+renegade = 65, 35
+csky     = 45, 55
+ecolog   = 50, 50
+freedom  = 55, 45
+dolg     = 30, 70
+army     = 35, 65
+killer   = 55, 45
+monolith = 40, 60
+greh     = 60, 40
+isg      = 45, 55
+stash    = 50, 50
+
+[specialist]
+models   = it_pouch_advanced
+stalker  = 1
+bandit   = 1
+renegade = 1
+csky     = 1
+ecolog   = 1
+freedom  = 1
+dolg     = 1
+army     = 1
+killer   = 1
+monolith = 1
+greh     = 1
+isg      = 1
+stash    = 1

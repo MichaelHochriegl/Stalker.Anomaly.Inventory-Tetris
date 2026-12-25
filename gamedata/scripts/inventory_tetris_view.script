@@ -1,0 +1,785 @@
+-- Project existing cells. Never edit cc.grid or ci.area.
+local turn = -math.pi / 2
+local theme=inventory_tetris_profiles
+local skin=inventory_tetris_skin
+local function vec(x,y) return vector2():set(x,y) end
+local function box(w,x,y,width,height)
+    w:SetWndPos(vec(x,y))
+    w:SetWndSize(vec(width,height))
+end
+local function heading(w,a)
+    w:EnableHeading(a~=0)
+    w:SetHeading(a)
+end
+local function rect(w)
+    local r=Frect():set(0,0,0,0)
+    w:GetAbsoluteRect(r)
+    return r
+end
+local function capture(w, angle)
+    local p=w:GetWndPos()
+    return {window=w, x=p.x, y=p.y, w=w:GetWidth(), h=w:GetHeight(),
+            angle=angle and w:GetHeading() or nil}
+end
+local function undo(a)
+    if a.angle then heading(a.window,a.angle) end
+    if a.hidden then a.window:Show(true) end
+    box(a.window,a.x,a.y,a.w,a.h)
+end
+
+local function refresh_model(ci)
+    -- OWC refits the live model using the current icon heading in Update.
+    if ci.owc_3d_on and ci.ID then
+        local obj=level.object_by_id(ci.ID)
+        if obj then ci:Update(obj) end
+    end
+end
+
+function restore_cell(s, ci, refresh)
+    local record=s.native[ci]
+    if not record then return end
+    inventory_tetris_overlays.release(record)
+    for i=#record,1,-1 do undo(record[i]) end
+    if s.badges and s.badges[ci] then s.badges[ci].bg:Show(false) end
+    if s.locks and s.locks[ci] then s.locks[ci].bg:Show(false) end
+    local tag=s.identifiers and s.identifiers[ci]
+    if tag then tag.strip:Show(false); tag.bg:Show(false) end
+    if s.loot_marks then s.loot_marks[ci]=nil end
+    if s.loot_overlays then s.loot_overlays[ci]=nil end
+    s.native[ci]=nil
+    if refresh and (record.turned or record.scaled) then refresh_model(ci) end
+end
+
+local attachments={"ico_scope","ico_sil","ico_gl","shadow_ico_scope","shadow_sil","shadow_gl"}
+local function rotate_art(ci, item, s, record, w, h)
+    local function remember(wnd, angle)
+        local a=capture(wnd,angle)
+        record[#record+1]=a
+        return a
+    end
+    record.turned=true
+    local ratio=s.ratio
+    local iw,ih=ci.ico:GetWidth()/ratio,ci.ico:GetHeight()
+    -- A static's heading applies aspect correction during drawing. Its
+    -- unrotated width must be in square UI units for a quarter turn.
+    local function face(wnd,ox,oy)
+        if not wnd then return end
+        remember(wnd,true)
+        heading(wnd,turn)
+        box(wnd,w/2+ox,h/2+oy,iw,ih)
+    end
+    face(ci.ico,0,0)
+    face(ci.shadow,1,2)
+    refresh_model(ci)
+    -- Child statics do not inherit texture rotation. Rotate art around
+    -- the original icon centre, keeping text and status badges readable.
+    local function layer(wnd,art)
+        if not wnd or not wnd:IsShown() then return end
+        local a=remember(wnd,art)
+        if art then
+            local x=iw/2 - (a.y-ih/2)*ratio
+            local y=ih/2 + a.x/ratio-iw/2
+            heading(wnd,turn)
+            box(wnd,x,y,a.w/ratio,a.h)
+        else
+            local x=(a.x < iw*ratio/2) and a.w/2 or w-a.w/2
+            local y=(a.y < ih/2) and a.h/2 or h-a.h/2
+            wnd:SetWndPos(vec((iw-w)/2+x,(ih-h)/2+y))
+        end
+    end
+    for _,key in ipairs(attachments) do layer(ci[key],true) end
+    for i,element in ipairs(ci.layer or {}) do
+        layer(element, SYS_GetParam(0,item.sec,i.."icon_layer") ~= nil)
+    end
+    for _,wnd in ipairs(ci.property_layer or {}) do layer(wnd,false) end
+    layer(ci.mag_mark_layer,false)
+    if ci.bar then
+        local a=remember(ci.bar)
+        box(ci.bar,0,h-a.h,math.min(a.w,w),a.h)
+    end
+end
+
+-- Keep the same number of columns when the loadout panel narrows the
+-- viewport. Scale only the projection, never the HD allocation or grid.
+local faces={"ico","shadow"}
+local empty_layers={}
+local function retain(record,window)
+    local a=capture(window)
+    record[#record+1]=a
+    return a
+end
+
+local function scale_layer(record,wnd,f)
+    if not wnd or not wnd:IsShown() then return end
+    local a=retain(record,wnd)
+    box(wnd,a.x*f,a.y*f,a.w*f,a.h*f)
+end
+
+local function scale_art(ci,f,record,w,h)
+    record.scaled=true
+    for _,key in ipairs(faces) do
+        local wnd=ci[key]
+        if wnd then
+            local a=retain(record,wnd)
+            local shadow=key=="shadow"
+            box(wnd,w/2+(shadow and 1 or 0),h/2+(shadow and 1 or 0),a.w*f,a.h*f)
+        end
+    end
+    for _,key in ipairs(attachments) do scale_layer(record,ci[key],f) end
+    for _,wnd in ipairs(ci.layer or empty_layers) do scale_layer(record,wnd,f) end
+    for _,wnd in ipairs(ci.property_layer or empty_layers) do scale_layer(record,wnd,f) end
+    scale_layer(record,ci.mag_mark_layer,f)
+    if ci.bar then
+        local a=retain(record,ci.bar)
+        box(ci.bar,0,h-a.h,w,a.h)
+    end
+end
+
+-- Some add-ons anchor text to the original icon height (ci.H), even
+-- after the window is moved. Keep fonts upright and align the badges to
+-- the projected cell. Restore every changed child before reuse or Update.
+local captions={"cond_text","cond_text_bg","money_text","money_text_bg","wpn_name",
+    "recipe_text","recipe_text_bg","mag_ammo_count","mag_ammo_count_bg","gun_repair_icon"}
+local names={"ammo_name","ammo_name_bg","mag_ammo_name","mag_ammo_name_bg"}
+local function fit(record,w,h,win,anchor,optional)
+    local base=record[1]
+    if not win or not win:IsShown() then return end
+    local a=retain(record,win)
+    local x,y=a.x,a.y
+    if anchor=="right" then x=w-a.w-1
+    elseif anchor=="bottom" or anchor=="row" then x=x*w/base.w
+    elseif x>base.w/2 then x=x+w-base.w end
+    if anchor=="bottom" or anchor=="right" or anchor=="row" or y>=base.h/2 then y=y+h-base.h end
+    -- Secondary ammunition descriptions can wrap into multiple
+    -- windows. In a short cell retain the count and hide excess lines.
+    if optional and (y<0 or a.w>w+1) then
+        a.hidden=true
+        win:Show(false)
+        return
+    end
+    x=math.max(0,math.min(w-a.w,x))
+    y=math.max(0,math.min(h-a.h,y))
+    box(win,x,y,math.min(w,a.w),math.min(h,a.h))
+end
+
+local function fit_labels(ci,record,w,h)
+    fit(record,w,h,ci.cnt)
+    fit(record,w,h,ci.med_name)
+    fit(record,w,h,ci.med_uses,"right")
+    for _,key in ipairs(captions) do fit(record,w,h,ci[key]) end
+    for _,key in ipairs(names) do
+        if ci[key] then
+            for _,win in ipairs(ci[key]) do fit(record,w,h,win,"bottom",true) end
+        end
+    end
+    if ci.parts_indicators then
+        for _,win in pairs(ci.parts_indicators) do fit(record,w,h,win,"row") end
+    end
+end
+
+function park(s,ci)
+    restore_cell(s,ci,false)
+    local record={capture(ci.cell)}
+    s.native[ci]=record
+    if ci.hl then record[2]=capture(ci.hl); ci.hl:SetWndPos(vec(-10000,-10000)) end
+    ci.cell:SetWndPos(vec(-10000,-10000))
+end
+
+local xml
+local function tile(pool,index,parent,x,y,w,h,color,init)
+    local t=pool[index]
+    if not t then
+        if not xml then
+            xml=CScriptXmlInit()
+            xml:ParseFile("inventory_tetris.xml")
+        end
+        t=xml:InitStatic("tile",parent)
+        if init then init(t) end
+        pool[index]=t
+    end
+    box(t,x,y,w,h)
+    t:SetTextureColor(color)
+    t:Show(true)
+    return t
+end
+local function hide(pool,from)
+    for i=from or 1,#pool do pool[i]:Show(false) end
+end
+
+-- All player destinations use the UI's own scroll content. Coordinates
+-- are local to the measured container, even in a narrow trader pane.
+function headers(cc,s)
+    inventory_tetris_slots.show(cc,s)
+    local p=s.panes.pocket
+    tile(s.bands,1,cc.st,p.x,p.y,p.width,17,theme.color("plate"))
+    if not s.pocket_label then
+        skin.apply(s.bands[1],"short")
+        s.pocket_label=xml:InitStatic("caption",s.bands[1])
+        local text=s.pocket_label:TextControl()
+        text:SetTextColor(theme.color("text"))
+        s.pocket_total=xml:InitStatic("total",s.bands[1])
+        s.pocket_sort=xml:InitStatic("caption",s.bands[1])
+        local sort=s.pocket_sort:TextControl()
+        if sort.SetVTextAlignment then sort:SetVTextAlignment(1) end
+        local count=s.pocket_total:TextControl()
+        count:SetTextColor(theme.color("accent"))
+        if count.SetVTextAlignment then count:SetVTextAlignment(1) end
+        if text.SetVTextAlignment then text:SetVTextAlignment(1) end
+    end
+    s.pocket_label:TextControl():SetFont(theme.caption_font())
+    s.pocket_total:TextControl():SetFont(theme.caption_font())
+    box(s.pocket_label,4,0,p.width-5,17)
+    s.pocket_label:TextControl():SetText("POCKETS")
+    box(s.pocket_total,p.width-44,0,41,17)
+    s.pocket_total:TextControl():SetText(p.grid.used.." / "..p.grid.capacity)
+    inventory_tetris_slots.sort_button(cc,s,p,s.pocket_sort,"pockets",p.width-44,p.width-50-65*s.ratio*theme.text_factor())
+end
+
+-- Keep marked objects draggable during gear changes. The warning remains
+-- visible even when the affected cells are scrolled out of view.
+function end_review(s)
+    if s.status then s.status:Show(false) end
+    for _,tag in pairs(s.tags or {}) do tag:Show(false) end
+end
+
+local function caption(parent)
+    local label=xml:InitStatic("caption",parent)
+    local text=label:TextControl()
+    text:SetFont(GetFontLetterica16Russian())
+    text:SetTextColor(GetARGB(255,255,232,198))
+    if text.SetVTextAlignment then text:SetVTextAlignment(1) end
+    return label
+end
+
+-- Store the badge on the pooled cell. It must disappear when the
+-- original window is reused, reset or leaves the player panel.
+local function tag(s,it,title,pool,right)
+    if title=="" then return end
+    s[pool]=s[pool] or {}
+    local badge=s[pool][it.ci]
+    local cell=it.ci.cell
+    if not badge then
+        local t={}
+        tile(t,1,cell,0,0,1,1,theme.color("surface",220))
+        badge={bg=t[1],label=caption(t[1])}
+        s[pool][it.ci]=badge
+    end
+    local w=math.min(cell:GetWidth(),(5+#title*7)*s.ratio)
+    box(badge.bg,right and cell:GetWidth()-w or 0,0,w,14)
+    box(badge.label,1,0,w-1,14)
+    badge.label:TextControl():SetText(title)
+    badge.bg:Show(true)
+end
+
+-- Decorate the cell, never the rotating sprite. Keep lock, routing,
+-- count and condition badges in their original positions.
+local function identify(s,ci,id,sec,occupied,locked)
+    local m=inventory_tetris_storage.label(id,sec)
+    if not m then return end
+    local f=theme.field()
+    local ratio=s.ratio or utils_xml.screen_ratio()
+    local cell=ci.cell
+    local w,h=cell:GetWidth(),cell:GetHeight()
+    local tint=theme.label_color(m)
+    local bar=tint and f.label_stripes and f.label_width*ratio or 0
+    local y=occupied and 14 or 0
+    local span=w-bar-3*ratio-(locked and y==0 and 19*ratio or 0)
+    local title=f.label_names and h-y>=25 and theme.short_label(m,math.floor(span/(8*ratio)))
+    if bar==0 and not title then return end
+    s.identifiers=s.identifiers or {}
+    local badge=s.identifiers[ci]
+    if not badge then
+        local t={}
+        tile(t,1,cell,0,0,1,1,theme.color("surface",228))
+        tile(t,2,cell,0,0,1,1,theme.color("accent"))
+        badge={bg=t[1],strip=t[2],caption=caption(t[1])}
+        badge.text=badge.caption:TextControl()
+        s.identifiers[ci]=badge
+    end
+    if s.loot_labels then
+        s.loot_marks=s.loot_marks or {}
+        s.loot_marks[ci]={id=id,sec=sec,label=m,strip=bar>0,text=not not title}
+    end
+    badge.bg:Show(not s.loot_labels and not not title)
+    badge.strip:Show(not s.loot_labels and bar>0)
+    if bar>0 then
+        local top=locked and 14 or 0
+        box(badge.strip,w-bar,math.min(h-1,top),bar,math.max(1,h-top))
+        badge.strip:SetTextureColor(tint)
+    end
+    if title then
+        local width=math.min(span,(#title*8+2)*ratio)
+        box(badge.bg,0,y,width+2*ratio,14)
+        box(badge.caption,ratio,0,width,14)
+        badge.text:SetTextColor(tint or theme.color("text"))
+        badge.text:SetText(title)
+    end
+end
+
+local function project(s,ci,scale,x,y,w,h,uw,uh,rotated)
+    scale=scale*(theme.field().icon_scale/100)
+    local record={capture(ci.cell)}
+    s.native[ci]=record
+    if ci.hl then record[2]=capture(ci.hl) end
+    box(ci.cell,x,y,w,h)
+    if ci.hl then box(ci.hl,x,y,w,h) end
+    if scale~=1 then
+        scale_art(ci,scale,record,uw,uh)
+        if not rotated then refresh_model(ci) end
+    end
+    return record
+end
+
+function draw_loot(s,ci,x,y,w,h)
+    -- New HD cells can round up to a whole UI unit. Fit their art inside
+    -- the same rectangle as a pooled cell created at the original size.
+    local scale=math.min(s.compact/(ci.grid_size or s.size),w/ci.cell:GetWidth(),h/ci.cell:GetHeight())
+    local record=project(s,ci,scale,x,y,w,h,w,h,false)
+    fit_labels(ci,record,w,h)
+    inventory_tetris_overlays.project(s,ci,record,w,h,s.pane)
+    if s.loot_labels and theme.field().label_loot then identify(s,ci,ci.ID,ci.section) end
+end
+
+-- Reuse only plain, scaled one-cell icons. Set/Reset and guarded native
+-- updates discard s.native[ci]. The original capture remains the sole undo
+-- record even after many rebuilds. Never trust a recycled ID on its own.
+local function plain(ci,item)
+    if item.container or item.mag or item.rotated or item.w~=1 or item.h~=1
+        or #item.ids~=1 or ci.owc_3d_on or not ci.ico or not ci.shadow or not ci.hl
+        or ci.bar or ci.mag_mark_layer or ci.parts_indicators
+        or ci.cnt and ci.cnt:IsShown() or ci.med_name or ci.med_uses
+        or ci.layer and next(ci.layer) or ci.property_layer and next(ci.property_layer) then return false end
+    for _,key in ipairs(attachments) do if ci[key] then return false end end
+    for _,key in ipairs(captions) do if ci[key] and ci[key]:IsShown() then return false end end
+    for _,key in ipairs(names) do if ci[key] then return false end end
+    return true
+end
+
+local function aligned(win,x,y,w,h)
+    local pos=win:GetWndPos()
+    -- X-Ray stores the projected coordinates in single precision.
+    return math.abs(pos.x-x)<.0001 and math.abs(pos.y-y)<.0001
+        and math.abs(win:GetWidth()-w)<.0001 and math.abs(win:GetHeight()-h)<.0001
+end
+
+function reusable(s,item)
+    local ci=item.ci
+    local r=s.native[ci]
+    if not r or not r.id or r.id~=ci.ID or r.id~=item.ids[1] or r.sec~=item.sec
+        or r.sec~=ci.section or not plain(ci,item)
+        or not rawequal(r[1].window,ci.cell) or not rawequal(r[2].window,ci.hl)
+        or not rawequal(r[3].window,ci.ico) or not rawequal(r[4].window,ci.shadow)
+        or inventory_tetris_storage.lock_marker(item)~="" then return false end
+    local p=s.panes[inventory_tetris_layout.location(item)]
+    local f=p.scale*(theme.field().icon_scale/100)
+    if f==1 then return false end
+    local x,y=p.left+(item.x-1)*p.dx+p.gapx/2,p.top+(item.y-1)*p.dy+p.gapy/2
+    local w,h=p.dx-p.gapx,p.dy-p.gapy
+    return aligned(ci.cell,x,y,w,h) and aligned(ci.hl,x,y,w,h)
+        and aligned(ci.ico,w/2,h/2,r[3].w*f,r[3].h*f)
+        and aligned(ci.shadow,w/2+1,h/2+1,r[4].w*f,r[4].h*f)
+end
+
+function draw_item(s,item)
+    local ci=item.ci
+    restore_cell(s,ci,not item.rotated)
+    local p=s.panes[inventory_tetris_layout.location(item)]
+    local x=p.left+(item.x-1)*p.dx+p.gapx/2
+    local y=p.top+(item.y-1)*p.dy+p.gapy/2
+    local w,h=inventory_tetris_layout.size(item,item.rotated)
+    w,h=w*p.dx-p.gapx,h*p.dy-p.gapy
+    local record=project(s,ci,p.scale,x,y,w,h,item.w*p.dx-p.gapx,item.h*p.dy-p.gapy,item.rotated)
+    if item.rotated then rotate_art(ci,item,s,record,w,h) end
+    if record.turned or record.scaled then fit_labels(ci,record,w,h) end
+    inventory_tetris_overlays.project(s,ci,record,w,h,p)
+    local lock=inventory_tetris_storage.lock_marker(item)
+    if item.container then
+        local n=inventory_tetris_storage.count(item.ids[1])
+        local mark=inventory_tetris_distribution.marker(item.ids[1],item.sec)
+        tag(s,item,mark..(n>0 and "+"..n or ""),"badges")
+        identify(s,ci,item.ids[1],item.sec,n>0 or mark~="",lock~="")
+    end
+    tag(s,item,lock,"locks",true)
+    if not s.partial and not s.review and lock=="" and record.scaled and #record==4
+        and not (record.compact and record.compact.root) and plain(ci,item) then
+        record.id,record.sec=ci.ID,ci.section
+    end
+end
+
+function review(cc,s,board)
+    s.alerts=s.alerts or {}
+    s.tags=s.tags or {}
+    s.tag_labels=s.tag_labels or {}
+    local n=#s.review.drop
+    local msg=n==0 and "NO SPACE    Protected items retained. Equip more storage."
+        or string.format("NO SPACE    %d item%s marked for drop on close. %s",n,n==1 and "" or "s",
+            cc.owner.mode=="inventory" and "Shift-click to move to rig." or "Equip gear or free space.")
+    if s.partial then
+        msg=cc.owner.mode=="trade" and "No space. Review in inventory after trading." or "Some items have no space. Open All to review."
+    end
+    local r=rect(cc.scroll)
+    local width=math.min(616,math.max(280,cc.scroll:GetWidth()))
+    if width<500 and not s.partial then msg=n>0 and ("NO SPACE    "..n.." marked to drop on close") or "NO SPACE    Protected items kept" end
+    if s.review.hold then msg="Transfer interrupted. Reopen to review loose items." end
+    if s.review.reclaim then msg="Quick Release. Empty the stash to recover the pack." end
+    tile(s.alerts,1,cc.owner,math.max(0,math.min(r.x1,1024-width)),math.max(0,r.y1-26),width,25,GetARGB(250,72,37,26))
+    s.status=s.alerts[1]
+    if not s.warning then s.warning=caption(s.status) end
+    box(s.warning,8,0,width-12,25)
+    s.warning:TextControl():SetText(msg)
+    for _,it in ipairs(board.excess) do
+        if it.ci then
+            local cell=it.ci.cell
+            local tag=s.tags[cell]
+            if not tag then
+                local pool={}
+                tile(pool,1,cell,0,0,1,1,GetARGB(225,126,48,29))
+                tag=pool[1]
+                local label=caption(tag)
+                box(label,1,0,52,15)
+                s.tag_labels[cell]=label
+                s.tags[cell]=tag
+            end
+            local dropping=not s.partial and s.review.marked[it.index]
+            s.tag_labels[cell]:TextControl():SetText(dropping and "DROP" or "HOLD")
+            tag:SetTextureColor(dropping and GetARGB(235,126,48,29) or GetARGB(235,78,73,60))
+            box(tag,0,0,math.min(42,cell:GetWidth()),15)
+            tag:Show(true)
+        end
+    end
+end
+
+local destinations={true,"pocket",false}
+local with_hip={true,"pocket","hip",false}
+function lines(cc,s)
+    if not s.options.lines then
+        hide(s.lines)
+        hide(s.wells)
+        s.line_top,s.line_count=nil,0
+        return
+    end
+    local scroll=cc.scroll_pos or 0
+    local row=math.floor(scroll/8)
+    if row==s.line_top then return end
+    local n=0
+    local style=theme.field()
+    local wells=0
+    local empty=skin.empty_color()
+    local inner=theme.color("muted",style.contrast)
+    local border=theme.color("rim",216)
+    local expansion=theme.color("accent",205)
+    -- X-Ray paints siblings in creation order. Keep newly allocated
+    -- vacant runs behind every divider, including reused ones.
+    s.grid_layers=s.grid_layers or {}
+    local clear=GetARGB(0,0,0,0)
+    local liner=tile(s.grid_layers,1,cc.st,0,0,s.width,s.height,clear)
+    local dividers=tile(s.grid_layers,2,cc.st,0,0,s.width,s.height,clear)
+    -- Multi-cell items interrupt the dividers. Recompute the visible
+    -- runs every time, but leave identical, still-visible tiles alone.
+    local previous=s.line_count or 0
+    local runs=s.line_runs or {}
+    s.line_runs=runs
+    local function line(x,y,w,h,color)
+        n=n+1
+        local r=runs[n]
+        local kind=color==inner and style.contrast or color==border and -1 or -2
+        if n<=previous and r.x==x and r.y==y and r.w==w and r.h==h and r.kind==kind then return end
+        tile(s.lines,n,dividers,x,y,w,h,color)
+        if not r then r={}; runs[n]=r end
+        r.x,r.y,r.w,r.h,r.kind=x,y,w,h,kind
+    end
+    -- Clip each compartment separately, so a clipped edge never looks
+    -- like a wall and a missing cell never gets a border.
+    local function frame(p,x,y,w,h,side)
+        local rim=side and expansion or border
+        local dy,dx=p.dy,p.dx
+        local left=p.left+(x-1)*dx
+        local top=p.top+(y-1)*dy
+        local y1=math.max(top+p.pad,scroll-12)
+        local y2=math.min(top+h*dy-p.pad,scroll+s.viewport+12)
+        if y2<=y1 then return end
+        local inset=p.pad*p.ratio
+        local weight=.9*p.ratio
+        local cells=p.grid.cells
+        local first=math.max(0,math.floor((y1-top)/dy))
+        local last=math.min(h-1,math.floor((y2-top)/dy))
+        -- Native item windows can be behind these tiles. Tint only
+        -- vacant runs, never icons, labels, holes or filtered-out items.
+        if style.empty_opacity>0 then
+            for j=first,last do
+                local a=cells[y+j]
+                local start
+                for i=0,w do
+                    if i<w and not (a and a[x+i]) then
+                        start=start or i
+                    elseif start then
+                        local x1=left+start*dx+(start==0 and inset or 0)+weight
+                        local x2=left+i*dx-(i==w and inset or 0)-weight
+                        local lo=math.max(y1+.9,top+j*dy)
+                        local hi=math.min(y2-.9,top+(j+1)*dy)
+                        if hi>lo and x2>x1 then
+                            wells=wells+1
+                            local win=tile(s.wells,wells,liner,x1,lo,x2-x1,hi-lo,empty,skin.init_row)
+                            local row_top=top+j*dy
+                            skin.row(win,x-1+start,i-start,y-1+j,(lo-row_top)/dy,(hi-row_top)/dy)
+                        end
+                        start=nil
+                    end
+                end
+            end
+        end
+        line(left+inset,y1,weight,y2-y1,rim)
+        line(left+w*dx-inset-weight,y1,weight,y2-y1,rim)
+        if top+p.pad>=y1 then line(left+inset,top+p.pad,w*dx-2*inset,.9,rim) end
+        if top+h*dy-p.pad<=y2 then line(left+inset,top+h*dy-p.pad-.9,w*dx-2*inset,.9,rim) end
+        local thickness=style.grid_line
+        if thickness==0 or style.contrast==0 then return end
+        -- Draw contiguous runs only between different items. A spanning
+        -- weapon no longer has a line running through its artwork.
+        for i=1,w-1 do
+            local at=left+i*dx-thickness*p.ratio/2
+            local start=y1
+            for j=first,last do
+                local a=cells[y+j]
+                if a and a[x+i] and a[x+i]==a[x+i-1] then
+                    if top+j*dy>start then line(at,start,thickness*p.ratio,top+j*dy-start,inner) end
+                    start=top+(j+1)*dy
+                end
+            end
+            if y2>start then line(at,start,thickness*p.ratio,y2-start,inner) end
+        end
+        for j=math.max(1,first),last do
+            local at=top+j*dy-thickness/2
+            if at>=y1 and at<y2 then
+                local start=left+inset
+                local a,b=cells[y+j],cells[y+j-1]
+                if a and b then
+                    for i=0,w-1 do
+                        if a[x+i] and a[x+i]==b[x+i] then
+                            if left+i*dx>start then line(start,at,left+i*dx-start,thickness,inner) end
+                            start=left+(i+1)*dx
+                        end
+                    end
+                end
+                local right=left+w*dx-inset
+                if right>start then line(start,at,right-start,thickness,inner) end
+            end
+        end
+    end
+    for _,where in ipairs(s.panes.hip and with_hip or destinations) do
+        local p=s.panes[where]
+        local grid=p.grid
+        if grid.single then
+            for i=1,grid.cols do frame(p,i,1,1,1) end
+        elseif grid.rows>0 then
+            for _,part in ipairs(grid.profile.parts) do frame(p,part.x,part.y,part.w,part.h,part.side) end
+        end
+    end
+    for i=n+1,previous do s.lines[i]:Show(false) end
+    s.line_count=n
+    hide(s.wells,wells+1)
+    s.line_top=row
+end
+
+-- Some sorting providers also draw separators at their original row breaks.
+function hide_separators(cc,s)
+    for _,line in pairs(cc.line or {}) do
+        if line:IsShown() then
+            s.separators[line]=true
+            line:Show(false)
+        end
+    end
+end
+
+local function pointer(cc)
+    if not cc:IsCursorOverWindow() then return end
+    local p,view=GetCursorPosition(),rect(cc.scroll)
+    if p.x<view.x1 or p.x>=view.x2 or p.y<view.y1 or p.y>=view.y2 then return end
+    local root=rect(cc.st)
+    return p.x-root.x1,p.y-root.y1
+end
+
+function help_target(cc,s)
+    local p=s.panes and s.panes[true]
+    if not p or not p.help_w then return false end
+    local x,y=pointer(cc)
+    return x and x>=p.x and x<p.x+p.help_w and y>=p.y and y<p.y+17
+end
+
+function sort_target(cc,s,button)
+    local x,y=pointer(cc)
+    if not x or not s.panes then return end
+    for _,where in ipairs(s.panes.hip and with_hip or destinations) do
+        local pane=s.panes[where]
+        if y>=pane.y and y<pane.y+17 then
+            local left,width=pane.x,pane.width
+            if button then left,width=pane.sort_x,pane.sort_w end
+            if left and x>=left and x<left+width then return where end
+        elseif not button and inventory_tetris_geometry.at(pane,x,y) then return where end
+    end
+end
+
+function cursor(cc,s)
+    local px,py=pointer(cc)
+    if not px then return end
+    for _,where in ipairs(s.panes.hip and with_hip or destinations) do
+        local x,y,gap=inventory_tetris_geometry.at(s.panes[where],px,py)
+        if x then return x,y,where,gap end
+    end
+end
+
+local function pick(cc,s)
+    local picker=cc.owner.CC.picker
+    if picker and picker:IsShown() and picker:IsCursorOverWindow() then return end
+    local x,y,rig,gap=cursor(cc,s)
+    if not x or gap then return end
+    local row=inventory_tetris_layout.destination(s.board,rig).cells[y]
+    local item=row and row[x]
+    if not item or not item.ci then return end
+    local ci=cc.cell[item.index]
+    if rawequal(ci,item.ci) and ci.ID==item.ids[1] and ci.section==item.sec and ci.cell:IsShown() then
+        return ci
+    end
+    s.dirty=true
+end
+
+-- The native hover pass visits every allocated cell. Resolve a single
+-- hit per pass, and get fresh geometry for each mouse event or scroll.
+function hit(cc,s)
+    if not s.scanning then return pick(cc,s) end
+    if s.hit_cell==nil or s.hit_scroll~=cc.scroll_pos then
+        s.hit_cell=pick(cc,s) or false
+        s.hit_scroll=cc.scroll_pos
+    end
+    return s.hit_cell
+end
+
+function clear_preview(s)
+    if s.merge_badge then hide(s.merge_badge) end
+    hide(s.preview)
+    s.last_preview=nil
+    if s.ghost then
+        local p=GetCursorPosition()
+        s.ghost.x,s.ghost.y=p.x,p.y
+        undo(s.ghost)
+        s.ghost=nil
+    end
+end
+
+function hide_grid(s)
+    s.line_count=0
+    if s.grid_layers then hide(s.grid_layers) end
+    hide(s.lines)
+    hide(s.wells)
+    hide(s.bands)
+    for line in pairs(s.separators) do
+        line:Show(true)
+        s.separators[line]=nil
+    end
+    s.line_top=nil
+    clear_preview(s)
+end
+
+-- The pointer selects the shell, independently of the dragged item's
+-- anchor, size and orientation.
+function deposit_target(cc,s)
+    if not s.board then return end
+    local x,y,where,gap=cursor(cc,s)
+    if not x or gap then return end
+    local row=inventory_tetris_layout.destination(s.board,where).cells[y]
+    return row and row[x]
+end
+
+function deposit_preview(cc,s,it,ok,pending,highlight)
+    if highlight==nil then highlight=inventory_tetris_profiles.deposits_config().highlight_targets end
+    if s.ghost or not highlight then clear_preview(s) end
+    if not highlight then return end
+    preview(cc,s,{item=it,rotated=it.rotated,direct=true,pending=pending},
+        it.x,it.y,ok,inventory_tetris_layout.location(it))
+end
+
+-- A small plus on a dark backing remains legible over bright cartridge
+-- art. Keep it inside the target and away from the top-left round count.
+function merge_badge(pool,parent,w,h,ratio,show)
+    if not show then hide(pool) return end
+    local side=math.min(14,h*.55,w*.55/ratio)
+    local x,y=w-(side+2)*ratio,h-side-2
+    local ink=GetARGB(255,154,249,255)
+    tile(pool,1,parent,x,y,side*ratio,side,GetARGB(249,10,53,64))
+    tile(pool,2,parent,x+side*.14*ratio,y+side*.41,side*.72*ratio,side*.18,ink)
+    tile(pool,3,parent,x+side*.41*ratio,y+side*.14,side*.18*ratio,side*.72,ink)
+end
+
+function preview(cc,s,d,x,y,ok,rig,merge)
+    local held=s.drag==d
+    local carton=held and merge and merge.sec~=d.item.sec
+    local joining=ok and (merge and merge.ids[1] or d.merge) or nil
+    if merge then d={item=merge,rotated=merge.rotated,dx=0,dy=0} end
+    if d.physical then
+        d={item=d.physical,rotated=d.rotated,dx=d.dx,dy=d.dy}
+    end
+    local pane=s.panes[rig]
+    local grid=pane.grid
+    local a=s.last_preview
+    local w,h=inventory_tetris_layout.size(d.item,d.rotated)
+    if not (a and a.x==x and a.y==y and a.rot==d.rotated and a.ok==ok and a.rig==rig
+        and a.direct==d.direct and a.pending==d.pending and a.merge==joining) then
+        s.last_preview={x=x,y=y,rot=d.rotated,ok=ok,rig=rig,direct=d.direct,pending=d.pending,merge=joining}
+        local left,top=math.max(0,x-1),math.max(0,y-1)
+        local right=math.min(grid.cols,x+w-1)
+        local bottom=math.min(grid.rows,y+h-1)
+        if right>left and bottom>top then
+            local px,py=pane.left+left*pane.dx+pane.pad*s.ratio,pane.top+top*pane.dy+pane.pad
+            local pw,ph=(right-left)*pane.dx-2*pane.pad*s.ratio,(bottom-top)*pane.dy-2*pane.pad
+            local tint=ok and GetARGB(78,100,208,139) or GetARGB(100,231,79,61)
+            local edge=ok and GetARGB(235,143,232,169) or GetARGB(250,255,109,88)
+            if joining then tint,edge=GetARGB(108,20,184,218),GetARGB(255,102,238,255) end
+            if d.pending then tint,edge=GetARGB(90,214,164,72),GetARGB(230,235,191,109) end
+            tile(s.preview,1,cc.st,px,py,pw,ph,tint)
+            tile(s.preview,2,cc.st,px,py,pw,2,edge)
+            tile(s.preview,3,cc.st,px,py+ph-2,pw,2,edge)
+            tile(s.preview,4,cc.st,px,py,1.5,ph,edge)
+            tile(s.preview,5,cc.st,px+pw-1.5,py,1.5,ph,edge)
+            s.merge_badge=s.merge_badge or {}
+            merge_badge(s.merge_badge,s.preview[1],pw,ph,s.ratio,joining)
+        else hide(s.preview) end
+    end
+    if d.direct or not (s.loot or held) then return end
+    if carton then
+        -- Highlight both halves of a carton without stretching the loose round.
+        drag_icon(cc,s,s.drag,pane)
+        return
+    end
+    local root=rect(cc.st)
+    local cx=root.x1+pane.left+(x-1+w/2)*pane.dx
+    local cy=root.y1+pane.top+(y-1+h/2)*pane.dy
+    local owner=s.loot and cc.owner.CC.npc_bag or cc
+    drag_icon(owner,s,d,pane,cx,cy)
+end
+
+-- Native drag icons are center-positioned. Snap to the actual highlighted
+-- cells on a grid, and keep the original fractional grip over a loose list.
+function drag_icon(cc,s,d,pane,cx,cy)
+    local ico=cc.hold.ico
+    if not ico or not ico:IsShown() then return end
+    if not s.ghost then s.ghost=capture(ico,true) end
+    if s.loot then s.loot.snap=true end
+    local w,h=inventory_tetris_layout.size(d.item,d.rotated)
+    local scale=(pane.dy-pane.gapy)*theme.field().icon_scale/100
+    if not cx then
+        local p=GetCursorPosition()
+        cx=p.x+(w/2-d.gx)*scale*s.ratio
+        cy=p.y+(h/2-d.gy)*scale
+    end
+    local angle=d.rotated and turn or 0
+    local model=cc.owc_3d_drag_id and cc.owc_3d_drag
+    local owc=rawget(_G,"owc_3d_inventory_icons")
+    if model and owc and owc.apply_look then
+        local pw,ph=w*scale*s.ratio,h*scale
+        box(model,cx-pw/2,cy-ph/2,pw,ph)
+        owc.apply_look(model,d.item.sec,nil,angle)
+    else
+        heading(ico,angle)
+        box(ico,cx,cy,d.item.w*scale*(d.rotated and 1 or s.ratio),d.item.h*scale)
+    end
+end

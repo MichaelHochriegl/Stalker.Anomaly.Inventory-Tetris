@@ -1,0 +1,11 @@
+Create a single original video game inventory sprite atlas on a transparent background. Wide landscape 4 columns by 2 rows of equal tiles. Exactly seven isolated individual old Eastern European backpacks. Top row four evenly spaced. Bottom row three in the first three columns with the last tile blank. Clear transparent gaps between all silhouettes. Each pack fully visible from its front cargo side, upright orthographic product shot, same lighting and angle. Photorealistic gritty survival RPG inventory renders, detailed weathering, worn canvas wrinkles, rubbed fraying, aged leather, dull metal fittings. Readable distinct silhouettes and strongly modeled fabric under soft light from upper left, clear midtones even at thumbnail size.
+Top row left to right
+1. Runner. Compact slim faded slate blue running daypack, arched top, two diagonal black compression straps, ocher pull tab.
+2. Forager. Round sagging old tobacco brown canvas rucksack with tied drawstring top, two bulging side pockets and an old leather bottom.
+3. Courier. Dark olive squarish messenger backpack, thick horizontal rolled khaki blanket tightly strapped across top, broad leather flap, two prominent brass closures.
+4. Trapper. Old moss green hunting backpack, leather straps, narrow extra tall twin side sleeves and several square flap pockets in the center.
+Bottom row left to right
+1. Orderly. Faded dark maroon military field medical pack, boxy with little square pockets and a weathered ivory cross on the center flap.
+2. Freighter. Large and very tall sandy tan external-frame expedition cargo backpack with obvious two dull grey aluminum frame rails, three tall vertical bundles and horizontal straps.
+3. Marksman. Long thin dark forest green camouflaged rifle backpack with two tapered, raised scabbard tubes and cinched straps, empty without weapons.
+Nothing else. No people, text, letters, labels, grid lines, ground, halo, shadow outside silhouettes, or checkerboard. No clipping, no overlap.

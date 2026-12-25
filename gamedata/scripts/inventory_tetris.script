@@ -1,0 +1,1512 @@
+-- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
+local VERSION="0.18.0-alpha.7.8"
+local inventory=inventory_tetris_inventory
+local cartons=inventory_tetris_cartons
+local browser=inventory_tetris_window
+local shortcuts=inventory_tetris_shortcuts
+local places={}
+local columns,rig_rows
+local registered,keys_installed
+local function log(fmt,...) printf("[Inventory Tetris] "..fmt,...) end
+
+local function save(data)
+    inventory_tetris_profiles.save_stacking(data)
+    if columns or next(places) or inventory_tetris_equipment.saved() or inventory_tetris_equipment.hip_saved() then
+        data.inventory_tetris={version=4,hip=inventory_tetris_equipment.hip_saved(),worn=inventory_tetris_equipment.saved(),cols=columns,rig_rows=rig_rows,items=inventory_tetris_layout.snapshot(places)}
+    else data.inventory_tetris=nil end
+end
+
+local function load(data)
+    inventory_tetris_profiles.load_stacking(data)
+    inventory_tetris_loot.clear()
+    local record=data and data.inventory_tetris
+    if type(record)~="table" then record={} end
+    local current=record.version==4
+    inventory_tetris_equipment.load(current and record.worn)
+    inventory_tetris_equipment.wear_hip(current and record.hip)
+    places=inventory_tetris_layout.snapshot((record.version==1 or record.version==2 or record.version==3 or current) and record.items)
+    columns,rig_rows=nil,0
+    if (record.version==2 or record.version==3 or current) and type(record.cols)=="number" and record.cols>=1
+        and record.cols<=256 and record.cols==math.floor(record.cols) then columns=record.cols end
+    if record.version==2 then rig_rows=3
+    elseif (record.version==3 or current) and type(record.rig_rows)=="number" and record.rig_rows>=0
+        and record.rig_rows<=64 and record.rig_rows==math.floor(record.rig_rows) then rig_rows=record.rig_rows end
+    local worn=inventory_tetris_equipment.saved()
+    local profile=worn and inventory_tetris_profiles.expanded(worn.sec,worn.mounts)
+    -- A narrower LTX layout can invalidate an old x position. Preserve
+    -- its rig preference for the refit. Field access checks the new map.
+    for _,p in pairs(places) do
+        local w,h=inventory_tetris_layout.size(p,p.rotated)
+        if not columns or (not profile and p.x+w-1>columns) or p.y+h-1>rig_rows then p.rig=false end
+    end
+    inventory_tetris_access.bind(places,columns,rig_rows)
+end
+
+local function player(gui)
+    if not (gui and gui.CC) then return end
+    return gui.mode=="trade" and gui.CC.actor_trade_bag or gui.CC.actor_bag
+end
+
+local function eligible(cc)
+    local mode=cc.owner.mode
+    return rawequal(player(cc.owner),cc) and cc:IsShown()
+        and (mode=="inventory" or mode=="loot" or mode=="repair" or mode=="trade")
+end
+
+local function partial(cc)
+    local gui=cc.owner
+    return gui.mode=="trade" or (gui.possible_kind and not gui.possible_kind.s_all) or false
+end
+
+-- Alpha.4 has no per-bag preference. Yield the actor panel only, at runtime.
+-- Its controls check live before processing item menus or header gestures.
+local function release_sections(cc,s)
+    local sec=cc.inv_sections
+    if not (sec and sec.live) then return end
+    assert(sec.pool and sec.placed,"unknown Inventory Sections interface")
+    local controls=rawget(_G,"inventory_sections_controls")
+    if controls and controls.cancel then controls.cancel(cc) end
+    for _,band in ipairs(sec.pool) do band.bg:Show(false) end
+    for ci,pos in pairs(sec.placed) do
+        if ci.inv_sections_pin then ci.inv_sections_pin:Show(false) end
+        if ci.ID==pos.id and pos.ox and pos.oy then
+            local p=vector2():set(pos.ox,pos.oy)
+            ci.cell:SetWndPos(p)
+            if ci.hl then ci.hl:SetWndPos(p) end
+        end
+    end
+    sec.live,sec.height,sec.placed,sec.groups=false,nil,{},nil
+    sec.weapons,sec.focus,sec.subject=nil,nil,nil
+    s.dirty=true
+end
+
+local function cancel(s)
+    inventory_tetris_containers.leave(s.drag)
+    s.drag=nil
+    inventory_tetris_view.clear_preview(s)
+end
+
+-- Finish the native drag (including other mods' icon cleanup), without
+-- dispatching a transfer or arming the native double-click timer.
+local function end_hold(cc)
+    local previous=cc.disable_callback.On_CC_DragDrop
+    cc.disable_callback.On_CC_DragDrop=true
+    cc.scroll_pause=false
+    local ok,why=pcall(cc.On_Drag,cc,false,0,true)
+    cc.disable_callback.On_CC_DragDrop=previous
+    cc.db.idx,cc.db.tg=false,0
+    if cc.owner.item_in_hold==cc.ID then cc.owner.item_in_hold=false end
+    if not ok then error(why) end
+end
+
+-- AddItem and pooled Set can run between two Update calls, including
+-- after a slot switch. Hide the common draw parent while cells are back
+-- in native coordinates. Never alter cell visibility or sorter ownership.
+local function stage(cc,s)
+    if s.live and not s.painting and not s.restacking and cc.st and cc.st.IsShown and cc.st:IsShown() then
+        cc.st:Show(false)
+        s.staged=cc.st
+    end
+end
+
+local function reveal(s)
+    if s.staged then s.staged:Show(true); s.staged=nil end
+end
+
+local function abort_drag(cc,s)
+    cancel(s)
+    if cc.hold.idx then end_hold(cc) end
+    s.cancelled_key=DIK_keys.MOUSE_1
+end
+
+local function reset(cc,s,resize)
+    s.route_refresh=nil
+    if s.help_dialog then s.help_dialog:close() end
+    if s.help_press then
+        s.help_press=nil
+        s.cancelled_key=DIK_keys.MOUSE_1
+    end
+    inventory_tetris_tooltip.hide(s)
+    s.menu_press=nil
+    if s.loot then
+        local src=cc.owner.CC.npc_bag
+        inventory_tetris_loot.reset(s)
+        if src and src.hold.idx then end_hold(src) end
+        s.cancelled_key=DIK_keys.MOUSE_1
+    end
+    if s.drag then
+        -- A filter change or F5 can reuse the held index before mouse-up.
+        s.skip_release=true
+        cancel(s)
+        end_hold(cc)
+    end
+    if s.window and s.window.drag then
+        inventory_tetris_containers.leave(s.window.drag)
+        s.window.drag=nil
+        s.window.ui.ghost:Show(false)
+    end
+    local had=s.height
+    s.board,s.panes,s.height,s.r_down,s.dirty=nil,nil,nil,false,true
+    inventory_tetris_slots.hide(cc,s)
+    s.review=nil
+    inventory_tetris_view.end_review(s)
+    inventory_tetris_view.hide_grid(s)
+    for ci in pairs(s.native) do inventory_tetris_view.restore_cell(s,ci,resize) end
+    inventory_tetris_kit.restore(cc,s)
+    if had and resize then cc:Scroll_Reinit(true) end
+end
+
+local function fallback(cc,s,err)
+    inventory_tetris_loot_view.hide()
+    browser.close(s)
+    s.live=false
+    inventory_tetris_access.suspend()
+    s.painting=false
+    reveal(s)
+    log("Backpack returned to automatic layout for this opening (%s)",tostring(err))
+    local ok,reason=pcall(reset,cc,s,true)
+    if not ok then log("Could not finish cleanup (%s)",tostring(reason)) end
+end
+
+-- Guard pooled cells. An HD icon refresh may call Set without a bag event.
+-- Reset and FreeRoom always see the untouched native allocation.
+local function guard(ci,s)
+    if ci.it_watched then return end
+    ci.it_watched=true
+    -- The engine caches hover on the original cell windows. While the
+    -- board is active use its geometry for native hover and drop queries.
+    local over=ci.IsCursorOverWindow
+    ci.IsCursorOverWindow=function(self,...)
+        if s.live and s.board and self.container then
+            -- Comparing distinct Luabind cells with == invokes a missing
+            -- UICellItem operator. We only need the original cell instance.
+            return not browser.over(s) and rawequal(inventory_tetris_view.hit(self.container,s),self)
+        end
+        return over(self,...)
+    end
+    local function wrap(name)
+        local base=ci[name]
+        if not base then return end
+        ci[name]=function(self,...)
+            if name=="Set" and s.live and not s.painting and self.container then
+                s.dirty=true
+                stage(self.container,s)
+            end
+            if name=="Update" and s.live and not s.painting and s.board then
+                -- Priler's own loadout command may just refresh the badge.
+                local item=s.board.by_index[self.indx]
+                if item and item.carried~=nil and self.ID and
+                   inventory_tetris_access.carried(self.section,self.ID)~=item.carried then s.dirty=true end
+            end
+            if not s.painting and s.live and s.native[self] and
+               (name~="Update" or s.native[self].turned or s.native[self].scaled or s.native[self].compact) then
+                -- A condition or count refresh can happen while the mouse is
+                -- held. Repaint in place when the stack itself is unchanged.
+                local it=s.board and s.board.by_index[self.indx]
+                if name=="Update" and it and self.ID==it.ids[1] and self.section==it.sec then
+                    inventory_tetris_view.restore_cell(s,self,false)
+                    local result=base(self,...)
+                    if not s.native[self] and self.ID==it.ids[1] and self.cell:IsShown() and
+                       s.board and s.board.by_index[self.indx]==it then
+                        s.painting=true
+                        local ok,err=pcall(inventory_tetris_view.draw_item,s,it)
+                        s.painting=false
+                        if not ok then fallback(self.container,s,err) end
+                    else s.dirty=true end
+                    return result
+                end
+                s.dirty=true
+                inventory_tetris_view.restore_cell(s,self,false)
+            end
+            return base(self,...)
+        end
+    end
+    wrap("Set")
+    wrap("Update")
+    wrap("Reset")
+end
+
+-- Validate the native projection, including parked devices. Keep a complete
+-- list for late receipts and recovery if a native cell edit fails.
+local function native_list(cc,items,hidden)
+    local list={}
+    for id,index in pairs(cc.indx_id) do
+        local obj=items[id] or hidden[id]
+        local ci=cc.cell[index]
+        if not obj or not ci or ci.section~=obj:section()
+            or (ci.ID~=id and not (ci.childs and ci.childs[id])) then return nil,id end
+        list[#list+1]=obj
+    end
+    return list
+end
+
+local function regroup(cc,s,entries,items,hidden)
+    if s.regrouped or cc.disable_stack then return end
+    local occupied={}
+    for _,it in ipairs(entries) do
+        local p=places[it.ids[1]]
+        if p and p.sec==it.sec and inventory_tetris_profiles.stack_candidate(it.sec) then
+            local key=table.concat({it.sec,tostring(inventory_tetris_layout.location(p)),p.x,p.y,tostring(p.rotated)},"/")
+            if occupied[key] and inventory_tetris_access.stackable(it.ids[1],occupied[key],it.sec) then
+                local list=native_list(cc,items,hidden)
+                if not list then return end
+                s.regrouped=true
+                cc:Reinit(list)
+                return true
+            end
+            occupied[key]=it.ids[1]
+        end
+    end
+end
+
+local function collect(cc,s)
+    local missing,hidden={},{}
+    local members={}
+    local items,stable=inventory.snapshot(places,missing,hidden,members)
+    local issue
+    local function report(reason,id,sec)
+        if not issue then issue=string.format("%s #%s %s",reason,tostring(id),tostring(sec)) end
+    end
+    for id,sec in pairs(missing) do report("unverified ruck item",id,sec) break end
+    local entries,seen,parked={},{},{}
+    local equipped=inventory_tetris_equipment.rig_id()
+    s.hip_key=inventory_tetris_equipment.hip_key()
+    s.worn,s.pack,s.outfit=equipped,inventory.slot(13),inventory.slot(7)
+    s.wrist_key=inventory_tetris_wrist.mark()
+    s.members=members
+    local broken=false
+    for i,ci in ipairs(cc.cell) do
+        if ci.cell and ci.cell:IsShown() then
+            guard(ci,s)
+            local a=ci.area
+            local ids={ci.ID}
+            for id in pairs(ci.childs or {}) do
+                if type(id)=="number" and id~=ci.ID then ids[#ids+1]=id end
+            end
+            local valid=ci.ID and ci.section and a and a.w and a.h
+            for _,id in ipairs(ids) do
+                if seen[id] or cc.indx_id[id]~=i or s.members[id]~=ci.section then
+                    valid=false
+                elseif #ids>1 and (id==equipped or not inventory_tetris_access.stackable(id,ci.ID,ci.section)) then
+                    valid=false
+                    broken=true
+                    report("mixed native stack",id,ci.section)
+                end
+            end
+            if valid then
+                for _,id in ipairs(ids) do seen[id]=true end
+            end
+            if not valid or ci.ID==equipped or inventory_tetris_equipment.reserved(ci.ID) then
+                parked[#parked+1]=ci
+            else
+                local w,h=a.w,a.h
+                if type(ci.scale)=="number" and ci.scale>1 then w,h=inventory.footprint(ci.section,a) end
+                entries[#entries+1]={index=i,ci=ci,ids=ids,sec=ci.section,w=w,h=h,source_w=a.w,source_h=a.h,
+                    container=inventory_tetris_rigs.container(ci.section),mag=SYS_GetParam(1,ci.section,"is_mag",false),
+                    carried=inventory_tetris_access.carried(ci.section,ci.ID),protected=inventory_tetris_ground.protected(ci.section)}
+            end
+        end
+    end
+    s.filtered=partial(cc)
+    if not s.filtered then
+        for id in pairs(items) do
+            if not seen[id] then
+                broken=true
+                report("missing native cell",id,s.members[id])
+                break
+            end
+        end
+    end
+    -- Give the native sorter one clean pass to split a mixed stack or
+    -- refresh missing cells. Preserve the active UI's own item filters.
+    if stable and broken and not s.filtered and not s.retried and cc.owner.ParseInventory then
+        local list={}
+        for _,obj in pairs(cc.owner:ParseInventory(db.actor)) do
+            if items[obj:id()] then list[#list+1]=items[obj:id()] end
+        end
+        s.retried=true
+        cc:Reinit(list)
+        return
+    end
+    if not equipped then
+        local worn=inventory_tetris_equipment.saved()
+        if worn then
+            local se=alife_object and alife_object(worn.id)
+            if se and (se.parent_id~=db.actor:id() or se:section_name()~=worn.sec) then
+                inventory_tetris_equipment.forget(worn.id)
+            else
+                stable=false
+                report("unresolved worn rig",worn.id,worn.sec)
+            end
+        end
+    end
+    local belt=inventory_tetris_equipment.hip_saved()
+    if belt and not s.hip_key then
+        stable=false
+        report("unverified hip pouch",belt.id,belt.sec)
+    end
+    s.incomplete=broken or not stable
+    s.partial=s.filtered or s.incomplete
+    if issue and not s.grid_issue then log("Incomplete actor grid (%s). Checking selected stacks individually.",issue) end
+    s.grid_issue=issue
+    if not s.incomplete then s.retried=nil end
+    if not s.partial then
+        for _,it in ipairs(entries) do inventory_tetris_loot.receive(it,places) end
+    end
+    if not s.incomplete and regroup(cc,s,entries,items,hidden) then return end
+    s.regrouped=nil
+    -- Reserve a filtered or temporarily missing footprint once per stack.
+    if s.partial and db.actor then
+        local occupied={}
+        for id,pos in pairs(places) do
+            local where=tostring(inventory_tetris_layout.location(pos))
+            local key=where.."/"..pos.x.."/"..pos.y
+            if seen[id] then occupied[key]=true end
+        end
+        for id,pos in pairs(places) do
+            local key=tostring(inventory_tetris_layout.location(pos)).."/"..pos.x.."/"..pos.y
+            if id~=equipped and not seen[id] and not occupied[key] then
+                if s.members[id]==pos.sec or missing[id]==pos.sec then
+                    entries[#entries+1]={index=-id,ids={id},sec=pos.sec,w=pos.w,h=pos.h,container=inventory_tetris_rigs.container(pos.sec),mag=SYS_GetParam(1,pos.sec,"is_mag",false)}
+                    occupied[key]=true
+                end
+            end
+        end
+    end
+    for _,it in ipairs(entries) do
+        it.fixed=inventory_tetris_storage.guarded_stack(it,"repack")
+        it.protected=it.protected or inventory_tetris_storage.guarded_stack(it,"overflow")
+    end
+    return entries,parked
+end
+
+local function update_size(cc,s)
+    local height=s.panes.bottom
+    local changed=height~=s.height or s.width~=cc.scroll:GetWidth() or s.viewport~=cc.scroll:GetHeight()
+    s.height,s.width,s.viewport=height,cc.scroll:GetWidth(),cc.scroll:GetHeight()
+    if changed then cc:Scroll_Reinit(true) end
+    s.line_top=nil
+    inventory_tetris_view.headers(cc,s)
+    inventory_tetris_view.lines(cc,s)
+end
+
+local function rebuild(cc,s,repack)
+    local ratio=utils_xml.screen_ratio()
+    assert(ratio and ratio>0 and cc.grid_size>0,"invalid grid scale")
+    s.ratio=ratio
+    inventory_tetris_slots.hide(cc,s,true)
+    inventory_tetris_view.end_review(s)
+    s.review=nil
+    inventory_tetris_kit.apply(cc,s)
+    local rig,bag,pockets,profile,storage=inventory_tetris_equipment.current()
+    local cols=storage.cols
+    local entries,parked=collect(cc,s)
+    if not entries then return end
+    local _,key,policy=inventory_tetris_equipment.hip()
+    local board=inventory_tetris_layout.arrange(entries,cols,bag,places,rig,repack,pockets,profile,storage,policy,key)
+    if #board.excess>0 then
+        inventory_tetris_layout.project_drops(board)
+        s.review=inventory_tetris_ground.prepare(cc,board,s.partial)
+        if s.options.logging then log("Capacity exceeded, %d objects marked",#s.review.drop) end
+    end
+    s.painting=true
+    s.board=board
+    local limit,cap=inventory_tetris_kit.shared_width(cc,s)
+    s.panes=inventory_tetris_geometry.measure(board,cc.scroll:GetWidth(),ratio,cc.grid_size+cc.grid_line,
+        cc.grid_line,inventory_tetris_profiles.field(),inventory_tetris_wrist.config(),limit,
+        (key or inventory_tetris_profiles.hip_config().enabled) and inventory_tetris_profiles.hip_config(),cap)
+    inventory_tetris_loot_view.match(cc.owner,limit and s.panes[false])
+    inventory_tetris_view.hide_separators(cc,s)
+    for ci in pairs(s.native) do
+        if not ci.ID or not ci.cell:IsShown() then inventory_tetris_view.restore_cell(s,ci,false) end
+    end
+    for _,ci in ipairs(parked) do inventory_tetris_view.park(s,ci) end
+    local reuse=not (s.partial or s.review or repack or s.drag or s.loot or s.syncing)
+    for _,item in ipairs(board.items) do
+        if item.ci and not (reuse and inventory_tetris_view.reusable(s,item)) then
+            inventory_tetris_view.draw_item(s,item)
+        end
+    end
+    s.painting=false
+    update_size(cc,s)
+    if s.review then inventory_tetris_view.review(cc,s,board) end
+    if repack then cc:Scroll_SetPos(0,true) end
+    -- Only a complete, stable All view may replace the saved layout.
+    if not s.partial and not s.review then
+        places=inventory_tetris_layout.positions(board)
+        columns,rig_rows=cols,rig
+        inventory_tetris_access.bind(places,columns,rig_rows)
+        inventory_tetris_access.sync_magazines(board)
+    end
+    s.dirty=false
+    reveal(s)
+    s.retry_at=s.incomplete and time_global()+350 or nil
+    if s.options.logging then
+        log(string.format("%d stacks, %d columns, rig %d rows, pack %d rows",#board.items,cols,rig,bag))
+        local trace=s.ammo_trace
+        if trace then
+            local idx=cc.indx_id[trace.target]
+            local joined=idx and board.by_index[idx]~=nil
+            for _,id in ipairs(trace.ids) do
+                if cc.indx_id[id]~=idx then joined=false end
+            end
+            log(string.format("Ammo rebuild target #%d, %s",trace.target,joined and "joined" or "still separate"))
+        end
+    end
+    s.ammo_trace=nil
+end
+
+local function blocked(gui,allow_ctrl)
+    -- Picker_IsFocused also reports true on its *owner*, which is a
+    -- normal draggable stack. Only the actual popup should intercept.
+    local picker=gui.CC.picker
+    return (gui.holding_ctrl and not allow_ctrl) or (gui.item_props and gui.item_props:IsShown())
+        or (picker and picker:IsShown() and picker:IsCursorOverWindow())
+end
+
+function remember_move(s,item,x,y,turned,where,merge)
+    local hint={sec=item.sec,w=item.w,h=item.h,x=x,y=y,rotated=turned,manual=true,
+        hip=where=="hip" and s.hip_key or nil,rig=where==true,pocket=where=="pocket"}
+    if merge then
+        hint.ids,hint.rotated=merge.ids,merge.rotated
+        inventory_tetris_layout.remember(places,hint)
+    end
+    hint.ids=item.ids
+    inventory_tetris_layout.remember(places,hint)
+    s.dirty=true
+end
+
+-- The native head can change on promotion or reload. Rank the original
+-- packets by rounds, then by ID, without reordering the native stack.
+local function fullest_packet(item)
+    local best,count,object
+    for _,id in ipairs(item.ids) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=item.sec then return end
+        local n=obj:ammo_get_count()
+        if not n or n<=0 then return end
+        if not best or n>count or (n==count and id<best) then
+            best,count,object=id,n,obj
+        end
+    end
+    return best,count,object
+end
+
+local function begin(cc,s)
+    local index=cc.hold.idx
+    local item=s.board and s.board.by_index[index]
+    local rig_click=shortcuts.action(cc.owner,s)=="rig"
+    if not item or s.dirty or blocked(cc.owner,rig_click) then return end
+    for _,id in ipairs(item.ids) do inventory_tetris_pickups.forget(id) end
+    local x,y,rig,gap=inventory_tetris_view.cursor(cc,s)
+    if not x or gap or inventory_tetris_layout.location(item)~=rig then return end
+    local w,h=inventory_tetris_layout.size(item,item.rotated)
+    if x<item.x or y<item.y or x>=item.x+w or y>=item.y+h then return end
+    s.drag={item=item,rotated=item.rotated,shift=cc.owner.holding_shift==true,rig_click=rig_click}
+    if #item.ids>1 and shortcuts.mask(cc.owner,s)==1 and inventory_tetris_profiles.split_ammo(item.sec) then
+        local id,n,obj=fullest_packet(item)
+        if not id then abort_drag(cc,s); s.dirty=true; return end
+        -- A distinct footprint keeps the source occupied in the fit test.
+        s.drag.split={sec=item.sec,w=item.w,h=item.h,ids={id},rounds=n,object=obj}
+    end
+    cartons.capture(s.drag)
+    local pane=s.panes[rig]
+    local p,root=GetCursorPosition(),Frect():set(0,0,0,0)
+    cc.st:GetAbsoluteRect(root)
+    inventory_tetris_layout.grab_grid(s.drag,(p.x-root.x1-pane.left)/pane.dx,(p.y-root.y1-pane.top)/pane.dy)
+    if s.options.logging then log(string.format("Picked %s #%d at %s %d,%d",item.sec,(s.drag.split or item).ids[1],
+        rig==true and "rig" or rig or "backpack",x,y)) end
+end
+
+local function target(cc,s,d)
+    local x,y,rig,gap=inventory_tetris_view.cursor(cc,s)
+    if not x then return end
+    local cx,cy=x,y
+    x,y=x-d.dx,y-d.dy
+    if x~=d.item.x or y~=d.item.y or inventory_tetris_layout.location(d.item)~=rig then d.moved=true end
+    local rr,br,pk,_,storage=inventory_tetris_equipment.current()
+    local valid=not gap and not s.dirty and cc.hold.idx==d.item.index and d.item.ci.ID==d.item.ids[1]
+        and d.item.ci.section==d.item.sec and not cc.sorter and not cc.deferred
+        and s.worn==inventory_tetris_equipment.rig_id() and storage==s.board.profile and rr==s.board.rig.rows and br==s.board.rows and pk==s.board.pockets.cols
+    local reason,swap
+    local splitting=d.split and (d.moved or d.turned)
+    local moving=splitting and d.split or d.item
+    local row=not gap and inventory_tetris_layout.destination(s.board,rig).cells[cy]
+    local dest=row and row[cx]
+    local carton=cartons.target(cc,d.item,dest)
+    if carton then
+        return carton.x,carton.y,valid,rig,nil,nil,nil,nil,carton
+    end
+    local ammo=dest and dest~=d.item and dest.sec==d.item.sec and inventory_tetris_profiles.loose_rounds(d.item.sec)
+    if ammo then moving=inventory_tetris_cases.top_up(moving,dest) end
+    -- A selected child has a different ID from its own source icon.
+    local merge=moving and dest~=d.item and not gap and inventory_tetris_cases.stack_target(s.board,moving,cx,cy,rig)
+    if merge and moving~=d.item then splitting=true end
+    if splitting and (s.partial or s.review or cc.disable_stack) then valid=false end
+    if merge then
+        x,y=merge.x,merge.y
+        valid=valid and merge.ci~=nil and not s.incomplete
+        if valid and ammo then valid,reason=inventory_tetris_access.can_transfer(merge,rig==true) end
+    elseif ammo then
+        -- Exchanging two identical icons looks exactly like a failed merge.
+        valid=false
+    elseif splitting then
+        valid=valid and inventory_tetris_layout.fits(s.board,d.split,x,y,d.rotated,rig)
+    elseif valid and not inventory_tetris_layout.fits(s.board,d.item,x,y,d.rotated,rig) then
+        swap=inventory_tetris_layout.exchange_target(s.board,d.item,x,y,d.rotated,rig)
+        valid=swap~=nil and swap.ci~=nil and swap.ci.ID==swap.ids[1] and swap.ci.section==swap.sec
+    end
+    if valid and rig=="hip" then
+        valid,reason=inventory_tetris_hip.allows(d.item,moving.ids,x,y,
+            merge and merge.rotated or d.rotated,s.hip_key)
+    end
+    if valid then valid,reason=inventory_tetris_access.can_transfer(d.item,rig==true) end
+    return x,y,valid,rig,reason,swap,merge,splitting and moving
+end
+
+local function hover(cc,s)
+    local d=s.drag
+    if not d then return end
+    if not cc.hold.idx then cancel(s) return end
+    local x,y,valid,rig,_,_,merge,portion,carton=target(cc,s,d)
+    d.top_up=valid and merge and portion or nil
+    d.fill=nil
+    if not carton then d.carton=nil end
+    if browser.over(s) then inventory_tetris_view.clear_preview(s) return end
+    if not x or inventory_tetris_slots.target(cc,s) or blocked(cc.owner) then
+        inventory_tetris_containers.leave(d)
+        local npc=cc.owner.mode=="loot" and cc.owner.CC.npc_bag
+        if not x and npc and npc:IsShown() and npc:IsCursorOverWindow() then
+            if s.last_preview then inventory_tetris_view.clear_preview(s) end
+            inventory_tetris_view.drag_icon(cc,s,d,s.panes[false])
+        else inventory_tetris_view.clear_preview(s) end
+        return
+    end
+    if carton then
+        inventory_tetris_containers.leave(d)
+        d.fill=valid and cartons.preview(cc,s,d,carton) or nil
+        inventory_tetris_view.preview(cc,s,d,x,y,d.fill~=nil,rig,carton)
+        return
+    end
+    local shell=inventory_tetris_view.deposit_target(cc,s)
+    local handled,ok,pending=inventory_tetris_containers.direct(cc,s,d,shell,false,false)
+    if handled then
+        inventory_tetris_view.deposit_preview(cc,s,shell,ok,pending)
+        inventory_tetris_view.drag_icon(cc,s,d,s.panes[rig])
+        return
+    end
+    if d.moved or d.turned or (cc.hold.ico and cc.hold.ico:IsShown()) then
+        inventory_tetris_view.preview(cc,s,d,x,y,valid,rig,merge)
+    end
+end
+
+-- AddItem always allocates at idxer+1. Reuse an empty cell left by a
+-- previous merge for an explicit split, keeping the native pool bounded.
+local function split_cell(cc,obj,sec)
+    for i=1,cc.idxer do
+        local ci=cc.cell[i]
+        if ci and not ci.ID and not ci.cell:IsShown() then
+            local area=cc:FindFreeCell(obj,sec)
+            if not area or not cc:AddItemInCell(obj,sec,i,area) then return end
+            cc:AddIndex(obj:id(),sec,i)
+            cc:Callback("On_CC_Add",cc.ID,i,true)
+            return i
+        end
+    end
+    return cc:AddItem(obj)
+end
+
+-- Only change the native projection of the moved IDs. Remove children
+-- first so a surviving source needs at most one head promotion. Keep
+-- FindSimilar, AddChild, counters and the picker's native indexes in sync.
+local function restack(cc,s,source,moving,dest,items)
+    inventory_tetris_view.restore_cell(s,source.ci,false)
+    if dest then inventory_tetris_view.restore_cell(s,dest.ci,false) end
+    local head=source.ids[1]
+    local move_head=false
+    for _,id in ipairs(moving.ids) do
+        if id==head then move_head=true else cc:RemoveItem_byID(id) end
+    end
+    if move_head then cc:RemoveItem_byID(head) end
+    for _,id in ipairs(moving.ids) do
+        if cc.indx_id[id] then return false end
+        if dest then
+            cc:AddItem(items[id])
+            if cc.indx_id[id]~=dest.index then return false end
+        else
+            local index=split_cell(cc,items[id],source.sec)
+            if not index or index==source.index or cc.indx_id[id]~=index then return false end
+        end
+    end
+    return true
+end
+
+local function finish(cc,s)
+    local d=s.drag
+    if not d then return false end
+    local x,y,valid,rig,reason,swap,merge,portion,carton=target(cc,s,d)
+    if valid and d.split and (portion or carton) then
+        -- Keep the exact selection made on press. A count change or ID
+        -- reuse during the drag must never substitute another packet.
+        local id,n,obj=fullest_packet(d.item)
+        valid=id==d.split.ids[1] and n==d.split.rounds and rawequal(obj,d.split.object)
+    end
+    if carton and not blocked(cc.owner) then
+        cancel(s)
+        end_hold(cc)
+        cc.owner.tg_m1=time_global()
+        local ok,amount=false,nil
+        if valid and not browser.over(s) then ok,amount=cartons.fill(cc,s,d,carton) end
+        if s.options.logging then
+            log(string.format("Ammo carton %s #%d to #%d, %s",d.item.sec,d.item.ids[1],carton.ids[1],
+                ok and ("filled "..amount) or "rejected"))
+        end
+        return true
+    end
+    -- If the same target now fits a different set of packets, require a
+    -- fresh drag. A late count update cannot pick a different donor.
+    if valid and merge and s.last_preview and s.last_preview.merge==merge.ids[1] then
+        local before,now=(d.top_up or d.item).ids,(portion or d.item).ids
+        if #before~=#now then valid=false end
+        for i,id in ipairs(before) do if id~=now[i] then valid=false break end end
+    end
+    if x and not blocked(cc.owner) and cc.hold.idx==d.item.index
+        and inventory_tetris_containers.direct(cc,s,d,inventory_tetris_view.deposit_target(cc,s),false,true) then
+        cancel(s)
+        end_hold(cc)
+        cc.owner.tg_m1=time_global()
+        return true
+    end
+    cancel(s)
+    local item=d.item
+    local current,items,stable
+    local hidden={}
+    if s.incomplete then current=inventory.interactive(s,item,swap or s.board.by_index[cc.hover.idx])
+    else
+        items,stable=inventory.snapshot(nil,nil,hidden)
+        current=inventory.current(s,items,stable)
+    end
+    if cc.hold.idx~=item.index or not current then
+        if s.options.logging and merge then log("Stack changed before merge of %s",item.sec) end
+        s.dirty=true
+        end_hold(cc)
+        return true
+    end
+    -- Native clicks, Ctrl-drops on items and outward transfers keep their handlers.
+    local quick=not (d.moved or d.turned) and d.rig_click and shortcuts.action(cc.owner,s)=="rig"
+    if not x or blocked(cc.owner,quick) then return false end
+    if quick and item.rig and not inventory_tetris_profiles.expansion_config().allow_quick_transfer
+        and inventory_tetris_layout.in_mount(s.board.rig,item) then
+        end_hold(cc)
+        inventory_tetris_access.notice("Move pouch items manually.")
+        return true
+    end
+    if quick and inventory_tetris_storage.guarded_stack(item,"quick") then
+        end_hold(cc)
+        inventory_tetris_access.notice("Locked. Drag manually or unlock first.")
+        return true
+    end
+    if quick and (valid or (item.excess and not s.dirty)) then
+        rig=not inventory_tetris_layout.location(item)
+        x,y,d.rotated,merge=shortcuts.vacancy(s.board,item,rig)
+        if x then valid,reason=inventory_tetris_access.can_transfer(item,rig)
+        else valid,reason=false,rig and "No room in the rig" or "No room in the backpack" end
+    elseif not (quick or d.moved or d.turned) then return false end
+    end_hold(cc)
+    -- Do not reopen the stack picker on the same release as a move.
+    cc.owner.tg_m1=time_global()
+    local picker=cc.owner.CC.picker
+    if picker and picker:IsShown() then cc.owner:Picker_Toggle(nil,nil,nil,true) end
+    local refresh_mag=item.carried~=nil and item.rig~=rig
+    if s.options.logging and inventory_tetris_profiles.loose_rounds(item.sec) then
+        local dest=merge or swap
+        log(string.format("Ammo drag %s #%d to %s %s,%s, target %s #%s, %s, %s",item.sec,(portion or item).ids[1],
+            tostring(rig),tostring(x),tostring(y),dest and dest.sec or "-",tostring(dest and dest.ids[1] or "-"),
+            not valid and "rejected" or merge and "merge" or swap and "swap" or "place",
+            portion and not quick and "partial stack" or "stack"))
+    end
+    if valid and not s.dirty then valid,reason=inventory_tetris_access.transfer(item,rig==true) end
+    if valid and not s.dirty and not quick and (portion or merge) then
+        local list,missing=native_list(cc,items,hidden)
+        if not list then
+            if s.options.logging then log("Stack change blocked by stale native cell #%s",tostring(missing)) end
+            s.dirty=true
+            return true
+        end
+        local ammo=inventory_tetris_profiles.loose_rounds(item.sec)
+        if merge and ammo and not inventory_tetris_cases.rejoin(portion or item,merge,items) then
+            if s.options.logging then log("Ammo merge blocked by changed packet state") end
+            s.dirty=true
+            return true
+        end
+        if portion then
+            item.manual=true
+            inventory_tetris_layout.remember(places,item)
+        end
+        remember_move(s,portion or item,x,y,d.rotated,rig,merge)
+        if merge and ammo and s.options.logging then s.ammo_trace={target=merge.ids[1],ids=(portion or item).ids} end
+        -- Native add/remove schedules a weight refresh. Project the new
+        -- cells before mouse-up returns, even while that refresh is pending.
+        -- AddItemInCell normally detaches the scroll parent. Only the
+        -- projected height in update_size determines whether it must resize.
+        local ignore=cc.ignore_scroll
+        s.restacking,cc.ignore_scroll=true,true
+        local ok,changed=pcall(restack,cc,s,item,portion or item,merge,items)
+        s.restacking,cc.ignore_scroll=nil,ignore
+        if not ok or not changed then
+            if s.options.logging then log("Restoring native stack list (%s)",tostring(changed)) end
+            cc:Reinit(list)
+        end
+        if not cc.sorter and not cc.deferred then rebuild(cc,s) end
+    elseif valid and not s.dirty and merge then
+        -- Quick transfer still uses the normal placement receipt.
+        remember_move(s,item,x,y,d.rotated,rig,merge)
+    elseif valid and not s.dirty and swap then
+        if not inventory_tetris_layout.exchange(s.board,item,swap) then return true end
+        s.painting=true
+        inventory_tetris_view.draw_item(s,item)
+        inventory_tetris_view.draw_item(s,swap)
+        s.painting=false
+        inventory_tetris_layout.remember(places,item)
+        inventory_tetris_layout.remember(places,swap)
+    elseif valid and not s.dirty and item.excess then
+        -- Rebuild the drop proposal before it can ever be committed. A
+        -- rescued stack must no longer appear in the old list of victims.
+        inventory_tetris_layout.remember(places,{ids=item.ids,sec=item.sec,w=item.w,h=item.h,
+            x=x,y=y,rotated=d.rotated,manual=true,hip=rig=="hip" and s.hip_key or nil,rig=rig==true,pocket=rig=="pocket"})
+        s.dirty=true
+    elseif valid and not s.dirty and inventory_tetris_layout.move(s.board,item,x,y,d.rotated,rig) then
+        s.painting=true
+        if refresh_mag then
+            inventory_tetris_view.restore_cell(s,item.ci,false)
+            item.ci:Update(level.object_by_id(item.ids[1]))
+        end
+        inventory_tetris_view.draw_item(s,item)
+        s.painting=false
+        inventory_tetris_layout.remember(places,item)
+        update_size(cc,s)
+        if s.review then s.dirty=true end
+        if quick then
+            local pane=s.panes[rig]
+            local top=pane.top+(y-1)*pane.dy
+            if rig or top<cc.scroll_pos or top+item.ci.cell:GetHeight()>cc.scroll_pos+s.viewport then
+                cc:Scroll_SetPos(math.max(0,top-22),true)
+            end
+        end
+        if s.options.logging then log("Moved %s to %s %d,%d, rotated %s",item.sec,
+            rig==true and "rig" or rig or "backpack",x,y,tostring(d.rotated)) end
+    elseif reason then inventory_tetris_access.notice(reason)
+    elseif s.options.logging then log("Rejected placement") end
+    return true
+end
+
+local function service(cc,s)
+    if not eligible(cc) then
+        reveal(s)
+        browser.close(s)
+        if s.board or s.review or s.kit then reset(cc,s,true) end
+        return
+    end
+    release_sections(cc,s)
+    -- SortingPlus opens loot in two passes. The first pass explicitly
+    -- clears both bags. An empty frame is never an inventory snapshot.
+    if inventory.initializing(cc.owner) then
+        if s.board then reset(cc,s,false) end
+        s.dirty=true
+        return
+    end
+    if s.staged and s.drag then
+        cancel(s)
+        end_hold(cc)
+        s.skip_release=true
+    end
+    -- A scheduled retry is not a real inventory mutation. Defer it while
+    -- the player is holding a stack or choosing a native menu action.
+    if s.retry_at and time_global()>=s.retry_at and not cc.hold.idx and not cc.owner.item_in_hold
+        and not s.drag and not (cc.owner.item_props and cc.owner.item_props:IsShown()) then s.dirty=true end
+    inventory_tetris_packs.check()
+    if inventory_tetris_transfer.busy() then
+        if s.drag then reset(cc,s,false) end
+        s.syncing=true
+        inventory_tetris_transfer.update()
+    end
+    if s.syncing then
+        s.dirty=true
+        if inventory_tetris_transfer.busy() or cc.owner.update_info or cc.owner.tg_info then return end
+        s.syncing=nil
+    end
+    if cc.ignore_scroll or cc.sorter or cc.deferred then s.dirty=true return end
+    local updating=cc.owner.update_info or cc.owner.tg_info
+    if updating then
+        if not s.loot then s.dirty=true return end
+        s.retry_at=time_global()
+        if not s.dirty or s.staged or not s.board or s.partial then return end
+    end
+    if s.loot and s.dirty and (updating or s.loot.grid) then
+        -- A ruck event may precede the matching native AddItem. Reinit
+        -- would cancel the NPC hold before it can record the green cell.
+        -- A weight refresh with unchanged membership can repaint now.
+        local items,stable=inventory.snapshot()
+        if not stable or (updating and not inventory.same(s.members,items)) then return end
+        for id in pairs(items) do if not cc.indx_id[id] then return end end
+    end
+    local board=s.board
+    if board then
+        local rig,bag,pockets,rig_profile,storage=inventory_tetris_equipment.current()
+        local worn=inventory_tetris_equipment.rig_id()
+        local pack=db.actor:item_in_slot(13)
+        local sec=pack and pack:section() or nil
+        local target=s.targets and s.targets.bag
+        if rig_profile~=board.rig.profile or storage~=board.profile or rig~=board.rig.rows or bag~=board.rows or pockets~=board.pockets.cols
+            or s.hip_key~=inventory_tetris_equipment.hip_key() or s.worn~=worn or s.pack~=inventory.slot(13) or s.outfit~=inventory.slot(7) or s.wrist_key~=inventory_tetris_wrist.mark()
+            or (target and sec~=target.sec) or partial(cc)~=s.filtered then
+            if s.drag then reset(cc,s,false) end
+            s.dirty=true
+        end
+    end
+    if s.route_refresh then
+        local mark=s.route_refresh
+        s.route_refresh=nil
+        local it=board and board.by_index[cc.indx_id[mark.id]]
+        if it and it.ci and it.container and it.ids[1]==mark.id and it.sec==mark.sec
+            and not (s.dirty or s.staged or s.syncing or s.drag or s.loot or s.review or s.partial
+                or cc.hold.idx or cc.owner.item_in_hold)
+            and inventory.current(s,inventory.snapshot()) then
+            s.painting=true
+            inventory_tetris_view.draw_item(s,it)
+            s.painting=false
+        else
+            s.dirty=true
+        end
+    end
+    -- The NPC bag owns its own hold. Waiting for its mouse-up here
+    -- deadlocks placement after a routine info refresh during that drag.
+    local external=s.loot and cc.owner.item_in_hold=="npc_bag"
+    if not cc.hold.idx and (not cc.owner.item_in_hold or external) and
+        (s.dirty or cc.scroll:GetWidth()~=s.width or cc.scroll:GetHeight()~=s.viewport) then
+        rebuild(cc,s)
+    end
+    inventory_tetris_slots.update(cc,s)
+    if s.board then
+        inventory_tetris_kit.refresh(cc,s)
+        inventory_tetris_view.lines(cc,s)
+        if inventory_tetris_distribution.pending() then inventory_tetris_distribution.update(cc,s) return end
+    end
+end
+
+local function safe(cc,s,fn,...)
+    local ok,v=pcall(fn,cc,s,...)
+    if not ok then fallback(cc,s,v) end
+    return ok,v
+end
+
+local shortcut
+local function attach(cc)
+    if cc.inventory_tetris_state then return cc.inventory_tetris_state end
+    local update,reset_bag,callback,keyboard=cc.Update,cc.Reset,cc.Callback,cc.OnKeyboard
+    local height,setpos,visible=cc.Scroll_GetHeight,cc.Scroll_SetPos,cc.IsCellVisible
+    assert(update and reset_bag and callback and keyboard and height and setpos and cc.scroll
+        and cc.st and cc.On_Drag and cc.disable_callback and cc.hold,"unsupported backpack")
+    local s={lines={},wells={},preview={},native={},separators={},bands={},labels={}}
+    cc.inventory_tetris_state=s
+    cc.Reset=function(self,...)
+        if s.live then safe(self,s,reset,false) end
+        return reset_bag(self,...)
+    end
+    cc.Callback=function(self,name,...)
+        if name=="On_CC_Add" or name=="On_CC_Remove" then s.dirty=true end
+        if name=="On_CC_Add" then stage(self,s) end
+        return callback(self,name,...)
+    end
+    cc.Scroll_GetHeight=function(self,extra,element)
+        if s.height and not element then return s.height end
+        return height(self,extra,element)
+    end
+    if visible then
+        cc.IsCellVisible=function(self,ci,...)
+            -- Allow the visible part of a clipped item at a scroll edge.
+            if s.board and s.native[ci] and ci:IsCursorOverWindow() then
+                return inventory_tetris_view.cursor(self,s)~=nil
+            end
+            return visible(self,ci,...)
+        end
+    end
+    cc.Scroll_SetPos=function(self,...)
+        -- The base function also tests row_end directly, before clamping.
+        local step=self.grid_size+self.grid_line
+        if not s.height or self.row_end*step>=s.height then return setpos(self,...) end
+        local before=self.row_end
+        self.row_end=math.ceil(s.height/step)
+        local ok,result=pcall(setpos,self,...)
+        self.row_end=before
+        if not ok then error(result) end
+        return result
+    end
+    -- GAMMA skips cells whose original area is outside the scroll view.
+    -- A moved stack can still be visible there. Resolve a missed hit before
+    -- the native handler clears focus, without changing the engine's area.
+    local on_hover=cc.On_Hover
+    cc.On_Hover=function(self,idx,...)
+        if idx==false and s.scanning and s.board and not s.dirty and not browser.over(s) then
+            local ci=inventory_tetris_view.hit(self,s)
+            if ci then
+                s.missed_hit=ci
+                idx=ci.indx
+            end
+        end
+        return on_hover(self,idx,...)
+    end
+    cc.Update=function(self,...)
+        if not s.live then return update(self,...) end
+        local pending=self.sorter or self.deferred
+        safe(self,s,service)
+        if s.live then safe(self,s,inventory_tetris_loot.resume_drop) end
+        if s.syncing or inventory.initializing(self.owner) then
+            inventory_tetris_tooltip.hide(s)
+            if s.staged or (s.syncing and s.pack~=inventory.slot(13)) then stage(self,s) end
+            return false
+        end
+        local info,no_info,hide=...
+        s.scanning,s.hit_cell,s.missed_hit=not hide,nil,nil
+        local result=update(self,...)
+        local ci=s.missed_hit
+        s.scanning,s.hit_cell,s.missed_hit=false,nil,nil
+        if ci and s.board and self.hover.idx==ci.indx and not result then
+            if info then
+                if no_info or (self.hold.ico and self.hold.ico:IsShown()) then
+                    info:Update()
+                elseif not self.disable_info and ci.ID and ci:IsShown() then
+                    info:Update(level.object_by_id(ci.ID),ci.section,ci.flags)
+                end
+            end
+            result=true
+        end
+        if s.live and pending and not self.sorter and not self.deferred then safe(self,s,service) end
+        if s.staged then
+            inventory_tetris_tooltip.hide(s)
+            stage(self,s)
+            return false
+        end
+        -- Weight/price refreshes can postpone rebuilding the board. The
+        -- pointer still moves over the visible grid every frame. Keep
+        -- this out of the service pass also invoked during mouse-up.
+        if s.live and s.board and self.owner.mode=="loot" and not s.drag
+            and not (s.window and s.window.drag) and not inventory_tetris_distribution.pending() then
+            safe(self,s,inventory_tetris_loot.preview)
+        end
+        if s.live and s.drag then safe(self,s,hover) end
+        if s.live and (s.command_request or s.command_dialog or s.native_subject) then inventory_tetris_actions.update(self,s) end
+        if s.live and (s.label_request or s.label_refresh) then safe(self,s,browser.update_labels) end
+        if s.live and s.window then safe(self,s,browser.update,abort_drag) end
+        if s.live then
+            local native=not result and not self.disable_info and info
+            if inventory_tetris_tooltip.update(self,s,hide or no_info,native) then result=true end
+        end
+        return result
+    end
+    cc.OnKeyboard=function(self,key,event,...)
+        if s.live and (s.syncing or s.staged or inventory.initializing(self.owner) or inventory_tetris_transfer.busy()) then return end
+        if s.live and not s.board and (key==DIK_keys.MOUSE_1 or key==DIK_keys.MOUSE_2) then return end
+        if s.live and s.targets and not blocked(self.owner) then
+            if key==DIK_keys.MOUSE_1 and event==ui_events.WINDOW_KEY_RELEASED and self.hold.idx then
+                local kind=inventory_tetris_slots.target(self,s)
+                if kind then
+                    local ci=self.cell[self.hold.idx]
+                    local id=s.drag and s.drag.item.ids[1] or ci and ci.ID
+                    cancel(s)
+                    end_hold(self)
+                    if s.incomplete then
+                        inventory_tetris_access.notice("Wait for All to refresh before changing equipment.")
+                        return
+                    end
+                    safe(self,s,inventory_tetris_slots.equip,kind,ci,id)
+                    return
+                end
+            end
+            local ok,handled=safe(self,s,inventory_tetris_slots.mouse,key,event)
+            if ok and handled then return end
+        end
+        if s.live and s.board and (key==DIK_keys.MOUSE_1 or key==DIK_keys.MOUSE_2)
+            and (event==ui_events.WINDOW_KEY_PRESSED or event==ui_events.WINDOW_KEY_RELEASED) then
+            -- A click can arrive between Update and the next hover pass.
+            -- Re-resolve the actual stack, including a promoted child ID.
+            local ci=inventory_tetris_view.hit(self,s)
+            local idx=ci and ci.indx or false
+            -- The drag release is checked in finish, including a possible
+            -- exchange partner. Native Ctrl gestures can have a hold only.
+            local release=key==DIK_keys.MOUSE_1 and event==ui_events.WINDOW_KEY_RELEASED
+            if s.incomplete and not (release and s.drag) then
+                local held=release and self.hold.idx
+                local source=held or idx
+                if source and not inventory.interactive(s,s.board.by_index[source],held and s.board.by_index[idx]) then
+                    if release then end_hold(self) end
+                    s.dirty=true
+                    inventory_tetris_access.notice("Item changed. Wait for the inventory to refresh.")
+                    return
+                end
+            end
+            if self.hover.idx~=idx then
+                self:On_Hover(idx)
+                self.hover.idx=idx
+            end
+        end
+        if key==DIK_keys.DIK_R and s.live and s.board then
+            local ok,handled=safe(self,s,shortcut,key,event)
+            if ok and handled then return end
+        end
+        if key==DIK_keys.MOUSE_1 and s.skip_release then
+            if event==ui_events.WINDOW_KEY_RELEASED then
+                s.skip_release=false
+                return
+            elseif event==ui_events.WINDOW_KEY_PRESSED then s.skip_release=false end
+        end
+        if s.live and key==DIK_keys.MOUSE_1 then
+            if event==ui_events.WINDOW_KEY_RELEASED and s.drag then
+                local ok,handled=safe(self,s,finish)
+                if not ok or handled then return end
+            elseif event==ui_events.WINDOW_KEY_PRESSED and s.board then
+                local result=keyboard(self,key,event,...)
+                if self.hold.idx then safe(self,s,begin) end
+                return result
+            end
+        end
+        return keyboard(self,key,event,...)
+    end
+    return s
+end
+
+shortcut=function(cc,s,key,event)
+    local d=s.drag or (s.window and s.window.drag) or (s.take and s.take.item and s.take)
+    if s.loot and inventory_tetris_loot.can_rotate(cc,s,s.loot) then d=s.loot end
+    local down=event==ui_events.WINDOW_KEY_PRESSED
+    if key==DIK_keys.DIK_R and (d or s.r_down) then
+        if down and d and not s.r_down then
+            inventory_tetris_layout.turn_drag(d)
+            d.turned=true
+            s.r_down=true
+            if s.options.logging then log("R during drag of %s, rotated %s",d.item.sec,tostring(d.rotated)) end
+            if d==s.loot then
+                inventory_tetris_loot.preview(cc,s)
+                if s.window then browser.update(cc,s) end
+            elseif d==s.take then
+                inventory_tetris_slots.update(cc,s)
+                if s.window and d.mount then browser.update(cc,s) end
+            elseif s.drag then hover(cc,s) else browser.update(cc,s) end
+        elseif event==ui_events.WINDOW_KEY_RELEASED then s.r_down=false end
+        return true
+    end
+    if key==DIK_keys.DIK_BACK and not s.partial and shortcuts.mask(cc.owner,s)==2 and not cc.owner.item_in_hold
+        and not s.dirty and not cc.sorter and not cc.deferred and not cc.owner.item_props:IsShown() then
+        if down then rebuild(cc,s,true) end
+        return true
+    end
+end
+
+-- Either the input callbacks or the window may see R first. Both use the
+-- same press latch, including repeated key-down events during a long hold.
+local function rotation_event(key,event)
+    local gui=ui_inventory and ui_inventory.GUI
+    local cc=player(gui)
+    local s=cc and cc.inventory_tetris_state
+    if not (s and s.live and s.board and (s.drag or s.loot or s.r_down or (s.take and s.take.item) or (s.window and s.window.drag))) then return false end
+    local ok,handled=safe(cc,s,shortcut,key,event)
+    return ok and handled
+end
+
+function consume_rotation(key,flags)
+    if key~=DIK_keys.DIK_R or not rotation_event(key,ui_events.WINDOW_KEY_PRESSED) then return false end
+    if flags then flags.ret_value=false end
+    return true
+end
+
+function release_rotation()
+    rotation_event(DIK_keys.DIK_R,ui_events.WINDOW_KEY_RELEASED)
+end
+
+local function sort_grid(cc,s,w,where,cfg)
+    local gui=cc.owner
+    if not eligible(cc) or (gui.mode~="inventory" and gui.mode~="loot") or s.partial or partial(cc)
+        or s.review or s.syncing or s.staged or s.dirty or cc.sorter or cc.deferred or cc.ignore_scroll
+        or gui.update_info or gui.tg_info or inventory.initializing(gui) or inventory_tetris_transfer.busy()
+        or inventory_tetris_pickups.received() or inventory_tetris_distribution.pending() or inventory_tetris_access.magazine_busy()
+        or not db.actor:alive() then return end
+    local items,stable=inventory.snapshot()
+    if not inventory.current(s,items,stable) then return end
+    if w then
+        local count=inventory_tetris_containers.sort_view(w.view,w.board,cfg)
+        if count and count>0 then w.board=nil; browser.update(cc,s) end
+        return count
+    end
+    if where==nil then return end
+    local category=where=="pocket" and "pockets" or where=="hip" and "hip" or where and "rig" or "backpack"
+    if not cfg[category] then return end
+    local target=where~="pocket" and s.targets and s.targets[where=="hip" and "hip" or where and "rig" or "bag"]
+    local plan=inventory_tetris_sort.plan(s.board,where,cfg,category,target and target.sec,
+        inventory_tetris_containers.sort_fixed,function(it) return inventory_tetris_cases.rounds(it,items) end)
+    if not plan then return end
+    if #plan.moves>0 then
+        inventory_tetris_sort.apply(plan)
+        places=inventory_tetris_layout.positions(s.board)
+        inventory_tetris_access.bind(places,columns,rig_rows)
+        s.painting=true
+        for _,m in ipairs(plan.moves) do
+            if m.item.ci then inventory_tetris_view.draw_item(s,m.item) end
+        end
+        s.painting=false
+        update_size(cc,s)
+    end
+    return #plan.moves
+end
+
+function sort_action(cc,s,w,where)
+    local cfg=inventory_tetris_profiles.sort_config()
+    if cfg.enabled then return sort_grid(cc,s,w,where,cfg) end
+end
+
+local function sort_input(cc,s,key,event)
+    local cfg=inventory_tetris_profiles.sort_config()
+    local button=key==DIK_keys.MOUSE_1
+    local down=event==ui_events.WINDOW_KEY_PRESSED
+    local up=event==ui_events.WINDOW_KEY_RELEASED
+    local press=s.sort_press
+    if button then
+        if press then
+            if not up then return true end
+            s.sort_press=nil
+        elseif not down then return end
+    elseif s.sort_down then
+        if up then s.sort_down=nil end
+        return true
+    elseif not down or not cfg.enabled or cfg.sort_modifier==0
+        or shortcuts.mask(cc.owner,s)~=cfg.sort_modifier then return
+    else s.sort_down=true end
+    if not cfg.enabled or not s.board or s.drag or s.capture or s.quick_press or s.loot
+        or cc.owner.item_in_hold or blocked(cc.owner,true) or (s.window and (s.window.drag or s.window.moving))
+        or (not button and press) then return not button or press~=nil end
+    local w,available=browser.sort_target(s,button)
+    local where
+    if not w then where=inventory_tetris_view.sort_target(cc,s,button) end
+    if (w and not available) or (not w and where==nil) then return not button or press~=nil end
+    if button then
+        if down then
+            s.sort_press={window=w,board=s.board,source=w and w.board,where=where}
+            return true
+        end
+        if press.window~=w or press.board~=s.board or press.where~=where or (w and press.source~=w.board) then
+            return true
+        end
+    end
+    local n=sort_grid(cc,s,w,where,cfg)
+    if not n then inventory_tetris_access.notice("Cannot sort here. Check All and finish any pending moves.")
+    elseif n==0 then inventory_tetris_access.notice("No changes to this grid.") end
+    return true
+end
+
+-- A click belongs to the header only if it starts there. Always swallow
+-- its release, including a release over a grid or a newly raised window.
+local function help_click(cc,s,event)
+    local down=event==ui_events.WINDOW_KEY_PRESSED
+    local held=s.help_press
+    if not down and not held then return end
+    if held and event~=ui_events.WINDOW_KEY_RELEASED then return true end
+    s.help_press=nil
+    local gui=cc.owner
+    if not inventory_tetris_view.help_target(cc,s) or browser.over(s) or blocked(gui)
+        or shortcuts.mask(gui,s)~=0 or gui.item_in_hold or cc.hold.idx or s.staged or s.syncing
+        or s.take or s.drag or s.capture or s.sort_press or s.quick_press or s.loot
+        or s.command_down or s.command_request or s.label_press or s.label_request or s.menu_press
+        or s.audit_down or s.sort_down or s.r_down or (s.window and (s.window.drag or s.window.moving or s.window.list))
+        or inventory_tetris_transfer.busy() or inventory_tetris_distribution.pending() then return held end
+    if down then
+        s.help_press=true
+    else
+        local ok,err=pcall(function() inventory_tetris_help.open(gui,s) end)
+        if not ok then
+            if s.help_dialog then pcall(s.help_dialog.close,s.help_dialog) end
+            log("Shortcut overview unavailable (%s)",tostring(err))
+        end
+    end
+    return true
+end
+
+local function keys()
+    if keys_installed then return end
+    local class=ui_inventory.UIInventory
+    local keyboard=class.OnKeyboard
+    assert(keyboard,"missing inventory keyboard handler")
+    class.OnKeyboard=function(self,key,event,...)
+        local cc=player(self)
+        local s=cc and cc.inventory_tetris_state
+        if s and (s.label_editor or s.command_dialog or s.help_dialog) then return true end
+        if s and s.live then
+            if event==ui_events.WINDOW_KEY_PRESSED then inventory_tetris_loot.cancel_wait() end
+            shortcuts.modifier(s,key,event)
+            -- GAMMA's Shift+T/P branch consumes the modifier release in
+            -- loot mode. A stale flag would turn the next click into a move.
+            if self.mode=="loot" and event==ui_events.WINDOW_KEY_RELEASED then
+                if key==DIK_keys.DIK_LSHIFT then self.holding_shift=false end
+                if key==DIK_keys.DIK_LCONTROL then self.holding_ctrl=false end
+            end
+            if key==DIK_keys.MOUSE_1 and s.quick_press and event~=ui_events.WINDOW_KEY_PRESSED then
+                if event==ui_events.WINDOW_KEY_RELEASED then safe(cc,s,shortcuts.click,event) end
+                return true
+            end
+        end
+        if s and s.cancelled_key==key then
+            if event==ui_events.WINDOW_KEY_RELEASED then s.cancelled_key=nil return true end
+            if event==ui_events.WINDOW_KEY_PRESSED then s.cancelled_key=nil end
+        end
+        if s and s.live and key==DIK_keys.MOUSE_1 and help_click(cc,s,event) then return true end
+        if s and s.live and s.controls and s.controls.keys[key] and inventory_tetris_actions.key(cc,s,key,event) then return true end
+        if s and s.live and key==DIK_keys.DIK_D then
+            if event==ui_events.WINDOW_KEY_RELEASED then
+                if s.audit_down then s.audit_down=nil; return true end
+            elseif self.holding_ctrl and self.holding_shift then
+                if event==ui_events.WINDOW_KEY_PRESSED and not s.audit_down then
+                    s.audit_down=true
+                    inventory_tetris_diagnostics.log()
+                end
+                return true
+            end
+        end
+        if s and s.live and (key==DIK_keys.DIK_BACK or key==DIK_keys.MOUSE_1) then
+            local ok,handled=safe(cc,s,sort_input,key,event)
+            if not ok or handled then return true end
+        end
+        if s and s.live and s.take and s.take.item then
+            if key==DIK_keys.DIK_ESCAPE then
+                inventory_tetris_slots.cancel(s)
+                s.cancelled_key=DIK_keys.MOUSE_1
+                return true
+            end
+            if key==DIK_keys.MOUSE_1 and event==ui_events.WINDOW_KEY_RELEASED
+                and (s.syncing or s.staged or inventory.initializing(self) or inventory_tetris_transfer.busy()
+                    or inventory_tetris_distribution.pending()) then
+                inventory_tetris_slots.cancel(s)
+                return true
+            end
+        end
+        if s and s.live and (s.loot or (s.take and s.take.item)) and s.dirty
+            and key==DIK_keys.MOUSE_1 and event==ui_events.WINDOW_KEY_RELEASED then
+            local ok=safe(cc,s,service)
+            if not ok or not (s.loot or s.take) then return true end
+        end
+        if s and s.live and s.loot then
+            local ok,handled=safe(cc,s,inventory_tetris_loot.key,key,event,end_hold)
+            if not ok or handled then return true end
+        end
+        if s and s.live and (s.syncing or (s.staged and not self.item_in_hold) or inventory.initializing(self)
+            or inventory_tetris_transfer.busy() or inventory_tetris_distribution.pending()) and
+            (key==DIK_keys.MOUSE_1 or key==DIK_keys.MOUSE_2 or key==DIK_keys.DIK_BACK) then return true end
+        if s and s.live and key==DIK_keys.MOUSE_1 and event==ui_events.WINDOW_KEY_PRESSED then
+            local ok,handled=safe(cc,s,shortcuts.click,event)
+            if not ok or handled then return true end
+        end
+        if s and s.live and key==DIK_keys.MOUSE_2 then
+            local ok,handled=safe(cc,s,browser.label_click,event)
+            if not ok or handled then return true end
+        end
+        if s and s.live and s.window then
+            local ok,handled=safe(cc,s,browser.key,key,event,cancel,end_hold,abort_drag)
+            if not ok or handled then return true end
+        end
+        -- Capture equipment before native containers can act on a stale
+        -- hover or consume the release over the opposite loot panel.
+        if s and s.live and s.targets and key==DIK_keys.MOUSE_1 then
+            if s.take and s.take.item and event==ui_events.WINDOW_KEY_RELEASED then
+                if blocked(self) or browser.over(s) then inventory_tetris_slots.cancel(s)
+                else safe(cc,s,inventory_tetris_slots.mouse,key,event) end
+                return true
+            elseif event==ui_events.WINDOW_KEY_PRESSED and not self.item_in_hold and not blocked(self)
+                and not browser.over(s) then
+                local slot=inventory_tetris_slots.target(cc,s)
+                if (slot=="rig" or slot=="hip" or slot=="left" or slot=="right") and s.targets[slot].object then
+                    safe(cc,s,inventory_tetris_slots.mouse,key,event)
+                    return true
+                end
+            end
+        end
+        if s and s.live and s.board and (key==DIK_keys.DIK_R or key==DIK_keys.DIK_BACK) then
+            local ok,handled=safe(cc,s,shortcut,key,event)
+            if ok and handled then return true end
+        end
+        -- CUIScriptWnd can consume the release before the bag ever sees
+        -- On_Mouse2. Observe the actual projected cell at the dialog edge.
+        if s and s.live and key==DIK_keys.MOUSE_2 and
+            (event==ui_events.WINDOW_KEY_PRESSED or event==ui_events.WINDOW_KEY_RELEASED) then
+            local pressed=s.menu_press
+            s.menu_press=nil
+            if s.board and not s.take and not s.filtered and not self.item_in_hold and cc:IsShown() then
+                local ci=inventory_tetris_view.hit(cc,s)
+                local it=ci and s.board.by_index[ci.indx]
+                if it and it.container then
+                    if event==ui_events.WINDOW_KEY_PRESSED then
+                        s.menu_press=it.ids[1]
+                        if s.options.logging then log("Container press %s #%d",it.sec,s.menu_press) end
+                    elseif pressed==it.ids[1] then
+                        return browser.container_click(cc,s,it,keyboard,key,event,...)
+                    end
+                end
+            end
+        end
+        if s and s.live and self.mode=="loot" and key==DIK_keys.MOUSE_1
+            and event==ui_events.WINDOW_KEY_PRESSED and not blocked(self,true) then
+            safe(cc,s,inventory_tetris_loot.focus)
+        end
+        return keyboard(self,key,event,...)
+    end
+    keys_installed=true
+end
+
+local function show(name)
+    if name~="UIInventory" then return end
+    local gui=ui_inventory and ui_inventory.GUI
+    local cc=player(gui)
+    if not cc or cc.manual or cc.showcase or cc.disable_scroll then return end
+    local options=inventory_tetris_mcm.settings()
+    inventory_tetris_access.options(options)
+    if not options.enabled then return end
+    if inventory_tetris_storage.blocked() then
+        inventory_tetris_access.suspend()
+        inventory_tetris_access.diagnostic("Storage suspended. Preserve your save and check the X-Ray log.")
+        return
+    end
+    if cc.RebuildCategoryHeaders or rawget(_G,"zzz_amp_grid") then
+        inventory_tetris_access.suspend()
+        log("A competing grid provider is active, skipping this window")
+        return
+    end
+    inventory_tetris_profiles.begin_display(rawget(_G,"ui_mcm"))
+    local connected,reason=pcall(inventory_tetris_sections.show,gui)
+    if not connected then log("Optional loot integration unavailable (%s)",tostring(reason)) end
+    local ok,why=pcall(function()
+        keys()
+        inventory_tetris_packs.attach(gui)
+        if gui.mode=="loot" then inventory_tetris_loot.attach(gui) end
+        local s=attach(cc)
+        s.controls=inventory_tetris_controls.snapshot(rawget(_G,"ui_mcm"))
+        browser.attach(gui)
+        s.options,s.live,s.dirty,s.r_down=options,true,true,false
+        s.modifiers,s.quick_press={},nil
+        s.sort_press,s.sort_down=nil,nil
+        s.tooltip_failed,s.native_hover_failed=nil,nil
+        s.overlay_failed=nil
+        s.audit_down=nil
+        s.retried,s.retry_at,s.grid_issue=nil,nil,nil
+        -- All other GUI_on_show callbacks must finish before the first layout.
+        -- The first cc.Update happens after that, including for large bags.
+    end)
+    if not ok then inventory_tetris_access.suspend(); log("Setup skipped (%s)",tostring(why)) end
+end
+
+local function hide(name)
+    if name~="UIInventory" then return end
+    inventory_tetris_profiles.end_display()
+    inventory_tetris_transfer.loot_closed()
+    inventory_tetris_distribution.cancel()
+    local closed,why=pcall(inventory_tetris_sections.hide)
+    if not closed then log("Optional loot cleanup skipped (%s)",tostring(why)) end
+    inventory_tetris_loot_view.hide()
+    inventory_tetris_loot.clear()
+    local gui=ui_inventory and ui_inventory.GUI
+    if gui and gui.item_info then pcall(inventory_tetris_overlays.clear_info,gui.item_info) end
+    local cc=player(gui)
+    local s=cc and cc.inventory_tetris_state
+    if not s or not s.live then inventory_tetris_containers.close() return end
+    if s.label_editor then s.label_editor:cancel() end
+    inventory_tetris_actions.clear(s)
+    s.label_request,s.label_press,s.label_refresh=nil,nil,nil
+    s.quick_press,s.modifiers=nil,nil
+    s.sort_press,s.sort_down=nil,nil
+    inventory_tetris_tooltip.hide(s)
+    browser.close(s)
+    s.live=false
+    reveal(s)
+    if s.review then
+        local ok,board=pcall(inventory_tetris_ground.commit,cc,s)
+        if not ok then log("Ground drop stopped (%s)",tostring(board))
+        elseif board then
+            places=inventory_tetris_layout.positions(board)
+            columns,rig_rows=board.cols,board.rig.rows
+            inventory_tetris_access.bind(places,columns,rig_rows)
+        end
+    end
+    if s.board and not s.partial and not s.incomplete and not s.dirty and not s.syncing
+        and not inventory.initializing(gui) and (gui.mode=="inventory" or gui.mode=="loot") then
+        inventory_tetris_transfer.reviewed()
+    end
+    safe(cc,s,reset,true)
+    s.syncing=nil
+end
+
+function on_game_start()
+    if registered then return end
+    local ok,reason=pcall(inventory_tetris_profiles.init)
+    if not ok then
+        log("Grid disabled due to invalid storage configuration (%s)",tostring(reason))
+        -- DLTX recipes remain available even if the storage registry failed.
+        inventory_tetris_crafting.start(true)
+        inventory_tetris_service.start(true)
+        return
+    end
+    registered=true
+    inventory.start()
+    inventory_tetris_equipment.start()
+    inventory_tetris_access.start(places,0)
+    local function get_places() return places end
+    inventory_tetris_wrist.start(get_places)
+    local function bind()
+        local rows,_,_,_,pack=inventory_tetris_equipment.current()
+        columns,rig_rows=pack.cols,rows
+        inventory_tetris_access.bind(places,columns,rig_rows)
+    end
+    inventory_tetris_rigs.start(get_places,bind)
+    inventory_tetris_hip.start(get_places,bind)
+    inventory_tetris_packs.start(get_places,bind)
+    inventory_tetris_release.start(bind)
+    inventory_tetris_retrieval.start()
+    inventory_tetris_containers.start(get_places,bind)
+    browser.start()
+    local installed,why=pcall(inventory_tetris_tooltip.install_native)
+    if not installed then log("Native hover extension unavailable (%s)",tostring(why)) end
+    inventory_tetris_transfer.start()
+    inventory_tetris_crafting.start()
+    inventory_tetris_service.start()
+    inventory_tetris_distribution.start()
+    inventory_tetris_recovery.start()
+    local loot_ok,loot_error=pcall(inventory_tetris_rig_loot.start)
+    if not loot_ok then log("Optional equipment loot unavailable (%s)",tostring(loot_error)) end
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if se then inventory_tetris_loot.cancel_wait(se.id) end
+        local cc=player(ui_inventory and ui_inventory.GUI)
+        local s=cc and cc.inventory_tetris_state
+        if s and se then inventory_tetris_actions.expire(s,se.id) end
+        if s and s.take and se and (s.take.id==se.id or (s.take.source and s.take.source.id==se.id)) then
+            inventory_tetris_slots.cancel(s)
+            s.cancelled_key=DIK_keys.MOUSE_1
+        end
+        local d=s and (s.drag or s.loot or (s.window and s.window.drag))
+        if not d or not se then return end
+        if s.loot then
+            if d.source==se.id then d.stale=true end
+            for _,id in ipairs(d.stack) do if id==se.id then d.stale=true end end
+        end
+        local a=d.probe
+        if a and a.link and (a.link.id==se.id or a.link.box==se.id) then a.stale=true end
+        for _,id in ipairs(d.item.ids) do if id==se.id then s.dirty=true end end
+    end)
+    local function invalidate()
+        local cc=player(ui_inventory and ui_inventory.GUI)
+        local s=cc and cc.inventory_tetris_state
+        if s and s.live then s.dirty=true end
+    end
+    for _,name in ipairs({"actor_item_to_slot","actor_item_to_ruck","actor_item_to_belt","actor_on_item_drop","actor_on_item_take"}) do
+        RegisterScriptCallback(name,invalidate)
+    end
+    inventory_tetris_ejection.start(invalidate)
+    RegisterScriptCallback("save_state",save)
+    RegisterScriptCallback("load_state",load)
+    RegisterScriptCallback("GUI_on_show",show)
+    RegisterScriptCallback("GUI_on_hide",hide)
+    log("v%s ready",VERSION)
+end

@@ -1,0 +1,413 @@
+-- Optional GAMMA world loot. No inventory-open, pickup, or trade grants.
+local started,logging
+local tiers={
+    rig={"starter","regular","specialist"},
+    backpack={"field","basic","advanced","expert"},
+    pouch={"field","advanced","specialist"},
+    hip={"improvised","field","advanced"},
+    case={"improvised","field","advanced","specialist"}
+}
+-- Retain the original decision stamp and save keys across all categories.
+local ROLLED="it_rig_loot_rolled"
+local seed,assignments
+
+local function log(fmt,...)
+    if logging then printf("[Inventory Tetris] Equipment loot: "..fmt,...) end
+end
+
+-- Protect the bonus only. Never swallow or replay a host call.
+local function attempt(fn,...)
+    local ok,err=pcall(fn,...)
+    if not ok then log("skipped (%s)",tostring(err)) end
+end
+
+local function read(ini,section)
+    local rows={}
+    if ini:section_exist(section) then
+        for i=0,ini:line_count(section)-1 do
+            local ok,k,v=ini:r_line(section,i,"","")
+            if ok and k and v then rows[k]=v:match("^%s*(.-)%s*$") end
+        end
+    end
+    return rows
+end
+
+local function fields(row)
+    local out={}
+    for val in (row..","):gmatch("(.-),") do out[#out+1]=val:match("^%s*(.-)%s*$") end
+    return out
+end
+
+local function numbers(row,n)
+    local a=fields(row)
+    if #a~=n then return end
+    local total=0
+    for i,v in ipairs(a) do
+        if not v:match("^%d+$") or tonumber(v)>10000 then return end
+        a[i]=tonumber(v)
+        total=total+a[i]
+    end
+    return a,total
+end
+
+local function is_rig(s)
+    return type(s)=="string" and s:match("^it_rig_[%w_]+$")
+end
+
+local function is_case(sec)
+    return sec:match("^it_case_") and sec~="it_case_hip" and inventory_tetris_profiles.case(sec)
+        and not inventory_tetris_profiles.hip(sec) and not inventory_tetris_profiles.pouch(sec)
+end
+
+local function valid_model(sec,kind)
+    if not sec:match("^it_[%w_]+$") or not ini_sys:section_exist(sec) then return false end
+    local profiles=inventory_tetris_profiles
+    if kind=="backpack" then
+        return sec:match("^it_pack_[%w_]+$") and profiles.has_backpack(sec) and inventory_tetris_packs.is_pack(sec)
+    elseif kind=="pouch" then
+        return profiles.pouch(sec)
+    elseif kind=="hip" then
+        return profiles.hip(sec)
+    elseif kind=="case" then
+        return is_case(sec)
+    end
+    return is_rig(sec) and profiles.rig(sec)
+end
+
+local function settings(ini,kind)
+    local opts=read(ini,"settings")
+    local grades=tiers[kind]
+    local cfg={kind=kind,rates={},aliases=read(ini,"aliases"),grades=grades,factions={},
+        corpses=opts.corpses=="true",stashes=opts.marked_stashes=="true"}
+    logging=logging or opts.logging=="true"
+    if not (cfg.corpses or cfg.stashes) then return cfg end
+    if (kind=="pouch" and not inventory_tetris_profiles.expansion_config().enabled)
+        or (kind=="hip" and not inventory_tetris_profiles.hip_config().enabled) then
+        cfg.corpses,cfg.stashes=false,false
+        return cfg
+    end
+    if kind=="backpack" and opts.skip_existing_backpack~="false" then cfg.check="backpack" end
+    if kind=="pouch" or kind=="hip" then cfg.check=opts.skip_existing_pouch=="false" and "gear" or "pouch" end
+    if kind=="case" then cfg.check=opts.skip_existing_case=="false" and "gear" or "case" end
+    for name,row in pairs(read(ini,"rates")) do
+        local a,total=numbers(row,#grades+1)
+        local stash=name:match("^stash_")
+        if not a or total-a[1]~=100 then
+            log("invalid %s rate for %s",kind,name)
+        elseif (stash and cfg.stashes) or (not stash and cfg.corpses) then
+            cfg.rates[name]=a
+        end
+    end
+    for _,grade in ipairs(grades) do
+        local rows=read(ini,grade)
+        local models=fields(rows.models or "")
+        rows.models=nil
+        local group={models=models,pools={}}
+        cfg[grade]=group
+        local seen,valid={},true
+        for _,sec in ipairs(models) do
+            if seen[sec] or not valid_model(sec,kind) then
+                valid=false
+                log("invalid %s model %s",grade,sec)
+            end
+            seen[sec]=true
+        end
+        if valid then
+            for name,row in pairs(rows) do
+                local weights,total=numbers(row,#models)
+                if weights and total>0 then
+                    group.pools[name]={weights=weights,total=total}
+                    cfg.factions[name]=true
+                else log("empty or invalid %s pool for %s",grade,name) end
+            end
+        end
+    end
+    return cfg
+end
+
+-- Reserve each interval once at startup. Rigs keep the bottom of the
+-- original roll, backpacks the top. New categories use only unused space.
+local function combine(...)
+    local rules={sources={}}
+    for _,cfg in ipairs({...}) do
+        rules.corpses=rules.corpses or cfg.corpses
+        rules.stashes=rules.stashes or cfg.stashes
+        local top=cfg.kind=="backpack" or cfg.kind=="hip"
+        for source,rate in pairs(cfg.rates) do
+            local bands=rules.sources[source] or {low=0,high=10000}
+            local size=rate[1]
+            if size>bands.high-bands.low then
+                log("%s bonus disabled for %s (combined chance above 10000)",cfg.kind,source)
+            else
+                local offset=top and bands.high-size or bands.low
+                bands[#bands+1]={cfg=cfg,rate=rate,first=offset+1,last=offset+size}
+                if top then bands.high=offset else bands.low=offset+size end
+                rules.sources[source]=bands
+            end
+        end
+    end
+    return rules
+end
+
+-- No draws from GAMMA's shared random stream. Separate identity per corpse
+-- and a new draw for each assignment, even when GAMMA reuses the same box.
+local function stream(key)
+    local value=seed
+    for i=1,#key do value=(value*65599+key:byte(i))%2147483647 end
+    -- Mix adjacent numeric suffixes before starting the Park-Miller draws.
+    for i=1,2 do value=(value*48271+(value%65536)^2)%2147483647 end
+    value=math.max(1,value)
+    return function(limit)
+        value=value*48271%2147483647
+        return 1+math.floor(value*limit/2147483647)
+    end
+end
+
+local function save(data)
+    data.inventory_tetris_rig_loot={seed=seed,assignments=assignments}
+end
+
+local function load(data)
+    local state=data and data.inventory_tetris_rig_loot
+    if type(state)~="table" then state={} end
+    -- Older saves have no recorded seed. Keep their first search reproducible
+    -- even if the player goes back to the same pre-upgrade save repeatedly.
+    seed=tonumber(state.seed) or 150003
+    assignments=tonumber(state.assignments) or 0
+end
+
+local function faction_for(cfg,comm)
+    if comm=="stash" then return comm end
+    local faction=cfg.aliases[comm] or comm
+    if faction~="stash" and cfg.factions[faction] then return faction end
+end
+
+-- A missing pool, unusable model or occupied source never gets a reroll.
+local function choose(rules,source,comm,draw,key)
+    local bands=rules.sources[source]
+    if not bands then return end
+    local chance=draw(10000)
+    local cfg,rate
+    for _,band in ipairs(bands) do
+        if chance>=band.first and chance<=band.last then
+            cfg,rate=band.cfg,band.rate
+            break
+        end
+    end
+    log("%s %s %s rolled %d (%s)",source,comm,key,chance,cfg and cfg.kind or "none")
+    if not cfg then return end
+    local faction=faction_for(cfg,comm)
+    local grade=draw(100)
+    local group
+    for i,name in ipairs(cfg.grades) do
+        grade=grade-rate[i+1]
+        if grade<=0 then group=cfg[name] break end
+    end
+    local pool=group.pools[faction]
+    if not pool then return end
+    local roll=draw(pool.total)
+    for i,weight in ipairs(pool.weights) do
+        roll=roll-weight
+        if roll<=0 then
+            local sec=group.models[i]
+            if cfg.kind=="pouch" and not inventory_tetris_profiles.mountable(sec) then return end
+            if cfg.kind=="hip" and not inventory_tetris_profiles.hip(sec).wearable then return end
+            return sec,cfg.check
+        end
+    end
+end
+
+-- Check pending server children as well as visible inventory. This is only
+-- needed on a hit. The Quick Release tool and non-equippable hunting kit
+-- do not use the backpack slot. A stock pack must not veto an old rig win.
+local function occupied(id,npc,check,contents)
+    local function conflict(sec)
+        if not sec or is_rig(sec) then return true end
+        if not check then return false end
+        if not ini_sys:section_exist(sec) then return true end
+        if check=="backpack" then return inventory_tetris_packs.is_pack(sec) end
+        if sec:match("^it_pack_") then return true end
+        if check=="case" then return is_case(sec) end
+        return check=="pouch" and (inventory_tetris_profiles.pouch(sec) or inventory_tetris_profiles.hip(sec))
+    end
+    if check and contents then
+        for sec in contents:gmatch("[^,%s]+") do if conflict(sec) then return true end end
+    end
+    local children=inventory_tetris_storage.server_children(id)
+    if children==false then return true end
+    for child in pairs(children or {}) do
+        local item=alife_object(child)
+        if not item or conflict(item:section_name()) then return true end
+    end
+    local found=false
+    local function inspect(_,item)
+        if not item or conflict(item:section()) then found=true end
+    end
+    if npc then npc:iterate_inventory(inspect,npc)
+    else
+        local box=level.object_by_id(id)
+        if box then box:iterate_inventory_box(inspect,box)
+        elseif not children then return true end
+    end
+    return found
+end
+
+local function quest(id,squad)
+    local tm=task_manager and task_manager.get_task_manager()
+    for _,task in pairs(tm and tm.task_info or {}) do
+        if task.status~="fail" and task.status~="completed" and
+            (task.current_target==id or task.task_giver_id==id or
+             (squad and task.current_target==squad)) then return true end
+    end
+end
+
+local function protected_npc(npc,id)
+    if get_object_story_id(id) or npc:has_info("npcx_is_companion")
+        or npc:has_info("actor_companion") then return true end
+    local squad=get_object_squad(npc)
+    if axr_companions and ((axr_companions.non_task_companions or {})[id]
+        or (squad and (axr_companions.companion_squads or {})[squad.id]~=nil)) then return true end
+    if axr_task_manager then
+        for _,list in ipairs({axr_task_manager.bounties_by_id or {},axr_task_manager.hostages_by_id or {}}) do
+            for _,target in pairs(list) do if id==target then return true end end
+        end
+    end
+    if squad and (get_object_story_id(squad.id) or
+        (sim_offline_combat and sim_offline_combat.task_squads and sim_offline_combat.task_squads[squad.id])) then
+        return true
+    end
+    return quest(id,squad and squad.id)
+end
+
+local function remember_protected(npc)
+    -- The companion or task can be dismissed before the first search.
+    if npc and IsStalker(npc) and protected_npc(npc,npc:id()) then
+        se_save_var(npc:id(),npc:name(),ROLLED,true)
+    end
+end
+
+local function corpse(cfg,npc,comm,rank)
+    if not npc or not IsStalker(npc) or npc:alive() or comm=="zombied" or comm=="stash"
+        or not comm or type(rank)~="string" or rank:match("^stash_") then return end
+    local eligible=false
+    for _,band in ipairs(cfg.sources[rank] or {}) do
+        if faction_for(band.cfg,comm) then eligible=true break end
+    end
+    if not eligible then return end
+    local id,name=npc:id(),npc:name()
+    if not se_load_var(id,name,"death_dropped") or se_load_var(id,name,ROLLED) then return end
+    se_save_var(id,name,ROLLED,true)
+    if not se_load_var(id,name,ROLLED) or protected_npc(npc,id) then return end
+    local key="npc/"..id.."/"..name.."/"..npc:character_name()
+    local sec,check=choose(cfg,rank,comm,stream(key),key)
+    if not sec or occupied(id,npc,check) then return end
+    -- A later DLTX removal must not let the scavenging skill copy a find.
+    if rawget(_G,"haru_skills") then
+        local death=itms_manager.ini_death
+        if not death:line_exist("keep_items",sec) or death:r_string_ex("keep_items",sec)~="true" then
+            log("missing scavenging protection for %s",sec)
+            return
+        end
+    end
+    local item=alife_create_item(sec,npc)
+    log("body %d %s %s",id,item and "received" or "failed to spawn",sec)
+end
+
+local function install_corpses(cfg,dm)
+    local previous=dm.create_item_list
+    -- Private loot is the last pass, even after earlier trading. The host
+    -- has already checked both dont_spawn_loot paths at this point.
+    function dm.create_item_list(...)
+        local npc,comm,rank,private,to_save=...
+        if private~=true or to_save then return previous(...) end
+        local function after(...)
+            attempt(corpse,cfg,npc,comm,rank)
+            return ...
+        end
+        return after(previous(...))
+    end
+    RegisterScriptCallback("npc_on_death_callback",function(npc) attempt(remember_protected,npc) end)
+end
+
+local function stash(cfg,tm,id)
+    local contents=tm.caches[id]
+    if type(contents)~="string" or contents=="" or inventory_tetris_release.managed(id) then return end
+    local se=alife_object(id)
+    if not se or not IsInvbox(nil,se:clsid()) then return end
+    local sec=se:section_name()
+    if sec=="inv_backpack" or sec=="it_storage_box" then return end
+    local state=alife_storage_manager.get_state()
+    if not state or (state.player_created_stashes and state.player_created_stashes[id]) or quest(id) then return end
+    for item in contents:gmatch("[^,%s]+") do
+        if is_rig(item) or item:match("^drx_sl_quest_item_") then return end
+    end
+    local common=level.map_has_object_spot(id,"treasure")
+    local rare=level.map_has_object_spot(id,"treasure_searched")
+    if not common or not rare or (common==0)==(rare==0) then return end
+    assignments=assignments+1
+    -- Older saves share the fallback seed. Include the assigned location so
+    -- their first, second, etc. stashes do not all roll the same result.
+    local key="stash/"..assignments.."/"..id.."/"..se:name()
+    local model,check=choose(cfg,rare~=0 and "stash_rare" or "stash_common","stash",stream(key),key)
+    if not model or occupied(id,nil,check,contents) or tm.caches[id]~=contents then return end
+    -- GAMMA serializes this list and consumes it before spawning the items.
+    tm.caches[id]=contents..","..model
+    log("stash %d received %s",id,model)
+end
+
+local function install_stashes(cfg,tm)
+    local create,assign=tm.create_random_stash,tm.set_random_stash
+    local pending=false
+    -- Quests also call set_random_stash directly. Only accept one assignment
+    -- within a normal random request. Restore scope even on a host error.
+    function tm.create_random_stash(...)
+        local hidden=...
+        local outer=pending
+        pending=not hidden
+        local function finish(ok,...)
+            pending=outer
+            if not ok then error((...),0) end
+            return ...
+        end
+        return finish(pcall(create,...))
+    end
+    function tm.set_random_stash(...)
+        local hidden,hint,bonus,id,debug_mode=...
+        if not pending or hidden or debug_mode or not id or not tm.caches or tm.caches[id]~=false then
+            return assign(...)
+        end
+        pending=false
+        local function after(...)
+            if (...)==id then attempt(stash,cfg,tm,id) end
+            return ...
+        end
+        return after(assign(...))
+    end
+end
+
+local function category(kind)
+    local path=[[inventory_tetris\]]..kind.."_loot.ltx"
+    local ok,result=pcall(function() return settings(ini_file(path),kind) end)
+    if ok then return result end
+    log("skipped %s (%s)",path,tostring(result))
+    return {kind=kind,rates={}}
+end
+
+function start()
+    if started or not (death_manager or treasure_manager) then return end
+    local cfg=combine(category("rig"),category("backpack"),category("pouch"),category("hip"),category("case"))
+    local dm=cfg.corpses and death_manager
+    local tm=cfg.stashes and treasure_manager
+    local bodies=dm and type(dm.create_item_list)=="function"
+    local stashes=tm and type(tm.caches)=="table" and type(tm.create_random_stash)=="function"
+        and type(tm.set_random_stash)=="function"
+    if not bodies and not stashes then return end
+    started=true
+    seed=((os and os.time and os.time() or 0)+time_global())%16777215+1
+    assignments=0
+    RegisterScriptCallback("save_state",save)
+    RegisterScriptCallback("load_state",load)
+    if bodies then install_corpses(cfg,dm) end
+    if stashes then install_stashes(cfg,tm) end
+    log("corpses=%s marked_stashes=%s",tostring(bodies),tostring(stashes))
+end

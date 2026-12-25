@@ -1,0 +1,219 @@
+-- Read-only inspection. Never call reconcile, item_weight, inventory(wake),
+-- or any equipment action here. Offline is a normal ALife state.
+local store=inventory_tetris_storage
+
+local function count(t)
+    local n=0
+    for _ in pairs(t or {}) do n=n+1 end
+    return n
+end
+
+local function sorted(t)
+    local ids={}
+    for id in pairs(t) do ids[#ids+1]=id end
+    table.sort(ids)
+    return ids
+end
+
+function report()
+    local lines,claims,boxes,parents={},{},{},{}
+    local n,issues,lost,offline=0,0,0,0
+    local function add(fmt,...)
+        lines[#lines+1]=string.format(fmt,...)
+    end
+    local function warn(fmt,...)
+        issues=issues+1
+        add("CHECK "..fmt,...)
+    end
+    local function inspect_rig(r)
+        if r.kind~="rig" or not inventory_tetris_profiles.safety_config().audit_pouches
+            or inventory_tetris_transfer.busy() then return end
+        local groups,reason=inventory_tetris_pouches.audit(r.sec,r.items)
+        if not groups then return warn("rig #%d attachment check failed (%s)",r.id,reason) end
+        for _,side in ipairs({"left","right"}) do
+            local group=groups[side]
+            if group then
+                add("  %s pouch #%d cargo=%d",side,group.id,count(group.items))
+                for _,child in ipairs(sorted(group.items)) do
+                    local sec=group.items[child].sec
+                    if inventory_tetris_access.magazine(sec) and level.object_by_id(child) then
+                        local data,ready=inventory_tetris_access.load_data(child,sec)
+                        if not ready then warn("unbound stored magazine #%d",child)
+                        elseif data then add("    magazine #%d rounds=%d",child,#data.loaded) end
+                    end
+                end
+            end
+        end
+    end
+    local status=inventory_tetris_transfer.status()
+    add("BEGIN %s",status)
+    if store.blocked() then warn("unreadable registry preserved") end
+    local gui=ui_inventory and ui_inventory.GUI
+    local cc=gui and gui.CC and (gui.mode=="trade" and gui.CC.actor_trade_bag or gui.CC.actor_bag)
+    local grid=cc and cc.inventory_tetris_state
+    if grid and grid.live and grid.grid_issue then warn("incomplete actor grid (%s)",grid.grid_issue) end
+    local hip=inventory_tetris_equipment.hip_saved()
+    if hip then
+        add("hip #%d %s",hip.id,hip.sec)
+        if not inventory_tetris_transfer.busy() and not inventory_tetris_equipment.hip() then
+            warn("unverified hip pouch #%d",hip.id)
+        end
+    end
+    local worn=inventory_tetris_equipment.saved()
+    if worn then
+        for side,ref in pairs(worn.mounts) do
+            add("mount rig=#%d %s #%d %s",worn.id,side,ref.id,ref.sec)
+            if claims[ref.id] then warn("duplicate worn pouch #%d",ref.id) end
+            claims[ref.id]=worn.id
+            if not inventory_tetris_transfer.busy() and not inventory_tetris_equipment.mounted_object(side) then
+                warn("unverified worn pouch #%d",ref.id)
+            end
+        end
+    end
+    local routing=inventory_tetris_distribution.status()
+    if routing then add("%s",routing) end
+    for id,mark in store.routes() do
+        local mode=store.route(id,mark.sec)
+        if mode then add("loot destination #%d %s %s",id,mark.sec,mode)
+        else warn("changed loot destination #%d %s",id,mark.sec) end
+    end
+    local by_id={}
+    for id,r in store.records() do
+        by_id[id]=r
+        if boxes[r.box] then warn("shared locker #%d hosts #%d and #%d",r.box,boxes[r.box],id) end
+        boxes[r.box]=id
+    end
+    for _,id in ipairs(sorted(by_id)) do
+        local r=by_id[id]
+        n=n+1
+        local se=alife_object(id)
+        local box=level.object_by_id(r.box)
+        local owner=se and se.parent_id
+        if owner and boxes[owner] then parents[id]=boxes[owner] end
+        add("%s #%d %s parent=%s locker=#%d %s items=%d kg=%.3f pending=%d",r.kind,id,r.sec,
+            tostring(owner),r.box,box and "online" or "offline",r.count,r.weight,
+            count(r.awaiting)+count(r.forward)+count(r.arrivals))
+        for _,child in ipairs(sorted(r.awaiting or {})) do
+            add("  awaiting actor receipt #%d %s",child,r.awaiting[child])
+        end
+        for _,child in ipairs(sorted(r.forward or {})) do
+            local link=r.forward[child]
+            if link.public then
+                add("  pending #%d to loose %s #%d",child,link.public.kind,link.public.id)
+            else
+                add("  pending #%d to host #%d locker #%d",child,link.id,link.box)
+            end
+        end
+        for _,child in ipairs(sorted(r.arrivals or {})) do
+            local p=r.arrivals[child]
+            add("  expected #%d %s at=%s,%s",child,p.sec,tostring(p.x),tostring(p.y))
+        end
+        if not box then offline=offline+1 end
+        local verified=store.valid(r)
+        if store.conflict(id) then warn("isolated #%d (%s)",id,store.conflict(id))
+        elseif not se then warn("orphaned locker #%d, host #%d unavailable",r.box,id)
+        elseif not alife_object(r.box) then warn("missing locker #%d for host #%d",r.box,id)
+        elseif not verified then warn("changed host/locker identity #%d / #%d",id,r.box) end
+        if r.count~=count(r.items) then warn("manifest count mismatch #%d",id) end
+        if r.stationary then
+            for _,child in ipairs(sorted(r.outbound or {})) do
+                add("  awaiting release delivery #%d to #%d",child,r.outbound[child].dest)
+            end
+            local public=store.server_children(id)
+            add("release #%d phase=%s pack=#%d public=%s marked=%s return_pending=%s",id,
+                tostring(r.phase),r.pack,public and tostring(count(public)) or "unknown",
+                tostring(r.marked==true),tostring(r.return_pending==true))
+            local world=verified and store.host(r)
+            if world and not store.consistent(id,store.children(world)) then
+                warn("public stash #%d server/client mismatch",id)
+            end
+            -- After the shell is back it can be deployed again with a
+            -- different stamp while public cargo is still in flight.
+            if (r.phase~="cleanup" or r.count>0 or r.return_pending or (r.outbound and r.outbound[r.pack]))
+                and not store.original_pack(r) then warn("missing or changed released backpack #%d",r.pack) end
+            if r.phase=="live" and not r.items[r.pack] then warn("missing pack in release manifest #%d",id) end
+        end
+        inspect_rig(r)
+        local children=verified and store.server_children(r.box)
+        if verified and children==false then warn("server list unavailable #%d",r.box) end
+        local client=verified and box and box.iterate_inventory_box and store.children(box)
+        local total,measured=0,true
+        for _,child in ipairs(sorted(r.items)) do
+            local p=r.items[child]
+            if p.mount then
+                add("  %s mount #%d %s",p.mount,child,p.sec)
+                if r.kind~="rig" or not store.mount_matches(child,p.sec,p.mount_key) then
+                    warn("unverified stored pouch #%d",child)
+                end
+            end
+            local actual=alife_object(child)
+            local obj=client and client[child]
+            local parent=obj and obj:parent()
+            local owner_id=actual and actual.parent_id
+            add("  #%d %s at=%s,%s turn=%s server=%s client=%s",child,p.sec,tostring(p.x),tostring(p.y),
+                tostring(p.rotated==true),tostring(owner_id),client and (obj and "present" or "absent") or "offline")
+            if claims[child] then warn("duplicate #%d in #%d and #%d",child,claims[child],id) end
+            claims[child]=id
+            if not actual or actual:section_name()~=p.sec then warn("missing or replaced child #%d",child)
+            elseif owner_id~=r.box or (children and not children[child]) then warn("server owner mismatch #%d expected #%d",child,r.box) end
+            if client and (not obj or obj:section()~=p.sec or (parent and parent:id()~=r.box)) then
+                warn("client owner mismatch #%d expected #%d",child,r.box)
+            end
+            if obj then total=total+obj:weight() else measured=false end
+        end
+        for child in pairs(children or {}) do
+            if not r.items[child] then warn("unlisted server child #%d in #%d",child,r.box) end
+        end
+        for child in pairs(client or {}) do
+            if not r.items[child] then warn("unlisted client child #%d in #%d",child,r.box) end
+        end
+        if measured and client and math.abs(total-r.weight)>.001 then
+            warn("contents weight mismatch #%d measured=%.3f",id,total)
+        end
+        local obj=verified and not r.stationary and store.host(r)
+        if obj and math.abs(obj:weight()-r.base-r.weight)>.001 then warn("host weight mismatch #%d",id) end
+    end
+    for id,parent in pairs(parents) do
+        if claims[id]~=parent then warn("unlisted nested host #%d under #%d",id,parent) end
+        local visited={[id]=true}
+        while parent do
+            if visited[parent] then warn("container cycle at #%d",parent); break end
+            visited[parent]=true
+            parent=parents[parent]
+        end
+    end
+    for _,r in store.quarantined() do
+        lost=lost+1
+        inspect_rig(r)
+        warn("quarantined %s #%d locker=#%d last count=%d",r.sec,r.id,r.box,r.count)
+        if r.recovery_invalid then add("  recovery blocked by removed object #%d",r.recovery_invalid) end
+        for _,id in ipairs(sorted(r.items)) do
+            local se=alife_object(id)
+            add("  #%d %s server=%s",id,r.items[id].sec,tostring(se and se.parent_id))
+        end
+    end
+    add("END hosts=%d offline=%d quarantined=%d checks=%d",n,offline,lost,issues)
+    return lines,issues
+end
+
+function check_load()
+    local ok,lines,issues=pcall(report)
+    if not ok then
+        printf("[Inventory Tetris audit] Load scan incomplete (%s)",tostring(lines))
+    elseif issues>0 then
+        for _,line in ipairs(lines) do printf("[Inventory Tetris audit] %s",line) end
+        inventory_tetris_access.diagnostic("Storage check flagged items. See the X-Ray log.")
+    end
+end
+
+function log()
+    local ok,lines,issues=pcall(report)
+    if not ok then
+        printf("[Inventory Tetris audit] Incomplete (%s)",tostring(lines))
+        inventory_tetris_access.diagnostic("Storage report incomplete. See the X-Ray log.")
+        return
+    end
+    for _,line in ipairs(lines) do printf("[Inventory Tetris audit] %s",line) end
+    inventory_tetris_access.diagnostic(string.format("Storage report in X-Ray log. Checks flagged: %d",issues))
+    return issues
+end

@@ -1,0 +1,271 @@
+-- Two columns within GAMMA's player pane. The existing health display,
+-- stats, belt, quick bindings, picker, filters and equipment actions stay live.
+-- Coordinates are in the native 1024 x 768 UI space, relative to cont_equ.
+local theme=inventory_tetris_profiles
+-- Right edge of the player bag stays at x=606. Reallocate the same
+-- amount from the equipment rail, retaining the native filter strip.
+local function split(ratio)
+    local width=math.min(theme.field().storage_width,595-math.max(184,216*ratio))
+    local delta=width-352
+    local quick=146+math.floor(delta*4/9+.5)
+    local belt=330+delta-quick
+    return {width=width,delta=delta,equip=243-delta,quick=quick,belt=belt,
+        start=294-delta,belt_x=645-belt,qs=quick/146,bs=belt/184}
+end
+local function bounds(layout,v)
+    -- Round shared endpoints, never individual widths.
+    local function edge(x) return math.floor(x*layout.equip/243+.5) end
+    return edge(v[3]),v[4],edge(v[3]+v[5])-edge(v[3]),v[6]
+end
+local slots={
+    {12,"HEADGEAR",   0, 20,118,152},
+    { 7,"OUTFIT",   124, 20,119,152},
+    { 3,"PRIMARY",    0,195,243, 94},
+    { 2,"SECONDARY",  0,312,243, 94},
+    { 1,"MELEE",      0,429,128, 71},
+    { 5,"OPTICS",   134,429,109, 71},
+    { 6,"BOLT",       0,523, 39, 52},
+    { 4,"GRENADE",   43,523, 59, 52},
+    { 8,"PDA",      106,523, 37, 52},
+    { 9,"SCAN",     147,523, 43, 52},
+    {10,"LIGHT",    194,523, 49, 52}
+}
+local skin=inventory_tetris_skin
+local liners={[12]="helm",[7]="suit",[3]="long",[2]="long",[1]="tool",[5]="tool"}
+local function vec(x,y) return vector2():set(x,y) end
+local function box(w,x,y,width,height)
+    w:SetWndPos(vec(x,y))
+    w:SetWndSize(vec(width,height))
+end
+local function move(k,w,x,y,width,height)
+    if not w then return end
+    if not k.saved[w] then
+        local p=w:GetWndPos()
+        k.saved[w]={p.x,p.y,w:GetWidth(),w:GetHeight()}
+    end
+    box(w,x,y,width or w:GetWidth(),height or w:GetHeight())
+end
+
+-- Manual containers still own a CUIScrollView. Its cached content size
+-- can outlive a resize (the old quick bar extends across the belt).
+local function refresh_scroll(c)
+    if c and c.manual and c.disable_scroll and c.Scroll_Reinit then c:Scroll_Reinit(false) end
+end
+
+local function container(k,c,x,y,w,h)
+    move(k,c.prof,x,y,w,h)
+    if c.manual then move(k,c.st,0,0,w,h-1) end
+    move(k,c.scroll,0,0,w,h)
+    refresh_scroll(c)
+    move(k,c.drag_up,0,0,w,c.grid_size)
+    move(k,c.drag_down,0,h-c.grid_size,w,c.grid_size)
+end
+
+-- Draw under real windows, so the accents never cover gear or status bars.
+local function decorate(gui,s,l)
+    s.trim=s.trim or {}
+    local xml,n=nil,0
+    local function add(name,x,y,w,h)
+        n=n+1
+        local win=s.trim[n]
+        if not win then
+            if not xml then xml=CScriptXmlInit(); xml:ParseFile("inventory_tetris.xml") end
+            win=xml:InitStatic(name,gui.player_background)
+            s.trim[n]=win
+        end
+        win:Show(true)
+        box(win,x,y,w,h)
+        return win
+    end
+    local function material(name,x,y,w,h)
+        skin.apply(add("tile",x,y,w,h),name)
+    end
+    local function label(str,x,y,w)
+        local t=add("caption",x+4,y,w-5,17):TextControl()
+        local fits=(#str*7*theme.text_factor())*s.ratio<=w-5
+        t:SetFont(fits and theme.caption_font() or GetFontLetterica16Russian())
+        if t.SetVTextAlignment then t:SetVTextAlignment(1) end
+        t:SetTextColor(theme.color("text"))
+        t:SetText(str)
+    end
+
+    -- Leave the native portrait, faction overlay and stats above the
+    -- loadout alone. Each legend sits inside the lip of its own tray.
+    material("steel",0,153,664,586)
+    for i,v in ipairs(slots) do
+        local x,y,w,h=bounds(l,v)
+        x,y=16+x,157+y
+        material(liners[v[1]] or "small",x-1,y-18,w+2,h+19)
+        local tab=math.min(w,(#v[2]*7*theme.text_factor()+24)*s.ratio)
+        material(i%2==0 and "tab" or "tag",x,y-16,tab,16)
+        label(v[2],x,y-16,w)
+    end
+    material("short",l.start-2,159,l.quick,17)
+    label("QUICK ACCESS",l.start-2,159,l.quick)
+    for i=0,3 do material(i%2==0 and "small" or "pack",l.start-1+i*37*l.qs,179,34*l.qs,48) end
+    material("strap",l.belt_x-2,159,l.belt,17)
+    label("BELT",l.belt_x-2,159,110)
+    for i=0,4 do material(i%2==0 and "pack" or "small",l.belt_x-1+i*37*l.bs,179,33*l.bs,48) end
+end
+
+local function compatible(cc,gui)
+    local equ,belt,quick=gui.CC.actor_equ,gui.CC.actor_belt,gui.CC.actor_quick
+    if not (gui.player_background and gui.equ_dialog and gui.sort_dialog
+        and equ and belt and quick and equ.manual and belt.manual and quick.manual
+        and cc.prof and equ.prof and equ.cell and belt.cell and quick.cell
+        and gui.equ_dialog:GetWidth()==650 and cc.prof:GetWidth()==606 and cc.prof:GetHeight()==430
+        and gui.player_background:GetWidth()==664 and equ.prof:GetHeight()==307) then return false end
+    for _,c in ipairs({cc,equ,belt,quick}) do
+        if not (c.prof and c.scroll and c.st and c.grid_size) then return false end
+    end
+    for _,v in ipairs(slots) do
+        if not (equ.cell[v[1]] and equ.cell[v[1]].cell) then return false end
+    end
+    for i=1,5 do
+        if not (belt.cell[i] and belt.cell[i].cell) or (i<5 and not (quick.cell[i] and quick.cell[i].cell)) then return false end
+    end
+    return true
+end
+
+local function refit(ci)
+    if ci.ico then ci.ico:SetWndPos(vec(ci.cell:GetWidth()/2,ci.cell:GetHeight()/2)) end
+    if ci.shadow then ci.shadow:SetWndPos(vec(ci.cell:GetWidth()/2+1,ci.cell:GetHeight()/2+2)) end
+    if ci.owc_3d_on and ci.ID then
+        local obj=level.object_by_id(ci.ID)
+        if obj then ci:Update(obj) end
+    end
+end
+
+-- The native quick bar and belt can redraw their icons at the full XML
+-- size on an item change. Track only the last dimensions we actually set.
+local function compact(k,win,width,height,restore)
+    if not win then return end
+    local w,h=win:GetWidth(),win:GetHeight()
+    local last=k.scaled[win]
+    if last and math.abs(last.w-w)<.001 and math.abs(last.h-h)<.001 then
+        if restore then win:SetWndSize(vec(last.ow,last.oh)) end
+        return
+    end
+    k.scaled[win]=nil
+    if restore or w<=0 or h<=0 then return end
+    local scale=math.min((width-2)/w,(height-3)/h)
+    if scale<1 then
+        k.scaled[win]={ow=w,oh=h,w=w*scale,h=h*scale}
+        win:SetWndSize(vec(w*scale,h*scale))
+    end
+end
+
+local function slot(k,ci,x,y,w,h,small)
+    move(k,ci.cell,x,y,w,h)
+    move(k,ci.hl,x,y,w,h)
+    k.cells[ci]=small or false
+    refit(ci)
+end
+
+-- Keep the engine's slot alive for actions and callbacks. Only move
+-- known manual slot 13 while the replacement target is displayed.
+local function park_pack(gui,s)
+    local equ=gui.CC.actor_equ
+    local ids=gui.slot_cell and gui.slot_cell[13]
+    if gui.slot_cell and (not ids or ids[1]~=13) then return end
+    local ci=equ and equ.manual and equ.cell and equ.cell[13]
+    if not ci or not ci.cell then return end
+    s.pack_windows=s.pack_windows or {}
+    local function park(w)
+        if not w then return end
+        local pos=w:GetWndPos()
+        if not s.pack_windows[w] then s.pack_windows[w]={pos.x,pos.y} end
+        if pos.x~=-10000 then w:SetWndPos(vec(-10000,-10000)) end
+    end
+    park(ci.cell)
+    park(ci.hl)
+    park(gui.blocker_bkpk)
+end
+
+function refresh(cc,s)
+    park_pack(cc.owner,s)
+    local k=s.kit
+    if not k then return end
+    -- A manual slot can gain a condition bar after it was first drawn.
+    for ci,small in pairs(k.cells) do
+        if small then
+            local w,h=ci.cell:GetWidth(),ci.cell:GetHeight()
+            compact(k,ci.ico,w,h)
+            compact(k,ci.shadow,w,h)
+        end
+        if ci.bar and not k.saved[ci.bar] then
+            move(k,ci.bar,2,ci.cell:GetHeight()-3,ci.cell:GetWidth()-4,2)
+        end
+    end
+end
+
+-- Leave the native scrollers, trade offers and equipment in place. Account
+-- for all native columns, including temporarily hidden search results.
+function shared_width(cc,s)
+    local gui,f=cc.owner,theme.field()
+    local match=gui.mode=="loot" and f.match_loot_size or gui.mode=="trade" and f.match_trade_size
+    if not s.options.loadout or not (s.kit or match) then return end
+    local bag=gui.CC.actor_bag
+    if not s.kit and not (bag and compatible(bag,gui)) then return end
+    local cap
+    local function constrain(list)
+        if list and list.scroll and type(list.cols)=="number" and list.cols>0 and list.scroll:GetWidth()>0 then
+            local max_pitch=list.scroll:GetWidth()/(list.cols*s.ratio)
+            cap=math.min(cap or max_pitch,max_pitch)
+        end
+    end
+    if f.match_loot_size then constrain(gui.CC.npc_bag) end
+    if f.match_trade_size then constrain(gui.CC.npc_trade_bag) end
+    return match and split(s.ratio).width or nil,cap
+end
+
+function apply(cc,s)
+    local gui=cc.owner
+    if gui.mode~="inventory" or s.kit or not s.options.loadout or not compatible(cc,gui) then return end
+    local k={saved={},cells={},scaled={},width=cc.scroll:GetWidth()}
+    s.kit=k
+    local equ,belt,quick=gui.CC.actor_equ,gui.CC.actor_belt,gui.CC.actor_quick
+    local l=split(s.ratio)
+    decorate(gui,s,l)
+    container(k,equ,17,157,l.equip,579)
+    for _,v in ipairs(slots) do
+        local x,y,w,h=bounds(l,v)
+        slot(k,equ.cell[v[1]],x,y,w,h,l.delta>0)
+    end
+    move(k,gui.blocker_helm,bounds(l,slots[1]))
+    container(k,belt,l.belt_x,179,l.belt,49)
+    for i=1,5 do
+        local x=(i-1)*37*l.bs
+        slot(k,belt.cell[i],x,0,33*l.bs,48,true)
+        if gui.blocker_arty then move(k,gui.blocker_arty[i],x,0,33*l.bs,48) end
+    end
+    -- The optional belt scroller attaches its buttons to the root window.
+    move(k,gui.scroll_prev,966,158,15,17)
+    move(k,gui.scroll_next,987,158,15,17)
+    container(k,quick,l.start,179,l.quick,49)
+    for i=1,4 do slot(k,quick.cell[i],(i-1)*37*l.qs,0,34*l.qs,48,true) end
+    move(k,gui.sort_dialog,261-l.delta,236)
+    container(k,cc,254-l.delta,233,l.width,503)
+    refresh(cc,s)
+end
+
+function restore(cc,s)
+    for w,pos in pairs(s.pack_windows or {}) do w:SetWndPos(vec(pos[1],pos[2])) end
+    s.pack_windows=nil
+    local k=s.kit
+    if not k then return end
+    s.kit=nil
+    for _,w in ipairs(s.trim or {}) do w:Show(false) end
+    for w,pos in pairs(k.saved) do box(w,pos[1],pos[2],pos[3],pos[4]) end
+    local panels=cc.owner.CC
+    refresh_scroll(panels.actor_equ)
+    refresh_scroll(panels.actor_belt)
+    refresh_scroll(panels.actor_quick)
+    for ci,small in pairs(k.cells) do
+        if small then
+            compact(k,ci.ico,nil,nil,true)
+            compact(k,ci.shadow,nil,nil,true)
+        end
+        refit(ci)
+    end
+end

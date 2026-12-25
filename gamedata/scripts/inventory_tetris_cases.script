@@ -1,0 +1,376 @@
+-- Plan case operations without modifying either inventory. A stack is a
+-- group of real IDs with identical placement hints, never a new object.
+local layout=inventory_tetris_layout
+
+local access=inventory_tetris_access
+
+-- Section grouping is private to the configured case. Unknown item
+-- classes keep the strict key even if a filter is subsequently widened.
+local function state_key(policy,obj)
+    if policy and policy.stack_limit==1 then return end
+    local sec=obj:section()
+    if inventory_tetris_profiles.individual(sec) then return end
+    if SYS_GetParam(1,sec,"is_mag",false) then
+        if policy and policy.stack_by=="section" and policy.display=="magazine"
+            and access.load_data(obj:id(),sec) then return sec end
+        return
+    end
+    local class=SYS_GetParam(0,sec,"class") or ""
+    if class:sub(1,3)=="WP_" then return end
+    if policy and policy.stack_by=="section" and policy.display=="condition"
+        and SYS_GetParam(0,sec,"kind")=="i_part" then return sec end
+    if SYS_GetParam(1,sec,"dont_stack",false) then return end
+    local uses=IsItem and IsItem("multiuse",sec)
+    if uses and obj:get_remaining_uses()~=uses then return end
+    local util=rawget(_G,"utils_item")
+    local upgraded=util and util.has_upgrades
+    if SYS_GetParam(1,sec,"use_condition",false) and (not upgraded or upgraded(obj)) then return end
+    -- GAMMA identifies ammo quality by section (including _bad and
+    -- _verybad). A pack's float condition and fill are per-object data.
+    -- Keep both on the real IDs, outside the grouping key.
+    if inventory_tetris_profiles.loose_rounds(sec) then return "rounds/"..sec end
+    local count=0
+    if class=="AMMO" or class=="AMMO_S" then count=obj:ammo_get_count() end
+    return table.concat({sec,obj:condition(),count},"/")
+end
+
+-- A manual transfer keeps the source's protection. Mixing it with
+-- another lock state would make the stack's next toggle ambiguous.
+function stack_key(policy,obj)
+    local key=state_key(policy,obj)
+    if key and inventory_tetris_storage.pinned(obj:id()) then return key.."/locked" end
+    return key
+end
+
+-- Always count the verified objects. A total is a display value only.
+-- Capacity, weight, transfers and Shift-drag still operate on whole IDs.
+function rounds(it,items)
+    if not inventory_tetris_profiles.loose_rounds(it.sec) then return end
+    local total=0
+    for _,id in ipairs(it.ids) do
+        local obj=items[id]
+        if not obj or obj:section()~=it.sec then return end
+        total=total+obj:ammo_get_count()
+    end
+    return total
+end
+
+-- Ammunition Management limits actor cells by rounds. Private cases still
+-- plan in physical IDs. Never infer a cell limit from the engine box size.
+function ammo_limit(sec)
+    local cfg=rawget(_G,"amgt_config")
+    local def=cfg and type(cfg.ammo)=="function" and cfg.ammo(sec)
+    if def and type(def.loose)=="number" then return def.loose end
+end
+
+-- A manual top-up may move fewer packets than the source contains. Keep
+-- the fullest packets that fit, leaving the rest at the original anchor.
+-- Shift already selected one ID and must never substitute a different one.
+function top_up(it,dest)
+    local cap=ammo_limit(it.sec)
+    if not cap then return it end
+    local room,total=cap,0
+    for _,id in ipairs(dest.ids) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=it.sec then return end
+        room=room-obj:ammo_get_count()
+    end
+    if room<=0 then return end
+    local packets={}
+    for _,id in ipairs(it.ids) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=it.sec then return end
+        local n=obj:ammo_get_count()
+        if n<=0 then return end
+        total=total+n
+        packets[#packets+1]={id=id,n=n}
+    end
+    if total<=room then return it end
+    table.sort(packets,function(a,b)
+        if a.n==b.n then return a.id<b.id end
+        return a.n>b.n
+    end)
+    local ids={}
+    for _,p in ipairs(packets) do
+        if p.n<=room then ids[#ids+1]=p.id; room=room-p.n end
+    end
+    if #ids>0 then return {ids=ids,sec=it.sec,w=it.w,h=it.h} end
+end
+
+-- A deliberate actor-to-actor merge ends a previous "Split loose packet"
+-- only for the selected IDs. Never run the section-wide consolidate action.
+function rejoin(it,dest,items)
+    -- Check the children too. A changed lock or pending pickup invalidates
+    -- the gesture even if both representative IDs still match.
+    local head=items[dest.ids[1]]
+    local key=head and stack_key(nil,head)
+    if not key then return false end
+    for _,stack in ipairs({it,dest}) do
+        for _,id in ipairs(stack.ids) do
+            local obj=items[id]
+            if not obj or obj:section()~=it.sec or stack_key(nil,obj)~=key
+                or inventory_tetris_loot.requested(id) or inventory_tetris_transfer.collecting(id) then return false end
+        end
+    end
+    local store=rawget(_G,"amgt_store")
+    local split=store and store.separate
+    if type(split)~="table" or not ammo_limit(it.sec) then return true end
+    if store.enabled and not store.enabled() then return false end
+    for _,stack in ipairs({it,dest}) do
+        for _,id in ipairs(stack.ids) do
+            if split[id]==it.sec then split[id]=nil end
+        end
+    end
+    return true
+end
+
+-- One pass when opening an old auto-stacking case. Fill its existing
+-- positions in reading order, retaining the orientation of each target.
+-- Only placement hints change. Never split, combine or replace engine IDs.
+function combine_ammo(b,placements)
+    local policy=b.policy
+    if not policy or not policy.auto or policy.stack_limit<=1 then return false end
+    local groups={}
+    for _,it in ipairs(b.items) do
+        if it.rounds and not it.fixed and it.stack_key and policy.accepts(it.sec) then
+            local group=groups[it.stack_key] or {}
+            group[#group+1]=it
+            groups[it.stack_key]=group
+        end
+    end
+    local changed=false
+    for _,group in pairs(groups) do
+        table.sort(group,function(a,b)
+            if a.excess~=b.excess then return not a.excess end
+            if a.y~=b.y then return a.y<b.y end
+            return a.x<b.x
+        end)
+        local n=0
+        for _,it in ipairs(group) do
+            for _,id in ipairs(it.ids) do
+                local dest=group[1+math.floor(n/policy.stack_limit)]
+                n=n+1
+                local p=placements[id]
+                -- A recovered anchor can itself lack a valid saved hint.
+                -- Write that position too so the stack survives rebuilding.
+                if #group>1 and not dest.excess and (it~=dest or p.x~=dest.x or p.y~=dest.y
+                    or p.rotated~=dest.rotated) then
+                    p.x,p.y,p.rotated,p.manual=dest.x,dest.y,dest.rotated,true
+                    p.w,p.h=dest.w,dest.h
+                    changed=true
+                end
+            end
+        end
+    end
+    return changed
+end
+
+-- Rank only the clicked stack. The live object and Priler record are
+-- deliberately not retained by the window, transaction or saved game.
+local function entry(it,id,display)
+    local obj=level.object_by_id(id)
+    if not obj or obj:section()~=it.sec then return end
+    if display=="magazine" and it.mag then
+        local data=access.load_data(id,it.sec)
+        if not data then return end
+        local rounds=data.loaded
+        local n=#rounds
+        local next_round=rounds[n]
+        local mixed=false
+        for i=1,n-1 do
+            if rounds[i]~=next_round then mixed=true break end
+        end
+        local cap=SYS_GetParam(2,it.sec,"max_mag_size",0)
+        return {id=id,value=n,badge=n..(cap>0 and "/"..cap or ""),
+            mark=data.mark,ammo=next_round,mixed=mixed}
+    end
+    local condition=obj:condition()
+    return {id=id,value=condition,badge=string.format("%.0f%%",condition*100)}
+end
+
+-- Inspection follows the same read-only binder path as withdrawal
+-- details. A magazine being animated cannot supply a reliable count.
+function magazine_info(it,id)
+    if it.mag and not access.magazine_busy() then return entry(it,id,"magazine") end
+end
+
+function ranked(policy,it,shift)
+    local mode=shift and policy.withdraw_shift or policy.withdraw
+    local low=mode=="emptiest" or mode=="lowest_condition"
+    local rows={}
+    for _,id in ipairs(it.ids) do
+        local row=entry(it,id,policy.display)
+        if not row then return end
+        rows[#rows+1]=row
+    end
+    table.sort(rows,function(a,b)
+        if a.value==b.value or mode=="one" or mode=="stack" then return a.id<b.id end
+        if low then return a.value<b.value end
+        return a.value>b.value
+    end)
+    return rows
+end
+
+function withdrawal(policy,it,shift,pick)
+    if pick then
+        for _,id in ipairs(it.ids) do if id==pick then return {id} end end
+        return nil,"Selection changed."
+    end
+    if not policy then return it.ids end
+    local mode=shift and policy.withdraw_shift or policy.withdraw
+    if mode=="stack" or #it.ids==1 then return it.ids end
+    if mode=="one" then return {it.ids[1]} end
+    local rows=ranked(policy,it,shift)
+    if not rows then return nil,"Item data unavailable." end
+    return {rows[1].id},nil,rows[1]
+end
+
+local function compatible(target,it,key)
+    return key and not target.excess and target.stack_key==key and target.sec==it.sec
+        and target.w==it.w and target.h==it.h
+end
+
+-- Hit the actual cell under the pointer. The target owns the final anchor
+-- and rotation, even when the player grabbed the far end of a 2x1 box.
+-- Leave incompatible ammunition to the existing placement rules.
+function stack_target(b,it,cx,cy,where)
+    local g=layout.destination(b,where)
+    local target=g and g.cells[cy] and g.cells[cy][cx]
+    if not target or target==it or target.excess or target.sec~=it.sec
+        or target.w~=it.w or target.h~=it.h or target.ids[1]==it.ids[1]
+        or not inventory_tetris_profiles.stack_candidate(it.sec) then return end
+    local ci=target.ci
+    if ci and (ci.ID~=target.ids[1] or ci.section~=target.sec or not ci.container or ci.container.disable_stack) then return end
+    local obj=level.object_by_id(it.ids[1])
+    local other=level.object_by_id(target.ids[1])
+    if not obj or not other or obj:section()~=it.sec or other:section()~=it.sec then return end
+    local key=stack_key(b.policy,obj)
+    if key and key==stack_key(b.policy,other) then return target end
+end
+
+-- Internal drags keep coordinates unless explicitly dropped on a stack.
+-- Existing contents remain removable even after tightening a policy.
+function merge(policy,b,it,x,y,turned,n)
+    local target=b.cells[y] and b.cells[y][x]
+    if target and target~=it and target.x==x and target.y==y and target.rotated==turned
+        and compatible(target,it,it.stack_key) and (not policy or #target.ids+n<=policy.stack_limit) then
+        return target
+    end
+end
+
+local function scratch(b)
+    local g={cells={},cols=b.cols,rows=b.rows,map=b.map,capacity=b.capacity,used=b.used}
+    for y,row in pairs(b.cells) do
+        g.cells[y]={}
+        for x,it in pairs(row) do g.cells[y][x]=it end
+    end
+    return g
+end
+
+local function reserve(g,it,x,y,turned)
+    local width,height=layout.size(it,turned)
+    for j=y,y+height-1 do
+        local row=g.cells[j] or {}
+        for i=x,x+width-1 do row[i]=true end
+        g.cells[j]=row
+    end
+    g.used=g.used+width*height
+end
+
+-- Worn and stored pouches must agree on every physical object, including
+-- partial ammo packs and binder magazines with a missing LTX flag.
+function cargo_weight(policy,obj,id,sec)
+    if not obj or obj:section()~=sec then return nil,"Inventory changed." end
+    if policy.hip and access.load_data(id,sec) then return nil,"Magazines cannot go in a hip pouch." end
+    if not access.bound(id,sec) then return nil,"Magazine data unavailable." end
+    -- A loaded rig may have come back online at its empty weight.
+    local weight=policy.allow_rigs and inventory_tetris_storage.item_weight(obj) or obj:weight()
+    if not (weight>=0 and weight<math.huge) then return nil,"Invalid item weight." end
+    return weight
+end
+
+function within_limit(policy,kg)
+    return policy.max_weight==0 or kg<=policy.max_weight+.0001
+end
+
+-- First honor an explicit merge. Auto mode then tops up matching stacks.
+-- New stacks occupy the requested footprint first, then vacant rectangles.
+-- All extra rectangles are reserved on a private copy, including seams.
+function plan(policy,b,request,kg,items)
+    local x,y,turned=request.x,request.y,request.rotated
+    if not policy.accepts(request.sec) then return nil,"Item rejected by filter." end
+    local group,groups,seen={},{},{}
+    for _,id in ipairs(request.ids) do
+        local obj
+        if items then obj=items[id] else obj=level.object_by_id(id) end
+        if seen[id] then return nil,"Inventory changed." end
+        local weight,why=cargo_weight(policy,obj,id,request.sec)
+        if not weight then return nil,why end
+        seen[id]=true
+        if not request.already_inside then kg=kg+weight end
+        local key=stack_key(policy,obj)
+        local g=key and group[key]
+        if not g then
+            g={key=key,ids={}}
+            groups[#groups+1]=g
+            if key then group[key]=g end
+        end
+        g.ids[#g.ids+1]=id
+    end
+    if #groups==0 then return nil,"No items selected." end
+    if not request.already_inside and not within_limit(policy,kg) then return nil,"Weight limit exceeded." end
+
+    -- A closed target has no requested square. First fill eligible
+    -- stacks, even on a full grid. Manual policies always need room.
+    local target=not request.automatic and b.cells[y] and b.cells[y][x]
+    local free=not request.automatic and not target
+    if target then
+        if target.x~=x or target.y~=y or (target.rotated~=turned and not inventory_tetris_profiles.stack_candidate(request.sec))
+            or not compatible(target,request,groups[1].key) then return nil,"Occupied." end
+        if #target.ids>=policy.stack_limit then return nil,"Stack full." end
+    elseif free and not layout.fits(b,request,x,y,turned,false) then return nil,"No room here." end
+
+    local batch,temp={},nil
+    for _,g in ipairs(groups) do
+        local next_id=1
+        local function assign(col,row,rot,space)
+            local last=math.min(next_id+space-1,#g.ids)
+            for i=next_id,last do
+                batch[g.ids[i]]={sec=request.sec,w=request.w,h=request.h,x=col,y=row,
+                    rotated=rot,manual=true,rig=false,pocket=false}
+            end
+            next_id=last+1
+        end
+        local function top_up(other)
+            if compatible(other,request,g.key) then
+                assign(other.x,other.y,other.rotated,policy.stack_limit-#other.ids)
+            end
+        end
+        if target then top_up(target) end
+        if policy.auto and g.key then
+            for _,other in ipairs(b.items) do
+                if next_id>#g.ids then break end
+                if other~=target and not other.fixed then top_up(other) end
+            end
+        end
+        while next_id<=#g.ids do
+            local col,row,rot=x,y,turned
+            if not free then
+                temp=temp or scratch(b)
+                col,row=layout.vacancy(temp,request,rot,false)
+                if not col and request.auto_rotate~=false and request.w~=request.h then
+                    rot=not rot
+                    col,row=layout.vacancy(temp,request,rot,false)
+                end
+                if not col then return nil,"No room for full stack." end
+            end
+            free=false
+            assign(col,row,rot,g.key and policy.stack_limit or 1)
+            if next_id<=#g.ids or g~=groups[#groups] then
+                temp=temp or scratch(b)
+                reserve(temp,request,col,row,rot)
+            end
+        end
+    end
+    return batch
+end

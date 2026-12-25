@@ -1,0 +1,273 @@
+-- Slot 13 stays native. The board owns the worn pack's membership, a
+-- private inventory owns a stowed pack's real objects.
+local gear,layout=inventory_tetris_equipment,inventory_tetris_layout
+local storage,tx=inventory_tetris_storage,inventory_tetris_transfer
+local access=inventory_tetris_access
+local inventory=inventory_tetris_inventory
+local places,rebind
+local last,changed,calling
+
+function is_pack(sec)
+    return SYS_GetParam(2,sec,"slot",-1)==12
+end
+
+local function worn()
+    return db.actor:item_in_slot(13)
+end
+
+local function current_id()
+    local o=worn()
+    return o and o.id and o:id() or nil
+end
+
+function observe()
+    last,changed=current_id(),false
+end
+
+function switching(id)
+    return calling or (changed and last==id) or current_id()==id
+end
+
+function child_host(r)
+    return (r.kind=="rig" or r.kind=="case") and inventory_tetris_containers.kind(r.sec)==r.kind
+        and storage.host(r)~=nil
+end
+
+function allowed_child(r)
+    return child_host(r) and storage.intact(r,nil,true)
+end
+
+local function eligible(obj,exclude)
+    local id,sec=obj:id(),obj:section()
+    if id==exclude or gear.equipped(id) or is_pack(sec) or inventory_tetris_wrist.worn(id)
+        or inventory_tetris_ground.protected(sec) or not storage.storable(obj) then return false end
+    return true
+end
+
+-- In the field there is no UI cell list. Include new pickups from the
+-- physical ruck, but do not grant them a fabricated saved position.
+function contents(s,exclude)
+    local bag,stable=inventory.snapshot(places())
+    if not stable or (s and (s.partial or not inventory.current(s,bag,stable))) then return end
+    -- During streaming a worn shell can be in the ruck before its
+    -- lifetime stamp resolves. It must never become loose pack cargo.
+    local worn=gear.saved()
+    if gear.hip_saved() and not gear.hip() then return end
+    if worn then
+        if not bag[worn.id] or not gear.rig() then return end
+        for side,ref in pairs(worn.mounts) do
+            if not bag[ref.id] or not gear.mounted_object(side) then return end
+        end
+    end
+    local out={}
+    if s then
+        for _,it in ipairs(s.board.items) do
+            if not (layout.location(it) or it.excess) then
+                local cargo={}
+                layout.remember(cargo,it)
+                for id,p in pairs(cargo) do
+                    if eligible(bag[id],exclude) then out[id]=p end
+                end
+            end
+        end
+        return layout.snapshot(out)
+    end
+    local saved=places()
+    for id,obj in pairs(bag) do
+        if eligible(obj,exclude) then
+            local p=saved[id]
+            if not p or p.sec~=obj:section() then out[id]={sec=obj:section()}
+            elseif not layout.location(p) then out[id]=p end
+        end
+    end
+    return out
+end
+
+function cargo_allowed(obj)
+    local p=places()[obj:id()]
+    return eligible(obj) and not (p and p.sec==obj:section() and layout.location(p))
+end
+
+function restore(batch)
+    local saved=places()
+    for id,p in pairs(batch) do
+        local obj=level.object_by_id(id)
+        if inventory_tetris_inventory.loose(obj) and obj:section()==p.sec then
+            storage.item_weight(obj)
+            local current=saved[id]
+            if not (current and current.sec==p.sec and layout.location(current)) then
+                if p.w then saved[id]=p else saved[id]=nil end
+            end
+        end
+    end
+end
+
+local function validate(j,bag,packed)
+    local expected=j.old
+    if j.context and j.context.already_equipped then expected=j.new end
+    assert(current_id()==(expected and expected.id),"backpack changed")
+    for id,p in pairs(j.outgoing) do
+        assert(cargo_allowed(bag[id]) and not packed[id],"invalid pack contents")
+        local mb=access.magazine(p.sec)
+        assert(not mb or not mb.is_carried_mag(id),"pack magazine still in loadout")
+    end
+    for id,p in pairs(j.incoming) do
+        local child=storage.record(id)
+        -- Transfer preflight has already inspected this subtree.
+        assert(not bag[id] and not is_pack(p.sec) and (not child or child_host(child)),"invalid nested storage")
+    end
+end
+
+local function finish(j,outcome)
+    observe()
+    local saved=places()
+    if outcome=="commit" then
+        for id in pairs(j.outgoing) do saved[id]=nil end
+        if j.new then saved[j.new.id]=nil end
+        restore(j.incoming)
+    elseif outcome=="rollback" then
+        restore(j.outgoing)
+    end
+    rebind()
+end
+
+local function native(gui,fn,obj,bag)
+    calling=true
+    local success,result=pcall(fn,gui,obj,bag)
+    calling=nil
+    if not success then error(result) end
+    return result
+end
+
+local function switch(j,bag,undo)
+    local target,other=j.new,j.old
+    if undo then target,other=other,target end
+    local id=current_id()
+    if id==(target and target.id) then return not other or bag[other.id]~=nil end
+    if id and (not other or id~=other.id) then return false end
+    local flag=undo and "undo_requested" or "requested"
+    if j[flag] then return false end
+    local obj=storage.host(target or other)
+    if not obj or (target and not bag[target.id]) then return false end
+    j[flag]=true
+    local gui=ui_inventory and ui_inventory.GUI
+    if gui and gui:IsShown() and gui.it_pack_actions and not undo then
+        if target then
+            assert(gui:Cond_Equip(obj,"actor_bag"),"backpack no longer fits outfit")
+            native(gui,gui.it_pack_actions.equip,obj,"actor_bag")
+        else
+            native(gui,gui.it_pack_actions.remove,obj,"actor_equ")
+        end
+    elseif not target then db.actor:move_to_ruck(obj)
+    elseif id then db.actor:make_item_active(obj)
+    else db.actor:move_to_slot(obj,13) end
+    return false
+end
+
+local function change(gui,obj,equip)
+    if access.wait_for_magazine() then return false end
+    local cc=gui.CC and gui.CC.actor_bag
+    local s=cc and cc.inventory_tetris_state
+    local old=worn()
+    if inventory_tetris_containers.opened() then access.notice("Close the container before changing backpacks.") return false end
+    if tx.busy() or storage.releasing(obj:id()) or (old and storage.releasing(old:id()))
+        or not (s and s.live and s.board) or s.partial or s.dirty or cc.sorter or cc.deferred
+        or gui.update_info or gui.tg_info or gui.mode=="trade" then
+        access.notice("Wait for All in inventory or loot to change backpacks.")
+        return false
+    end
+    if inventory.initializing(gui) or (not old and not inventory.current(s,inventory.snapshot())) then
+        s.dirty=true
+        access.notice("Inventory changed. Wait for the refresh.")
+        return false
+    end
+    if equip and (not s.members[obj:id()] or not gui:Cond_Equip(obj,"actor_bag")) then return false end
+    if not equip and (not old or old:id()~=obj:id()) then return false end
+    local new=equip and obj or nil
+    local items={}
+    if old then
+        items=contents(s,obj:id())
+        if not items then
+            s.dirty=true
+            access.notice("Inventory changed. Wait for the refresh.")
+            return false
+        end
+    end
+    if not next(items) and not (new and storage.record(new:id())) then
+        local result=native(gui,equip and gui.it_pack_actions.equip or gui.it_pack_actions.remove,
+            obj,equip and "actor_bag" or "actor_equ")
+        observe()
+        return result
+    end
+    local ok,reason=tx.exchange("pack",old,new,items)
+    if not ok then access.notice(reason); return false end
+    s.review,s.syncing=nil,true
+    inventory_tetris_view.end_review(s)
+    access.notice("Transferring backpack contents...")
+    return true
+end
+
+-- Slot target, double click and context menu all reach these actions.
+function attach(gui)
+    if gui.it_pack_actions or not (gui.Action_Equip and gui.Action_UnEquip) then return end
+    local base={equip=gui.Action_Equip,remove=gui.Action_UnEquip}
+    gui.it_pack_actions=base
+    local function wrap(fn,equip)
+        return function(self,obj,bag,...)
+            local o=obj
+            if type(o)=="number" then o=level.object_by_id(o) end
+            if not calling and access.active() and o and is_pack(o:section()) then
+                return change(self,o,equip)
+            end
+            return fn(self,obj,bag,...)
+        end
+    end
+    gui.Action_Equip=wrap(base.equip,true)
+    gui.Action_UnEquip=wrap(base.remove,false)
+    local drop=gui.Action_Drop
+    if drop then
+        gui.Action_Drop=function(self,obj,...)
+            local id=type(obj)=="number" and obj or obj and obj:id()
+            if access.active() and id and id==current_id() then
+                access.notice("Remove the pack first or use Quick Release.")
+                return
+            end
+            return drop(self,obj,...)
+        end
+    end
+end
+
+-- Native slot drag and forced outfit changes can bypass Action_Equip.
+-- Coalesce the ruck and slot events before inspecting the final slot.
+function check()
+    if not changed or tx.busy() or access.magazine_busy() then return end
+    local previous=last
+    observe()
+    if previous==last or not access.active() then return end
+    local old=previous and level.object_by_id(previous)
+    local new=worn()
+    local items={}
+    if old then
+        items=contents(nil,last)
+        if not items then last,changed=previous,true return end
+    end
+    if not next(items) and not (new and storage.record(last)) then return end
+    local ok,reason=tx.exchange("pack",old,new,items,{already_equipped=true})
+    if not ok then access.notice(reason) end
+end
+
+function start(get,bind)
+    places,rebind=get,bind
+    tx.register("pack",{slot=13,accept_child=allowed_child,validate=validate,before_store=function() end,
+        switch=switch,confirm=function(j) return current_id()==(j.new and j.new.id) end,finish=finish})
+    local function event(obj)
+        if obj and is_pack(obj:section()) and not calling and not tx.busy() then changed=true end
+    end
+    RegisterScriptCallback("actor_item_to_ruck",event)
+    RegisterScriptCallback("actor_item_to_slot",event)
+    RegisterScriptCallback("actor_on_first_update",observe)
+    RegisterScriptCallback("actor_on_update",check)
+    RegisterScriptCallback("ActorMenu_on_item_before_move",function(flags,npc,obj)
+        if access.active() and obj and obj:id()==current_id() then flags.ret_value=false end
+    end)
+end

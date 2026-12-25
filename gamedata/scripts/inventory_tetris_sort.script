@@ -1,0 +1,137 @@
+-- Smart sorting only permutes positions inside one verified grid. No
+-- changes to the live board until every stack has a legal destination.
+local layout=inventory_tetris_layout
+
+local function reserve(g,it,x,y,r)
+    if not layout.fits(g,it,x,y,r,false) then return false end
+    local w,h=layout.size(it,r)
+    for j=y,y+h-1 do
+        local row=g.cells[j] or {}
+        g.cells[j]=row
+        for i=x,x+w-1 do row[i]=it end
+    end
+    return true
+end
+
+local function scratch(grid,anchors)
+    local g={cols=grid.cols,rows=grid.rows,map=grid.map,single=grid.single,
+        no_containers=grid.no_containers,cells={}}
+    for _,it in ipairs(anchors) do
+        if not reserve(g,it,it.x,it.y,it.rotated) then return end
+    end
+    g.skip_mounts=grid.profile and grid.profile.options and not grid.profile.options.allow_smart_sort
+    return g
+end
+
+local function compare(order)
+    return function(a,b)
+        for _,k in ipairs(order) do
+            if a[k]~=b[k] then
+                if k=="size" or k=="count" then return a[k]>b[k] end
+                return a[k]<b[k]
+            end
+        end
+        return a.id<b.id
+    end
+end
+
+-- While filling a scratch grid cells only become busier. The next
+-- identical footprint can resume where the previous search ended.
+local function vacancy(g,e,starts,rotate)
+    local it=e.item
+    for pos=starts[e.shape] or 0,g.cols*g.rows-1 do
+        local x,y=pos%g.cols+1,math.floor(pos/g.cols)+1
+        local turn=not rotate and it.rotated or false
+        if reserve(g,it,x,y,turn) then
+            starts[e.shape]=pos+1
+            return {x=x,y=y,w=layout.size(it,turn)}
+        elseif rotate and it.w~=it.h and reserve(g,it,x,y,true) then
+            starts[e.shape]=pos+1
+            return {x=x,y=y,w=it.h}
+        end
+    end
+end
+
+local function pack(grid,anchors,entries,rotate,original)
+    local g=scratch(grid,anchors)
+    if not g then return end
+    local bins,starts={},{}
+    for _,e in ipairs(entries) do
+        local it,slot=e.item
+        if original then
+            slot={x=it.x,y=it.y,w=layout.size(it,it.rotated)}
+        else
+            slot=vacancy(g,e,starts,rotate)
+            if not slot then return end
+        end
+        local bin=bins[e.shape] or {}
+        bins[e.shape]=bin
+        bin[#bin+1]=slot
+    end
+    return bins
+end
+
+function plan(board,where,cfg,category,sec,protected,count)
+    if #board.excess>0 then return end
+    local grid=layout.destination(board,where)
+    local priority=cfg.priority[sec] or cfg.priority[category]
+    local anchors,entries,ranks,ids={},{},{},{}
+    for _,it in ipairs(board.items) do
+        if layout.location(it)==where then
+            if it.excess or not it.x or not it.y or #it.ids==0 then return end
+            local first=it.ids[1]
+            for _,id in ipairs(it.ids) do
+                if ids[id] then return end
+                first,ids[id]=math.min(id,first),true
+            end
+            local skip=grid.profile and grid.profile.options and not grid.profile.options.allow_smart_sort
+            if it.fixed or (skip and grid.map[it.y][it.x].side) or (protected and protected(it)) then
+                anchors[#anchors+1]=it
+            else
+                local w,h=layout.size(it,it.rotated)
+                if cfg.auto_rotate and w>h then w,h=h,w end
+                ranks[it.sec]=ranks[it.sec] or priority(it)
+                entries[#entries+1]={item=it,id=first,shape=grid.profile and grid.profile.mounts and it.sec.."/"..(w*512+h) or w*512+h,section=it.sec,
+                    size=w*h,priority=ranks[it.sec],count=it.rounds or (count and count(it)) or #it.ids}
+            end
+        end
+    end
+    if #entries+#anchors~=grid.count then return end
+    local less=compare(cfg.order)
+    table.sort(entries,less)
+    local bins=pack(grid,anchors,entries,cfg.auto_rotate)
+    if not bins then
+        -- Try bulky items first. Even a completely interlocked layout
+        -- permits reordering equal footprints in the original slots.
+        table.sort(entries,function(a,b)
+            if a.size~=b.size then return a.size>b.size end
+            return less(a,b)
+        end)
+        bins=pack(grid,anchors,entries,cfg.auto_rotate) or pack(grid,anchors,entries,cfg.auto_rotate,true)
+        if not bins then return end
+        table.sort(entries,less)
+    end
+    for _,bin in pairs(bins) do
+        table.sort(bin,function(a,b) return a.y>b.y or (a.y==b.y and a.x>b.x) end)
+    end
+    local final=scratch(grid,anchors)
+    if not final then return end
+    local moves={}
+    for _,e in ipairs(entries) do
+        local it,slot=e.item,table.remove(bins[e.shape])
+        local r=it.rotated
+        if it.w~=it.h then r=slot.w~=it.w end
+        if not reserve(final,it,slot.x,slot.y,r) then return end
+        if it.x~=slot.x or it.y~=slot.y or it.rotated~=r then
+            moves[#moves+1]={item=it,x=slot.x,y=slot.y,rotated=r}
+        end
+    end
+    return {grid=grid,cells=final.cells,moves=moves}
+end
+
+function apply(result)
+    for _,m in ipairs(result.moves) do
+        m.item.x,m.item.y,m.item.rotated=m.x,m.y,m.rotated
+    end
+    result.grid.cells=result.cells
+end

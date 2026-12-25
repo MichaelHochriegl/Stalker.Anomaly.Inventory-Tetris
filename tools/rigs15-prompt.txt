@@ -1,0 +1,14 @@
+Create one original game inventory sprite atlas. Landscape wide image, 5 equal columns x 2 rows, exactly TEN different vintage, worn Eastern European chest rigs and webbing harnesses. Isolated cutouts on a completely TRANSPARENT background. Each object sits completely inside its own equal-size tile separated by generous completely empty transparent gaps, nothing touches, no frames or grid lines. Front view airborne, photorealistic 3D orthographic inventory renders. All straps form visible empty loops above each rig, no people, torso or mannequin. Realistic softly lit rugged canvas, weathering and edge wear, stitched seams, flap pockets, contrast, soft highlights on old metal clips and buckles. Strong readable silhouettes even at thumbnail size, restrained muddy natural colours, directional upper-left lighting.
+Top row, left to right:
+1. Cut-down satchel, patched tobacco brown old canvas bag with one squat square front flap and short single diagonal shoulder strap.
+2. Marsh straps, extremely narrow and tall dark moss green harness with only two narrow tall vertical side-by-side pouches, thin long shoulder straps.
+3. Issue chest panel, khaki military webbing panel with three short rectangular flap pockets across the chest and two shoulder straps.
+4. Hunter's belt, curved worn reddish brown leather belt with two small horizontal leather pockets, cartridge loops and metal buckle, no shoulder straps.
+5. Twin drum sling, two bulky round olive canvas circular drum magazine bags side by side suspended on long khaki straps.
+Bottom row left to right:
+1. Old faded green Type 56 canvas chest rig with three long center pouches and short pockets on both sides, light wooden toggles.
+2. Faded grey-green woodland camouflaged scout webbing harness with long thin outer pockets, short central pockets and center gap.
+3. Field Mk II, heavy tan chest rig, a prominent large square central flap pouch with a dark strap, little side pockets and wide padded suspenders.
+4. Gunner's harness, dark forest green, long tall vertical flap pockets across the front, sturdy double shoulder straps.
+5. Assault Mk II, wide heavy muted gray-black nylon modern tactical vest covered in short, evenly spaced double rows of magazine pouches around zipper, broad shoulders.
+Layout is critical. Full objects including loops, generous padding on every side of each, NO text numbers badges logos writing, no weapons, no loose objects, no floor or drop shadows.

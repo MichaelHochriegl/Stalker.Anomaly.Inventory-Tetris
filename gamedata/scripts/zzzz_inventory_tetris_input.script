@@ -1,0 +1,23 @@
+-- These mods register the function itself during on_game_start. Guard the
+-- physical key before registration so callback order cannot arm a delayed
+-- reload. Never unregister their handlers or change the player's bindings.
+local function protect(module,name)
+    local base=module and module[name]
+    if type(base)~="function" then return end
+    module[name]=function(key,bind,dis,flags,...)
+        if key==DIK_keys.DIK_R and inventory_tetris.consume_rotation(key,flags) then return end
+        return base(key,bind,dis,flags,...)
+    end
+end
+protect(rawget(_G,"ammo_check_onekey_mcm"),"on_before_key_press")
+protect(rawget(_G,"magazines"),"on_key_press")
+
+function on_game_start()
+    RegisterScriptCallback("on_before_key_press",inventory_tetris_wheel.quick_use)
+    RegisterScriptCallback("on_before_key_press",function(key,bind,dis,flags)
+        if key==DIK_keys.DIK_R then inventory_tetris.consume_rotation(key,flags) end
+    end)
+    RegisterScriptCallback("on_key_release",function(key)
+        if key==DIK_keys.DIK_R then inventory_tetris.release_rotation() end
+    end)
+end

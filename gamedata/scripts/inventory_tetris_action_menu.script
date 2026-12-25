@@ -1,0 +1,171 @@
+-- Use Anomaly's property widget (including the active UI skin and any
+-- menu overhaul). Never replace the inventory's item_props or its owner.
+local commands=inventory_tetris_actions
+local page=8
+local previous,next_page,back=-1,-2,0
+
+class "UIInventoryTetrisActions" (utils_ui.UICellProperties)
+
+function UIInventoryTetrisActions:__init() super()
+end
+
+local function caption(r)
+    local text=r.text
+    if #text>60 then text=text:sub(1,57).."..." end
+    local hint=r.blocked or r.hint
+    if hint and hint~="" then text=text.."    "..hint end
+    return text
+end
+
+function UIInventoryTetrisActions:highlight_row()
+    local list=self.list_box
+    if list.SetSelectedIndex then
+        self.selecting=true
+        list:SetSelectedIndex(self.index-self.first)
+        self.selecting=nil
+    end
+end
+
+function UIInventoryTetrisActions:paint(opening)
+    local actions,names,params={},{},{}
+    local function add(index,text)
+        -- Context Menu Overhaul expects the first parameter to be an object ID.
+        local i=#names+1
+        actions[i],names[i],params[i]="IT_Choose",text,{self.subject.id,index}
+    end
+    local n=#self.rows
+    self.first=1+math.floor((self.index-1)/page)*page
+    for i=self.first,math.min(self.first+page-1,n) do add(i,caption(self.rows[i])) end
+    if self.first>1 then add(previous,"< Previous page") end
+    if self.first+page<=n then add(next_page,"Next page >") end
+    if self.subject.page and self.subject.action~="send" then add(back,"< Back") end
+    if self.message then add(false,self.message) end
+
+    if opening then
+        self:Reset(nil,actions,names,params)
+    else
+        -- Reset calls ShowDialog. Refill an already open list in place,
+        -- retaining its anchor and keeping growing pages on screen.
+        self.W,self.H=0,0
+        self:FillList(actions,names,params)
+        local pos=self.form:GetWndPos()
+        self.form:SetWndPos(vector2():set(math.max(0,math.min(pos.x,1024-self.form:GetWidth())),
+            math.max(0,math.min(pos.y,768-self.form:GetHeight()))))
+    end
+    for i=0,self.list_box:GetSize()-1 do
+        local item=self.list_box:GetItemByIndex(i)
+        local row=item and item.params and self.rows[item.params[2]]
+        if row and row.tint then item.textControl:SetTextColor(row.tint) end
+    end
+    self:highlight_row()
+end
+
+function UIInventoryTetrisActions:status(msg)
+    if self.message~=msg and msg~=self.rows[self.index].blocked then
+        self.message=msg
+        self:paint()
+    end
+end
+
+function UIInventoryTetrisActions:move(by)
+    if not self.subject or self.subject.wait then return end
+    local n=#self.rows
+    if math.abs(by)==page then
+        local start=self.first+by
+        self.index=start>n and 1 or start<1 and 1+page*math.floor((n-1)/page) or start
+    else self.index=1+(self.index-1+by)%n end
+    if self.index<self.first or self.index>=self.first+page then self:paint()
+    else self:highlight_row() end
+end
+
+-- Don't remove a list item from inside its own click callback. The inventory
+-- update consumes one choice, after checking the original board and owner.
+function UIInventoryTetrisActions:OnListItemDbClicked()
+    if not self.subject or self.pending or self.selecting then return end
+    local item=self.list_box:GetSelectedItem()
+    local p=item and item.params
+    if p and p[1]==self.subject.id and p[2] then self.pending=p[2] end
+end
+
+function UIInventoryTetrisActions:commit()
+    local i=self.pending
+    self.pending=nil
+    if i==previous then self:move(-page)
+    elseif i==next_page then self:move(page)
+    elseif i==back then self:leave()
+    else self:choose(i) end
+end
+
+function UIInventoryTetrisActions:choose(i)
+    if not self.subject or not self.rows[i] or self.subject.wait then return end
+    self.index=i
+    commands.select_row(self.cc,self.state,self.subject,self.rows[i])
+end
+
+function UIInventoryTetrisActions:leave()
+    if self.subject then commands.select_row(self.cc,self.state,self.subject,{cmd="back"}) end
+end
+
+function UIInventoryTetrisActions:close()
+    local s=self.state
+    if not s then return end
+    s.command_dialog=nil
+    self.cc,self.state,self.rows,self.subject=nil,nil,nil,nil
+    self.message,self.pending,self.selecting=nil,nil,nil
+    if self:IsShown() then self:HideDialog() end
+end
+
+function UIInventoryTetrisActions:OnHide()
+    if self.state then commands.cancel(self.state) end
+end
+
+function UIInventoryTetrisActions:OnKeyboard(k,event)
+    local s=self.state
+    if not s then return true end
+    local f=s.controls
+    local down=event==ui_events.WINDOW_KEY_PRESSED
+    local released=event==ui_events.WINDOW_KEY_RELEASED
+    local nav=f.menu_navigation
+    if released then
+        inventory_tetris_shortcuts.modifier(s,k,event)
+        if k==s.command_down then s.command_down=nil end
+        self.held[k]=nil
+    end
+    if k~=0 and (k==DIK_keys.DIK_ESCAPE or k==f.key_open or (nav and
+        (k==200 or k==208 or k==203 or k==205 or k==f.key_previous or k==f.key_next))) then
+        if down and not self.held[k] and k~=s.command_down then
+            if self.pending and k~=DIK_keys.DIK_ESCAPE and k~=203 then return true end
+            self.pending=nil
+            self.held[k]=true
+            local cmd=self.rows[self.index].cmd
+            if k==DIK_keys.DIK_ESCAPE or k==203 then self:leave()
+            elseif k==200 then self:move(-1)
+            elseif k==208 then self:move(1)
+            elseif k==f.key_previous then self:move(-page)
+            elseif k==f.key_next then self:move(page)
+            elseif k==f.key_open or cmd=="send" or cmd=="route" then self:choose(self.index) end
+            if not self.state then s.cancelled_key=k end
+        end
+        return true
+    end
+    if down and (k==DIK_keys.MOUSE_2 or (k==DIK_keys.MOUSE_1 and not self.form:IsCursorOverWindow())) then
+        commands.cancel(s)
+        s.cancelled_key=k
+        return true
+    end
+    CUIScriptWnd.OnKeyboard(self,k,event)
+    return true
+end
+
+function show(cc,s,t,rows)
+    local gui=cc.owner
+    local d=gui.it_action_menu or UIInventoryTetrisActions()
+    gui.it_action_menu=d
+    local opening=not d.state
+    if opening then
+        d.held={}
+        d.cc,d.state,d.subject,s.command_dialog=cc,s,t,d
+    end
+    d.index,d.rows,d.message=1,rows,nil
+    d:paint(opening)
+end

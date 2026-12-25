@@ -1,0 +1,83 @@
+; Restart after editing. Only new private corpse loot and newly marked
+; random world stashes qualify. These switches do not affect starting rigs.
+[settings]
+corpses = true
+marked_stashes = true
+; Write decisions and rejected settings to the X-Ray log only.
+logging = false
+
+; Chance per 10,000 eligible sources, then percentages given a hit
+; 0 disables a source, 10000 always succeeds. The three grades must total 100.
+; No extra rolls for additional models, missing items or rejected sources.
+; A shared roll reserves these chances first. If a pair totals over 10000,
+; only the backpack bonus for that source is disabled.
+;               chance, starter, regular, specialist
+[rates]
+novice       =    2, 100,  0,  0
+trainee      =    3, 100,  0,  0
+experienced  =    4,  75, 25,  0
+professional =    5,  55, 45,  0
+veteran      =    8,  25, 70,  5
+expert       =   10,  10, 80, 10
+master       =   15,   0, 80, 20
+legend       =   20,   0, 65, 35
+stash_common =   25,  25, 75,  0
+stash_rare   =  100,   0, 80, 20
+
+[aliases]
+army_npc = army
+greh_npc = greh
+
+; Each row is a relative weight for each model in the header, in order.
+; Whole numbers only. Zero excludes that model. A missing or all-zero row
+; skips that faction for this grade. Use the same keys as starting_rigs.ltx.
+; Only it_rig_ sections with a layout and a system item definition qualify.
+; Add any new rig to the death_generic keep list to prevent skill copies.
+; Do not infer the stash pool from the NPC who disclosed its location.
+[starter]
+models   = it_rig_hunter, it_rig_cutaway, it_rig_marsh, it_rig_issue
+stalker  = 100,   0,   0,   0
+bandit   =   0, 100,   0,   0
+renegade =   0,   0, 100,   0
+csky     =   0,   0, 100,   0
+ecolog   = 100,   0,   0,   0
+freedom  =   0,   0, 100,   0
+dolg     =   0,   0,   0, 100
+army     =   0,   0,   0, 100
+killer   =   0,   0,   0, 100
+monolith =   0,   0,   0, 100
+greh     =   0, 100,   0,   0
+isg      =   0,   0,   0, 100
+stash    =  25,  25,  25,  25
+
+[regular]
+models   = it_rig_drum, it_rig_type56, it_rig_patrol, it_rig_scout
+stalker  = 15, 25, 15, 45
+bandit   = 55, 35,  0, 10
+renegade = 45, 40,  0, 15
+csky     =  0, 25, 25, 50
+ecolog   =  0,  0, 20, 80
+freedom  = 10, 30, 20, 40
+dolg     =  0, 35, 65,  0
+army     =  0, 25, 75,  0
+killer   =  0,  0, 45, 55
+monolith =  0, 35, 55, 10
+greh     = 30, 50,  0, 20
+isg      =  0,  0, 40, 60
+stash    = 15, 30, 30, 25
+
+[specialist]
+models   = it_rig_field_mk2, it_rig_smersh, it_rig_gunner, it_rig_assault_mk2
+stalker  = 60, 30, 10,  0
+bandit   = 25, 45, 30,  0
+renegade = 30, 50, 20,  0
+csky     = 55, 35,  0, 10
+ecolog   = 85, 15,  0,  0
+freedom  = 45, 25, 15, 15
+dolg     =  0, 45, 40, 15
+army     =  0, 60, 30, 10
+killer   = 25, 10, 15, 50
+monolith =  0, 20, 35, 45
+greh     = 25, 45, 30,  0
+isg      = 20,  0, 15, 65
+stash    = 30, 30, 25, 15
