@@ -1,4 +1,4 @@
-# Inventory Tetris
+# Inventory Tetris v1.0.0-dev.007
 
 Inventory Tetris turns your inventory in **S.T.A.L.K.E.R. Anomaly** into a grid of compartments. Your rig, pockets, hip pouch and backpack each have their own layout. Where you pack supplies affects what you can reach in a fight. Rigs and backpacks keep their contents when you swap them or leave them in a stash.
 
@@ -24,6 +24,8 @@ These integrations are optional. The standard GAMMA profile already includes all
 ## Install with Mod Organizer 2
 
 Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile. Before upgrading Inventory Tetris, check the release notes for save compatibility and make a separate save.
+
+**Original inventory icons restored.** All 42 custom items use their original inventory artwork. Dropped gear keeps the weathered models and fitted straps from dev.006. No extra model pack is required. Saves from v1.0.0-beta.1 and dev.001 through dev.006 can continue. Item footprints, contents and save formats are unchanged.
 
 1. Close the game. Download the `Inventory-Tetris-vX.Y.Z.zip` asset from the release and select it in MO2’s archive installer. The **Source code** downloads are for development.
 2. Install it as a separate mod with `gamedata` at the top level. Enable only one version of Inventory Tetris and leave Pack-Grid disabled.
