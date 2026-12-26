@@ -129,24 +129,32 @@ function loose_rounds(sec)
     return types.ammo(sec) and not (IsItem and IsItem("grenade_ammo",sec))
 end
 
--- A rule change can expand a full grid or a locker. Never change this
--- choice underneath a character, even before the first inventory open.
+-- Only add missing faction rules to older restricted saves. Removing a
+-- saved exception could expand a full grid or locker. Keep explicit false
+-- for patches so a later LTX change cannot undo an opt-out.
 local stacking,exceptions
+local faction_patches={"army_patch","bandit_patch","csky_patch","dolg_patch","ecolog_patch","freedom_patch",
+    "greh_patch","isg_patch","killer_patch","monolith_patch","renegade_patch","stalker_patch"}
+local function copy_exceptions(source)
+    local copy={}
+    for sec,v in pairs(source) do if v==true then copy[sec]=true end end
+    for _,sec in ipairs(faction_patches) do
+        local enabled=source[sec]
+        if enabled==nil then enabled=stacking.exceptions[sec] end
+        copy[sec]=enabled==true
+    end
+    return copy
+end
 function load_stacking(data)
     local saved=data and data.inventory_tetris_stacking
     if saved~=nil or data and (data.inventory_tetris or data.inventory_tetris_storage) then
-        exceptions=type(saved)=="table" and saved or nil
+        exceptions=type(saved)=="table" and copy_exceptions(saved) or nil
     else
         exceptions=stacking.restrict_stacks and stacking.exceptions or nil
     end
 end
 function save_stacking(data)
-    data.inventory_tetris_stacking=false
-    if exceptions then
-        local copy={}
-        for sec,v in pairs(exceptions) do if v==true then copy[sec]=true end end
-        data.inventory_tetris_stacking=copy
-    end
+    data.inventory_tetris_stacking=exceptions and copy_exceptions(exceptions) or false
 end
 function exception(sec)
     if not exceptions or exceptions[sec]~=true then return false end
@@ -840,7 +848,11 @@ local function interaction(ini)
     stacking.exceptions=ini:section_exist("stack_exceptions") and read(ini,"stack_exceptions",function(v)
         check(v=="true" or v=="false","expected true or false")
         return v=="true"
-    end) or {matches=true,box_matches=true}
+    end)
+    if not stacking.exceptions then
+        stacking.exceptions={matches=true,box_matches=true}
+        for _,sec in ipairs(faction_patches) do stacking.exceptions[sec]=true end
+    end
     load_stacking()
     returns=settings(ini,"magazine_return",{prefer_vacated_cells=true,allow_rotation=true,
         drop_if_full=true})

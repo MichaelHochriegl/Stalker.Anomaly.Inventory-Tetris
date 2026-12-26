@@ -3218,7 +3218,8 @@ local function backpack_tests()
         elseif automatic=="stacking" then
             for i,sec in ipairs({"it_case_parts","part","part","part","it_case_magazine","mag",
                 "matches","matches","box_matches","box_matches","box_matches","box_matches",
-                "ammo_9x18_fmj","ammo_9x18_fmj","ammo_9x18_fmj","it_case_ammo","it_case_hip"}) do
+                "ammo_9x18_fmj","ammo_9x18_fmj","ammo_9x18_fmj","it_case_ammo","it_case_hip",
+                "bandit_patch","bandit_patch","stalker_patch","stalker_patch"}) do
                 ruck[#ruck+1]=obj(813+i,sec,.2)
             end
         elseif automatic=="sizes" then

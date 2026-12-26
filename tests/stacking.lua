@@ -35,10 +35,14 @@ return function(t)
     objs[827].condition=function()return .985 end
     ui.stack,ui.priler_stacking=true,true
     assert(profiles.individual("medkit") and profiles.individual("part"))
+    for id=831,834 do t.actor:transfer_item(objs[id],t.stash) end
+    t.world:flush()
     t.loot(t.stash)
     local src=t.gui.CC.npc_bag
     assert(src.indx_id[804]~=src.indx_id[805] and src.indx_id[805]~=src.indx_id[806])
+    assert(src.indx_id[831] and src.indx_id[831]==src.indx_id[832] and src.indx_id[831]~=src.indx_id[833])
     t.hide()
+    for id=831,834 do t.stash:transfer_item(objs[id],t.actor) end
     for _,id in ipairs({804,805,806}) do t.stash:transfer_item(objs[id],t.actor) end
     for _,id in ipairs({810,811,813}) do t.body:transfer_item(objs[id],t.actor) end
     t.world:flush()
@@ -48,7 +52,13 @@ return function(t)
     local save={}
     t.fire("save_state",save)
     assert(save.inventory_tetris_stacking.matches and save.inventory_tetris_stacking.box_matches)
+    assert(save.inventory_tetris_stacking.bandit_patch and save.inventory_tetris_stacking.stalker_patch)
+    -- Simulate a pre-patch save with two deliberately separate positions.
+    save.inventory_tetris_stacking={matches=true,box_matches=true}
     save.inventory_tetris={version=4,cols=18,worn={id=802,sec=objs[802]:section()},items={[826]=pos(4,3),[827]=pos(8,3),[828]=pos(12,3)}}
+    for id=831,832 do
+        save.inventory_tetris.items[id]={sec="bandit_patch",x=id-830,y=3,w=1,h=1,manual=true,rotated=false}
+    end
     t.fire("load_state",save)
     t.fire("actor_on_first_update")
     t.open()
@@ -63,6 +73,20 @@ return function(t)
     separate()
     assert(#live(826).ids==1 and live(827).x==8 and live(828).x==12)
     local cases=E.inventory_tetris_cases
+    assert(live(831)~=live(832) and live(833)==live(834) and #live(833).ids==2)
+    assert(not cases.stack_target(s.board,live(833),2,3,false))
+    assert(t.store.toggle_lock(live(832)))
+    assert(not cases.stack_target(s.board,live(831),2,3,false))
+    assert(t.store.toggle_lock(live(832))==false)
+    t.start(1,3,false)
+    t.release(2,3,true,false)
+    t.settle()
+    local function patches()
+        assert(live(831)==live(832) and #live(831).ids==2 and live(831).x==2 and live(831).y==3)
+        assert(live(833)==live(834) and #live(833).ids==2 and live(833)~=live(831))
+        assert(not next(t.world.queue) and math.abs(t.mass()-mass)<.0001)
+    end
+    patches()
     assert(t.store.toggle_lock(live(826)))
     assert(not cases.stack_target(s.board,live(827),4,3,false))
     assert(t.store.toggle_lock(live(826))==false)
@@ -88,6 +112,8 @@ return function(t)
     t.reload()
     t.open()
     assert(#live(826).ids==3 and live(826).x==12)
+    patches()
+    print("PASS faction patch loot, upgraded save, automatic and manual stacks, locks, IDs and mass after reload")
     separate()
     local function split(it,x,y,rig,ok)
         -- The three physical packets are #828 (30), #826 (15), #827 (3).
@@ -213,7 +239,18 @@ return function(t)
     assert(t.storage.transfer(ui,s,v,v.board.cells[1][3],false,x,y,false,false))
     t.settle()
     assert(#live(826).ids==3 and t.store.count(803)==0)
-    assert(math.abs(t.mass()-mass)<.0001)
+    put(v,831,1,1)
+    t.hide()
+    t.reload()
+    t.open()
+    v=t.popup(objs[803])
+    local stored=v.board.cells[1][1]
+    assert(v.board.used==1 and stored.sec=="bandit_patch" and #stored.ids==2)
+    assert(t.storage.transfer(ui,s,v,stored,false,2,3,false,false))
+    t.settle()
+    assert(t.store.count(803)==0)
+    patches()
+    print("PASS faction patch stack stored in a spare pack, reloaded and withdrawn with both original IDs")
     t.hide()
     for id,n in pairs({[826]=15,[827]=3,[828]=30}) do
         assert(objs[id]:ammo_get_count()==n and objs[id]:condition()==(id==827 and .985 or 1))
