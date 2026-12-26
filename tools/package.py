@@ -48,7 +48,7 @@ FILES = [SCRIPTS + "_controls.script", SCRIPTS + "_actions.script", SCRIPTS + "_
      "gamedata/configs/inventory_tetris/access.ltx", SCRIPTS + "_wheel.script", SCRIPTS + "_retrieval.script",
      SCRIPTS + "_help.script",
      "gamedata/configs/items/settings/mod_death_generic_inventory_tetris.ltx",
-     PACKS, PACK_ITEMS, PACK_LABELS, SCRIPTS + "_crafting.script",
+     PACKS, PACK_ITEMS, PACK_LABELS, SCRIPTS + "_crafting.script", SCRIPTS + "_sources.script",
      "gamedata/configs/mod_system_zzzz_inventory_tetris_magpouches.ltx",
      "gamedata/configs/items/settings/mod_craft_zzzz_inventory_tetris_magpouches.ltx",
      "gamedata/configs/items/settings/mod_parts_zzzz_inventory_tetris_magpouches.ltx"]
@@ -339,14 +339,14 @@ def prepare_version(files, release):
     marker = re.search(rb'^local VERSION\s*=\s*"([^"\r\n]+)"', files[main], re.M)
     if not marker:
         raise ValueError(f"Missing VERSION declaration in {main}")
-    if release is None:
-        return release_version(marker[1].decode())
-
-    # Stamp only the in-memory files that are compiled and written to the archive.
-    version = release_version(release)
-    start, end = marker.span(1)
-    files[main] = files[main][:start] + version.encode() + files[main][end:]
-    files["README.md"] = files["README.md"].replace(b"Inventory-Tetris-vX.Y.Z.zip", archive_name(version).encode())
+    # Stamp the archive copy only. A GitHub tag overrides the local build.
+    version = release_version(release if release is not None else marker[1].decode())
+    if release is not None:
+        start, end = marker.span(1)
+        files[main] = files[main][:start] + version.encode() + files[main][end:]
+    if "README.md" in files:
+        readme = re.sub(rb"^# Inventory Tetris(?: v[^\r\n]+)?(?=\r?\n|$)", b"# Inventory Tetris v" + version.encode(), files["README.md"])
+        files["README.md"] = readme.replace(b"Inventory-Tetris-vX.Y.Z.zip", archive_name(version).encode())
     return version
 
 

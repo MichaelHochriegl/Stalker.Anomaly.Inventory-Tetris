@@ -1,0 +1,83 @@
+-- Read only beneath an explicitly authorized root. A saved manifest can
+-- identify useful branches, but only live objects may supply ingredients.
+local store=inventory_tetris_storage
+
+function same_path(a,b)
+    while a and b do
+        if a.id~=b.id or a.key~=b.key or a.box~=b.box or a.token~=b.token
+            or a.owner~=b.owner or a.owner_token~=b.owner_token or a.sec~=b.sec
+            or a.side~=b.side or a.mount~=b.mount or a.mount_key~=b.mount_key then return false end
+        a,b=a.parent,b.parent
+    end
+    return a==b
+end
+
+local function useful(r,wanted,branches,seen)
+    if not r.key or r.stationary or seen[r] then return end
+    seen[r]=true
+    for id,p in pairs(r.items) do
+        local child=store.record(id)
+        if child then
+            if useful(child,wanted,branches,seen) then branches[r]=true end
+        elseif not p.mount and wanted[p.sec] then
+            branches[r]=true
+        end
+    end
+    return branches[r]
+end
+
+local function inspect(r,owner,parent,scan,branches)
+    if not scan.available(r.id,r.sec,owner) or not store.host(r) then return end
+    local box=store.inventory(r,scan.user)
+    local se=box and alife_object(r.box)
+    if not se or se.online==false then scan.pending=true return end
+    local contents=store.children(box)
+    if not store.consistent(r.box,contents) then scan.pending=true return end
+    for id in pairs(contents) do if not r.items[id] then return end end
+    for id,p in pairs(r.items) do
+        local obj=contents[id]
+        if not obj then scan.pending=true return end
+        local actual=obj:parent()
+        if not actual or actual:id()~=r.box or obj:section()~=p.sec then return end
+    end
+    local lanes={}
+    if r.kind=="rig" then
+        local groups=inventory_tetris_pouches.audit(r.sec,r.items)
+        if not groups then return end
+        for side,group in pairs(groups) do
+            local mount=r.items[group.id]
+            local valid=scan.available(group.id,mount.sec,r.box)
+            for id in pairs(group.items) do
+                lanes[id]={side=side,mount=group.id,key=mount.mount_key,valid=valid}
+            end
+        end
+    end
+    local path={id=r.id,sec=r.sec,key=r.key,box=r.box,token=scan.token(r.id),
+        owner=owner,owner_token=scan.token(owner),parent=parent}
+    for id,obj in pairs(contents) do
+        local p,child=r.items[id],store.record(id)
+        if p and not p.mount then
+            if child and branches[child] then
+                inspect(child,r.box,path,scan,branches)
+            elseif not child and scan.wanted[p.sec] and scan.available(id,p.sec,r.box) then
+                local lane=lanes[id]
+                if not lane then
+                    scan.add(obj,r.box,path)
+                elseif lane.valid then
+                    scan.add(obj,r.box,{side=lane.side,mount=lane.mount,mount_key=lane.key,
+                        token=scan.token(lane.mount),parent=path})
+                end
+            end
+        end
+    end
+end
+
+function nested(root,owner,scan)
+    local branches={}
+    if not useful(root,scan.wanted,branches,{}) then return end
+    if not store.intact(root,nil,false,function(r)
+        return not (r.arrivals or r.outbound or r.awaiting or r.forward or r.return_pending)
+            and inventory_tetris_containers.kind(r.sec)==r.kind
+    end) then return end
+    inspect(root,owner,nil,scan,branches)
+end

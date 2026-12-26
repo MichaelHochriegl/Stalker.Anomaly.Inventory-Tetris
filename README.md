@@ -13,6 +13,7 @@ These integrations are optional. The standard GAMMA profile already includes all
 
 | Feature | Mod needed |
 | --- | --- |
+| Nearby stash supplies at the workshop | Craft From Stashes |
 | In-game settings and recovery menu | Mod Configuration Menu (MCM) |
 | Free faction rig at character creation | MCM and New Game Loadout Items Injector |
 | Reloading detachable magazines from your rig | GAMMA Mags Reloaded (Priler’s fork) |

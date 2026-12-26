@@ -17,7 +17,7 @@ local function no() return false end
 local function yes() return true end
 local function run(profile)
     local mods={}
-    for mod in read(root.."profiles/"..profile.."/modlist.txt"):gmatch("[^\n]+") do
+    for mod in read(dofile("tests/modlist.lua")(root,profile)):gmatch("[^\n]+") do
         if mod:sub(1,1)=="+" then mods[#mods+1]=mod:sub(2) end
     end
     local function source(script)

@@ -1,7 +1,8 @@
 -- Keep GAMMA's recipe reader, toolkit/knowledge gates and output handler.
 -- Resolve physical ingredients twice, before the result UI and before any
--- condition selector can release a stash item. Never open a private locker.
+-- condition selector can release a stash item. Only probe matching branches.
 local store,gear=inventory_tetris_storage,inventory_tetris_equipment
+local sources=inventory_tetris_sources
 local installed,disabled
 local families={rig=true,pack=true,pouch=true,hip=true,case=true}
 local function shell(sec)
@@ -35,7 +36,7 @@ end
 
 -- One set per synchronous scan. Actor ownership alone doesn't establish
 -- eligibility for a virtual equipment slot or a mounted pouch.
-local function reserved_ids()
+local function reserved_ids(blocked)
     local ids=inventory_tetris_inventory.equipped_ids()
     local hip,rig=gear.hip_saved(),gear.saved()
     if hip then ids[hip.id]=true end
@@ -43,31 +44,45 @@ local function reserved_ids()
         ids[rig.id]=true
         for _,ref in pairs(rig.mounts) do ids[ref.id]=true end
     end
-    local function exclude(r)
-        ids[r.id]=true
-        if r.box then ids[r.box]=true end
-        -- Includes the original Quick Release pack until its return completes.
-        if r.pack and not r.pack_removed then ids[r.pack]=true end
-        for id in pairs(r.items) do ids[id]=true end
-        if r.arrivals then for id in pairs(r.arrivals) do ids[id]=true end end
-        if r.outbound then for id in pairs(r.outbound) do ids[id]=true end end
+    if blocked then for id in pairs(ids) do blocked[id]=true end end
+    -- Flat scans exclude every locker member. A verified path may use
+    -- ordinary cargo, while these stronger exclusions apply at any depth.
+    local function exclude(id,unsafe)
+        ids[id]=true
+        if blocked and unsafe then blocked[id]=true end
     end
-    for _,r in store.records() do exclude(r) end
-    for _,r in store.quarantined() do exclude(r) end
+    local function reserve(r,unsafe)
+        unsafe=unsafe or r.stationary
+        exclude(r.id,unsafe)
+        if r.box then exclude(r.box,true) end
+        if r.pack and not r.pack_removed then exclude(r.pack,true) end
+        for id in pairs(r.items) do exclude(id,unsafe) end
+        if r.arrivals then for id in pairs(r.arrivals) do exclude(id,true) end end
+        if r.outbound then for id in pairs(r.outbound) do exclude(id,true) end end
+    end
+    for _,r in store.records() do reserve(r) end
+    for _,r in store.quarantined() do reserve(r,true) end
     return ids
 end
 
-local function candidate(id,sec,owner,reserved)
-    if dismantling[id] or reserved[id] or reserved[owner] or store.pinned(id) or inventory_tetris_containers.locked(id)
+local function live(id,sec,owner)
+    if dismantling[id] or store.pinned(id) or inventory_tetris_containers.locked(id)
         or inventory_tetris_loot.requested(id) or inventory_tetris_access.consuming(id,sec)
         or inventory_tetris_packs.switching(id) then return end
     local se,obj=alife_object(id),level.object_by_id(id)
     local parent=obj and obj:parent()
     if not (se and se:section_name()==sec and se.parent_id==owner and obj and obj:section()==sec
         and parent and parent:id()==owner) then return end
+    return obj
+end
+
+local function candidate(id,sec,owner,reserved)
+    if reserved[id] or reserved[owner] then return end
+    local obj=live(id,sec,owner)
+    if not obj then return end
     if owner==db.actor:id() then
         if db.actor.is_on_belt and db.actor:is_on_belt(obj) then return end
-    elseif parent:section()=="it_storage_box" or inventory_tetris_release.managed(owner) then return end
+    elseif obj:parent():section()=="it_storage_box" or inventory_tetris_release.managed(owner) then return end
     return obj
 end
 
@@ -85,27 +100,107 @@ function carried_scan()
     end
 end
 
-local function collect(self,plan,cfg)
-    local choices={}
-    for _,row in ipairs(plan.rows) do choices[row.sec]={ammo=row.ammo} end
-    if unavailable() then return choices end
-    local reserved=reserved_ids()
-    local actor=db.actor
-    local stash=self.stashId or (self.owner and self.owner.stashId)
-    local function visit(parent,item)
-        local sec=item and item:section()
+local function workshop(self)
+    return self.stashId or (self.owner and self.owner.stashId)
+end
+
+-- Only the first three workshop slots form a hierarchy. Specialist
+-- toolkits satisfy their own slot only, just as in Craft From Stashes.
+local function covers(tier,required)
+    return tier==required or (required and required>=1 and tier<=3 and tier>required)
+end
+
+local function want_tools(self,plan,cfg,wanted)
+    local tiers={}
+    local list=ui_workshop.workshop_toolkits
+    local native=plan.overview or self.toolkits_state
+    if cfg.nested_toolkits and list and native then
+        for tier,sec in ipairs(list) do
+            for required=1,#list do
+                if (plan.overview or required==plan.tool) and covers(tier,required)
+                    and (not native[required] or plan.kit) then
+                    tiers[sec],wanted[sec]=tier,true
+                    break
+                end
+            end
+        end
+    end
+    return tiers
+end
+
+local function permits_box(box,owner,id)
+    if inventory_tetris_release.managed(owner) or box:section()=="it_storage_box"
+        or inventory_tetris_loot.hidden(owner,id) then return false end
+    if box.inv_box_closed_status and box:inv_box_closed_status() then return false end
+    if box.inv_box_can_take_status and not box:inv_box_can_take_status() then return false end
+    return true
+end
+
+local function collect(self,plan,cfg,commit)
+    local choices,wanted,kits={},{},{}
+    for _,row in ipairs(plan.rows) do
+        choices[row.sec]={ammo=row.ammo}
+        wanted[row.sec]=true
+    end
+    if unavailable() or (plan.overview and not cfg.nested_toolkits) then return choices,kits end
+    -- GAMMA can dispatch its delayed post-craft refresh after leaving the tab.
+    if not plan.overview and self.IsShown and not self:IsShown() then return choices,kits end
+    local tiers=want_tools(self,plan,cfg,wanted)
+    if not next(wanted) then return choices,kits end
+    local blocked,seen={},{}
+    local reserved=reserved_ids(blocked)
+    local actor,stash=db.actor,workshop(self)
+    local scan={wanted=wanted,token=lifetime}
+    function scan.available(id,sec,owner)
+        return not blocked[id] and live(id,sec,owner)
+    end
+    function scan.add(obj,owner,path)
+        local id,sec=obj:id(),obj:section()
         local list=choices[sec]
-        if not list then return end
-        local id=item:id()
+        local tier=path and tiers[sec]
+        if seen[id] or not (list or tier) then return end
+        seen[id]=true
+        local multi=not (list and list.ammo) and not shell(sec) and IsItem("multiuse",nil,obj)
+        local units=list and list.ammo and obj:ammo_get_count() or (multi and obj:get_remaining_uses() or 1)
+        if list and multi and cfg.prefer_partial_materials then scan.partial=true end
+        if units<=0 then return end
+        local root=path and scan.root or owner
+        local carried=root==actor:id()
+        local rank=carried and (path and 4 or 3) or (root==stash and 1 or 2)
+        local entry={id=id,owner=owner,condition=obj:condition(),path=path,carried=carried,
+            rank=rank,units=units,sec=sec,tier=tier}
+        if list then list[#list+1]=entry end
+        if tier then kits[#kits+1]=entry end
+        if path then scan.found=true end
+    end
+    local function visit(parent,item)
+        if not item then return end
+        local id,sec=item:id(),item:section()
+        local r=store.record(id)
+        if not (r or choices[sec]) then return end
         local owner=parent and parent:id() or actor:id()
-        if owner==stash and not cfg.allow_workshop_stash then return end
-        local obj=candidate(id,sec,owner,reserved)
-        if not obj then return end
-        reserved[id]=true
-        local units=list.ammo and obj:ammo_get_count()
-            or (not shell(sec) and IsItem("multiuse",nil,obj) and obj:get_remaining_uses() or 1)
-        if units>0 then
-            list[#list+1]={id=id,owner=owner,condition=obj:condition(),carried=owner==actor:id(),units=units}
+        local carried=owner==actor:id()
+        if not carried and choices[sec] and cfg.prefer_stored then scan.stored=true end
+        if reserved[owner] or (owner==stash and not cfg.allow_workshop_stash)
+            or (not carried and not permits_box(parent,owner,id)) then
+            if choices[sec] then scan.excluded=true end
+            return
+        end
+        local enabled=carried and cfg.nested_carried
+            or (not carried and owner==stash and cfg.nested_workbench)
+            or (not carried and owner~=stash and cfg.nested_nearby)
+        if enabled and r and r.key and not seen[id]
+            and not (carried and actor.is_on_belt and actor:is_on_belt(item)) then
+            seen[id]=true
+            scan.root=owner
+            if not commit then
+                plan.user=plan.user or {}
+                scan.user=plan.user
+            end
+            sources.nested(r,owner,scan)
+        elseif choices[sec] then
+            local obj=candidate(id,sec,owner,reserved)
+            if obj then scan.add(obj,owner) else scan.excluded=true end
         end
     end
     actor:iterate_inventory(visit,nil)
@@ -117,17 +212,57 @@ local function collect(self,plan,cfg)
         local range=ui_mcm and ui_mcm.get("craft_from_stashes/range") or 10
         IterateStashesInRange(visit,range,stash)
     end
-    for _,list in pairs(choices) do
+    if not commit then
+        plan.nested,plan.pending=scan.found,scan.pending
+        plan.prioritized=scan.stored or scan.partial or scan.excluded
+        plan.managed=plan.managed or plan.prioritized or not cfg.allow_nearby_stashes or not cfg.allow_workshop_stash
+        if not (plan.managed or scan.found or scan.pending) then return choices,kits end
+    end
+    for sec,list in pairs(choices) do
+        local high=SYS_GetParam(0,plan.result,"kind")=="i_arty" and SYS_GetParam(0,sec,"kind")=="i_arty"
+            and (not ui_mcm or ui_mcm.get("craft_from_stashes/artefact_high_priority")~=false)
         local source=list.ammo and ui_mcm and ui_mcm.get("craft_from_stashes/ammo_source") or "smallest"
         table.sort(list,function(a,b)
             if source~="smallest" and a.carried~=b.carried then return a.carried==(source=="inventory") end
+            if high and a.condition~=b.condition then return a.condition>b.condition end
+            if cfg.prefer_stored and not list.ammo and a.rank~=b.rank then return a.rank<b.rank end
             if (list.ammo or cfg.prefer_partial_materials) and a.units~=b.units then return a.units<b.units end
             if cfg.prefer_low_condition and a.condition~=b.condition then return a.condition<b.condition end
             if a.carried~=b.carried then return a.carried end
             return a.id<b.id
         end)
     end
-    return choices
+    return choices,kits
+end
+
+local function matches(obj,expected)
+    return obj and obj.id==expected.id and obj.sec==expected.sec and obj.owner==expected.owner
+        and obj.units==expected.units and obj.condition==expected.condition and tokens[obj.id]==expected.token
+        and sources.same_path(obj.path,expected.path)
+end
+
+-- Keep the physical toolkit out of all spending rows. A different kit,
+-- even one which would also qualify, cannot replace it after preview.
+local function toolkit(plan,kits,choices,commit)
+    if commit then
+        if not plan.kit then return true end
+        for _,obj in ipairs(kits) do
+            if obj.tier==plan.kit.tier and matches(obj,plan.kit) then return true end
+        end
+        return false
+    end
+    -- Prefer a kit whose section isn't also required as an ingredient.
+    local best,rank
+    for _,obj in ipairs(kits) do
+        local priority=choices[obj.sec] and 2 or 1
+        if not best or priority<rank or (priority==rank and
+            (obj.tier<best.tier or (obj.tier==best.tier and obj.id<best.id))) then
+            best,rank=obj,priority
+        end
+    end
+    if best then best.token=lifetime(best.id) end
+    plan.kit=best
+    return true
 end
 
 local function select_row(self,n,row,choices,selected,strict)
@@ -142,8 +277,7 @@ local function select_row(self,n,row,choices,selected,strict)
         choices={}
         for i,expected in ipairs(row.picked) do
             local obj=live[expected.id]
-            if not obj or selected[obj.id] or obj.owner~=expected.owner or obj.units~=expected.units
-                or tokens[obj.id]~=expected.token then return false end
+            if not matches(obj,expected) or selected[obj.id] then return false end
             choices[i]=obj
         end
     end
@@ -152,9 +286,10 @@ local function select_row(self,n,row,choices,selected,strict)
         if not selected[id] then
             total=total+obj.units
             if needed>0 then
-                selected[id]=true
+                selected[id]=obj
                 if not strict then
-                    picked[#picked+1]={id=id,owner=obj.owner,token=lifetime(id),units=obj.units}
+                    obj.token=lifetime(id)
+                    picked[#picked+1]=obj
                 end
                 -- Subtract each spool once. GAMMA consumes whole IDs and
                 -- discharges just the required uses from the last spool.
@@ -180,13 +315,17 @@ local function select_row(self,n,row,choices,selected,strict)
 end
 
 local function select_items(self,plan,commit)
-    local cfg=inventory_tetris_profiles.crafting_config()
-    local choices=collect(self,plan,cfg)
+    local cfg=inventory_tetris_profiles.crafting_config(ui_mcm)
+    local choices,kits=collect(self,plan,cfg,commit)
+    if not toolkit(plan,kits,choices,commit) then return end
+    if not commit and not (plan.managed or plan.nested or plan.pending) then return end
     local selected,ready={},true
+    if plan.kit then selected[plan.kit.id]=plan.kit end
     for i,row in ipairs(plan.rows) do
         local strict=commit and not (row.shell and cfg.allow_spare_substitution)
         if not select_row(self,i,row,choices[row.sec],selected,strict) then ready=false end
     end
+    if plan.kit then selected[plan.kit.id]=nil end
     return ready and selected
 end
 
@@ -194,16 +333,42 @@ end
 -- ingredients. The latter can immediately destroy a stash item. Pin the
 -- verified IDs only during this synchronous call into the original chain.
 local function commit(craft,self,selected,...)
+    -- CUSTOM ignores ammo_left and stock GAMMA compacts adjacent boxes.
+    -- With packed or prioritized supplies, cut only the selected
+    -- box after the native handler returns. Keep its ID out of the merge.
+    local cuts,releases={},{}
+    if self.it_recipe.nested or self.it_recipe.prioritized then
+        for i,row in ipairs(self.craft_item_remain) do
+            if row.ammo_left then
+                local obj=level.object_by_id(row.id)
+                assert(obj and obj.ammo_set_count,"cannot discharge workshop ammunition")
+                cuts[obj]=row.ammo_left
+                self.craft_item_remain[i]={}
+            end
+        end
+        for _,row in ipairs(self.craft_item) do
+            for _,id in ipairs(row) do releases[id]=lifetime(id) end
+        end
+        for _,choice in pairs(selected) do
+            local path=choice.path
+            if path then store.cargo_changed(store.record((path.side and path.parent or path).id)) end
+        end
+    end
     local old=utils_item and utils_item.is_degradable
-    if not old then return craft(self,...) end
     local function pinned(obj,...)
         if obj and (type(obj)=="userdata" or type(obj)=="table") and obj.id and selected[obj:id()] then return false end
         return old(obj,...)
     end
-    utils_item.is_degradable=pinned
+    if old then utils_item.is_degradable=pinned end
     local ok,result=pcall(craft,self,...)
-    utils_item.is_degradable=old
+    if old then utils_item.is_degradable=old end
     if not ok then error(result,0) end
+    -- Synchronous unregister already cleared its lifetime. Only reserve
+    -- objects still waiting for the engine after a successful handoff.
+    for id,token in pairs(releases) do
+        if tokens[id]==token and alife_object(id) then dismantling[id]=true end
+    end
+    for obj,rounds in pairs(cuts) do obj:ammo_set_count(rounds) end
     return result
 end
 
@@ -215,9 +380,12 @@ end
 -- container IDs to the native release, discharge or complex craft loops.
 local function unverified(id)
     local obj=id and level.object_by_id(id)
-    if obj then return shell(obj:section()) end
+    if obj then
+        local parent=obj:parent()
+        return dismantling[id] or shell(obj:section()) or (parent and parent:section()=="it_storage_box")
+    end
     local se=id and alife_object(id)
-    return se and shell(se:section_name())
+    return se and (dismantling[id] or shell(se:section_name()) or store.private(se.parent_id))
 end
 local function unexpected(self)
     for _,row in pairs(self.craft_item or {}) do
@@ -229,7 +397,16 @@ local function unexpected(self)
     end
 end
 
+local function release(plan)
+    if plan and plan.user then
+        store.release_user(plan.user)
+        plan.user=nil
+    end
+    if plan then plan.pending=nil end
+end
+
 local function reject(self)
+    release(self.it_recipe)
     self.craft_allow_r=false
     self.btn_craft:Enable(false)
     inventory_tetris_access.notice("Storage selection changed. Reselect the recipe.")
@@ -238,7 +415,8 @@ end
 -- A workshop refresh can reuse the selected index for a different recipe
 -- or change the ingredient amounts without rebuilding the result panel.
 local function recipe_matches(self,plan)
-    if plan.category~=self.last_type or plan.index~=self.last_index then return false end
+    if plan.stash~=workshop(self) or plan.category~=self.last_type or plan.index~=self.last_index
+        or (self.owner and self.owner.stashId and self.owner.stashId~=plan.stash) then return false end
     if not (self.recipes and plan.category and plan.index) then return true end
     local group=self.recipes[plan.category]
     local recipe=group and group[plan.index]
@@ -250,17 +428,151 @@ local function recipe_matches(self,plan)
     return true
 end
 
+-- Overlay only while GAMMA draws its availability icons and enables Craft.
+-- The workshop shares the native table with repair and upgrade tabs.
+local function with_tools(target,extra,fn,self,...)
+    local original=target.toolkits_state
+    local overlay={}
+    for i,v in pairs(original) do overlay[i]=v end
+    for i in pairs(extra) do overlay[i]=true end
+    target.toolkits_state=overlay
+    local function restore(ok,...)
+        target.toolkits_state=original
+        if not ok then error((...),0) end
+        return ...
+    end
+    return restore(pcall(fn,self,...))
+end
+
+-- The opening status tab and the selected recipe both use live toolkit
+-- checks. Only the recipe may authorize a craft. Poll an incomplete status
+-- scan by token, without retaining a window across a close or a load.
+local status
+local function stop_status()
+    release(status)
+    status=nil
+end
+
+local function install_status()
+    local state=ui_workshop.UIWorkshopState
+    local reset=state and state.Reset
+    if not reset then return end
+    local function draw(self,plan,...)
+        local cfg=inventory_tetris_profiles.crafting_config(ui_mcm)
+        plan.pending=nil
+        local _,kits=collect(self,plan,cfg,false)
+        local extra={}
+        for _,kit in ipairs(kits) do
+            for i=1,kit.tier do if covers(kit.tier,i) then extra[i]=true end end
+        end
+        if plan.pending and ui_workshop.GUI then
+            local safety=inventory_tetris_profiles.safety_config()
+            plan.poll=time_global()+safety.pouch_retry_ms
+            plan.deadline=plan.deadline or time_global()+safety.transfer_timeout_ms
+        else
+            stop_status()
+        end
+        if next(extra) then return with_tools(self.owner,extra,reset,self,...) end
+        return reset(self,...)
+    end
+    local function finish(ok,...)
+        if not ok then stop_status(); error((...),0) end
+        return ...
+    end
+    state.Reset=function(self,...)
+        stop_status()
+        if disabled or not self.owner or not self.owner.toolkits_state or not store.has_storage() then
+            return reset(self,...)
+        end
+        status={rows={},overview=self.owner.toolkits_state,stash=workshop(self)}
+        return finish(pcall(draw,self,status,...))
+    end
+    RegisterScriptCallback("actor_on_update",function()
+        if not status or not status.poll or time_global()<status.poll then return end
+        local gui=ui_workshop.GUI
+        local view=gui and gui.dlg_state
+        if not view or not view:IsShown() or not gui:IsShown() or time_global()>status.deadline
+            or workshop(view)~=status.stash or not rawequal(gui.toolkits_state,status.overview) then
+            stop_status()
+            return
+        end
+        finish(pcall(draw,view,status))
+    end)
+end
+
 local function install()
     if installed or not ui_workshop then return end
     local W=ui_workshop.UIWorkshopCraft
     if not (W and W.Craft and W.UpdateItem) then return end
     installed=true
+    install_status()
     local update,craft=W.UpdateItem,W.Craft
+    local function result_row(self,plan,...)
+        if plan and plan.kit then
+            return with_tools(self,{[plan.tool]=true},update,self,...)
+        end
+        return update(self,...)
+    end
+    local function preview(self,plan)
+        plan.pending=nil
+        plan.ready=not disabled and not not select_items(self,plan,false)
+        if not (plan.managed or plan.nested or plan.pending) then
+            release(plan)
+            return
+        end
+        plan.managed=true
+        if not plan.ready then self.craft_allow[1]=false end
+        self.craft_allow_r=false
+        if plan.ready and (plan.kit or not plan.tool or not self.toolkits_state or self.toolkits_state[plan.tool]) then plan.pending=nil end
+        if not plan.ready and not plan.pending then release(plan) end
+        if plan.pending then plan.poll=time_global()+inventory_tetris_profiles.safety_config().pouch_retry_ms end
+    end
+    -- Wait only while an explicitly selected, incomplete recipe is visible.
+    -- Never rescan or substitute ingredients behind a ready Craft button.
+    local tick=W.Update
+    if tick then
+        W.Update=function(self,...)
+            local plan=self.it_recipe
+            if plan and plan.pending and time_global()>=plan.poll then
+                if plan.generation~=generation or plan.items~=self.craft_item or not recipe_matches(self,plan)
+                    or time_global()>plan.deadline then
+                    release(plan)
+                else
+                    preview(self,plan)
+                    result_row(self,plan,nil,plan.result,plan.output,true,plan.tool,plan.tool_sec)
+                end
+            end
+            return tick(self,...)
+        end
+    end
+    local workshop_class=ui_workshop.UIWorkshop
+    for _,name in ipairs({"Close","OnButton_state","OnButton_repair","OnButton_upgrade","OnButton_craft"}) do
+        local leave=workshop_class and workshop_class[name]
+        if leave then
+            workshop_class[name]=function(self,...)
+                stop_status()
+                if self.dlg_craft then
+                    release(self.dlg_craft.it_recipe)
+                    self.dlg_craft.it_recipe=nil
+                end
+                return leave(self,...)
+            end
+        end
+    end
+    local reset=W.Reset
+    if reset then
+        W.Reset=function(self,...)
+            release(self.it_recipe)
+            self.it_recipe=nil
+            return reset(self,...)
+        end
+    end
     W.UpdateItem=function(self,n,sec,amount,result,...)
         if not result then
             local value=update(self,n,sec,amount,result,...)
             if n and sec then
                 if n==1 or not self.it_recipe or self.it_recipe.items~=self.craft_item then
+                    release(self.it_recipe)
                     self.it_recipe={items=self.craft_item,rows={},generation=generation}
                 end
                 self.it_recipe.rows[n]={sec=sec,amount=amount,shell=shell(sec)}
@@ -271,32 +583,33 @@ local function install()
         if plan and plan.items==self.craft_item then
             local managed=managed_output(sec)
             for _,row in ipairs(plan.rows) do managed=managed or row.shell end
-            if managed then
+            if managed or (not disabled and not (self.complexCraft and next(self.complexCraft))) then
                 -- A third-party storage upgrade can also require ammunition.
                 -- Preserve GAMMA's round units and partial-box convention.
                 for _,row in ipairs(plan.rows) do
                     local box=not row.shell and IsItem("ammo",row.sec)
                     row.ammo=tonumber(box)
                 end
-                plan.result,plan.amount,plan.tool=sec,amount,...
+                plan.result,plan.output,plan.tool,plan.tool_sec=sec,amount,...
+                plan.amount=IsItem and tonumber(IsItem("ammo",sec)) or amount
+                plan.managed,plan.stash=managed,workshop(self)
                 plan.category,plan.index=self.last_type,self.last_index
-                plan.ready=not disabled and not not select_items(self,plan,false)
-                if not plan.ready then self.craft_allow[1]=false end
-                self.craft_allow_r=false
+                preview(self,plan)
+                if plan.pending then plan.deadline=time_global()+inventory_tetris_profiles.safety_config().transfer_timeout_ms end
             end
         end
-        return update(self,n,sec,amount,result,...)
+        return result_row(self,plan,n,sec,amount,result,...)
     end
     W.Craft=function(self,...)
         local plan,result=self.it_recipe,self.craft_item_r
-        if not (plan and plan.result) then
+        if not (plan and plan.managed and plan.result) then
             if (result and managed_output(result[1])) or unexpected(self) then return reject(self) end
             return craft(self,...)
         end
         if plan.submitted or not plan.ready or not self.craft_allow_r or plan.generation~=generation
             or not result or result[1]~=plan.result or result[2]~=plan.amount
             or not recipe_matches(self,plan)
-            or (plan.tool and self.toolkits_state and not self.toolkits_state[plan.tool])
+            or (plan.tool and not plan.kit and self.toolkits_state and not self.toolkits_state[plan.tool])
             or not self.craft_item or not self.craft_item_remain or self.craft_item~=plan.items
             or #plan.rows==0 or #self.craft_item~=#plan.rows
             or (self.complexCraft and next(self.complexCraft)) then return reject(self) end
@@ -305,7 +618,10 @@ local function install()
         local selected=select_items(self,plan,true)
         if not selected then return reject(self) end
         plan.submitted=true
-        return commit(craft,self,selected,...)
+        local ok,result=pcall(commit,craft,self,selected,...)
+        release(plan)
+        if not ok then error(result,0) end
+        return result
     end
 end
 
@@ -316,6 +632,7 @@ function start(config_failed)
         if se then tokens[se.id],dismantling[se.id]=nil,nil end
     end)
     RegisterScriptCallback("load_state",function()
+        status=nil
         tokens=setmetatable({},{__mode="v"})
         dismantling={}
         generation={}

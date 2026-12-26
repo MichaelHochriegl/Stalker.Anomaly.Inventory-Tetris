@@ -13,6 +13,7 @@ return function(t)
     E.ini_file=dofile("tests/ini.lua")
     local profiles=t.module("inventory_tetris_profiles")
     profiles.init()
+    t.real_crafting_config=profiles.crafting_config
     profiles.crafting_config=function()return t.cfg end
     E.inventory_tetris_profiles=profiles
     local get_param=E.SYS_GetParam
@@ -134,6 +135,10 @@ return function(t)
             assert(before[sec]-(after[sec] or 0)==amount,r.sec.." wrong cost "..sec)
         end
         for locked in pairs(t.records) do assert(t.objects[locked]) end
+    end
+    if t.nested then
+        ui:LoadRecipes()
+        return dofile("tests/nested_crafting.lua")(t,ui,add,click)
     end
     local normal={}
     for _,discount in ipairs({false,true}) do

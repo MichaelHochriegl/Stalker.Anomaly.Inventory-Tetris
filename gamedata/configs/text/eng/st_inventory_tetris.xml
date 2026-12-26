@@ -182,4 +182,20 @@
     <string id="ui_mcm_inventory_tetris_support_release_desc"><text>Restores missing map markers. Can finish returning a backpack from a verified empty stash. Items still in the stash stay there.</text></string>
     <string id="ui_mcm_inventory_tetris_support_reconnect"><text>Confirm locker reconnection</text></string>
     <string id="ui_mcm_inventory_tetris_support_reconnect_desc"><text>Attaches the contents of a lost container to the empty spare found by your last scan. Check both numbers first. If the match expired, scan again.</text></string>
+    <string id="ui_mcm_menu_inventory_tetris_crafting"><text>Crafting</text></string>
+    <string id="ui_mcm_inventory_tetris_note_crafting"><text>Apply changes and reselect the recipe. Reopen the workshop to refresh the toolkit list. Lock a container to reserve its contents.</text></string>
+    <string id="ui_mcm_inventory_tetris_title_sources"><text>Packed supplies</text></string>
+    <string id="ui_mcm_inventory_tetris_title_priority"><text>Ingredient order</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_carried"><text>Use carried containers</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_carried_desc"><text>Use ingredients inside containers you carry. Loose items remain available when this is off.</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_workbench"><text>Use containers in the workbench</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_workbench_desc"><text>Search inside containers stored in the workbench you are using.</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_nearby"><text>Use containers in nearby stashes</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_nearby_desc"><text>Search inside containers in eligible stashes. Requires Craft From Stashes and uses its workshop range.</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_toolkits"><text>Use packed toolkits</text></string>
+    <string id="ui_mcm_inventory_tetris_nested_toolkits_desc"><text>Recognize toolkits in enabled container sources. Higher general tiers cover lower tiers. Meeting a toolkit requirement costs no uses.</text></string>
+    <string id="ui_mcm_inventory_tetris_prefer_stored"><text>Use stored materials first</text></string>
+    <string id="ui_mcm_inventory_tetris_prefer_stored_desc"><text>Use workbench supplies first, then nearby stashes, then loose and packed items you carry. Craft From Stashes controls ammo priority.</text></string>
+    <string id="ui_mcm_inventory_tetris_prefer_partial_materials"><text>Use partial supplies first</text></string>
+    <string id="ui_mcm_inventory_tetris_prefer_partial_materials_desc"><text>Within each source, use materials with fewer uses left first. For example, finish an open spool of thread before starting a full one.</text></string>
 </string_table>

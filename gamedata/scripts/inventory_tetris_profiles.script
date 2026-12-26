@@ -568,6 +568,8 @@ end
 -- Read only preference sections during MCM discovery. It can happen before
 -- the storage registry, the actor and even the game session exist.
 local preferences
+local craft_options={"nested_carried","nested_workbench","nested_nearby","nested_toolkits",
+    "prefer_stored","prefer_partial_materials"}
 function preference_defaults()
     if preferences then return preferences end
     local defs={}
@@ -611,6 +613,7 @@ function preference_defaults()
     option("delay_ms","interaction","container_tooltips","delay_ms",400,0,2500)
     option("show_buttons","interaction","smart_sort","show_buttons",true)
     option("auto_rotate","interaction","smart_sort","auto_rotate",true)
+    for _,key in ipairs(craft_options) do option(key,"backpacks","crafting",key,true) end
     preferences=defs
     return defs
 end
@@ -686,7 +689,17 @@ local function read_hips(c)
 end
 
 local expansions,mounts,returns,native,crafting
-function crafting_config() return crafting end
+-- Workshop actions can happen without opening the inventory. Keep each
+-- MCM override independent and never mutate the LTX used by maintenance.
+function crafting_config(m)
+    if not (crafting and m and m.get) then return crafting end
+    local cfg=setmetatable({},{__index=crafting})
+    for _,id in ipairs(craft_options) do
+        local ok,value=pcall(m.get,"inventory_tetris/crafting/"..id)
+        if ok and type(value)=="boolean" then cfg[id]=value end
+    end
+    return cfg
+end
 function return_config() return returns end
 function expansion_config() return expansions end
 function pouch(sec)
@@ -948,9 +961,10 @@ function init()
     read_pouches(ini_file([[inventory_tetris\pouches.ltx]]),profiles)
     check(next(profiles),"empty [rigs]")
     local packs=read(b,"backpacks",parse)
-    crafting=settings(b,"crafting",{allow_disassembly=true,allow_repair=true,
-        allow_workshop_stash=true,allow_nearby_stashes=true,
-        prefer_low_condition=true,prefer_partial_materials=true,allow_spare_substitution=false},"backpacks.ltx")
+    local defaults={allow_disassembly=true,allow_repair=true,allow_workshop_stash=true,
+        allow_nearby_stashes=true,prefer_low_condition=true,allow_spare_substitution=false}
+    for _,id in ipairs(craft_options) do defaults[id]=true end
+    crafting=settings(b,"crafting",defaults,"backpacks.ltx")
     local levels=read(b,"ratings",parse)
     check(levels.default and levels["0"],"ratings require default and 0")
     local sorted={}

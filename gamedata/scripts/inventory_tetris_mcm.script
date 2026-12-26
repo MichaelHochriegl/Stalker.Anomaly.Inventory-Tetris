@@ -8,6 +8,8 @@ local pages={
     {"loot","distribution","from_ground","fast_transfer","show_buttons","auto_rotate"},
     {"access","medicine","wheel_provisions","wheel_indicators","quick_slots","backpack_retrieval",
         "reloads","require_mag_space","strict_loose"},
+    {"crafting","nested_carried","nested_workbench","nested_nearby","nested_toolkits",
+        "prefer_stored","prefer_partial_materials"},
     {"menus"},
     {"keys"},
     {"support","enabled","logging"}
@@ -17,6 +19,7 @@ local headings={
     overlay_mode="overlays",labels_enabled="identification",
     max_open="windows",container_previews="previews",distribution="filing",show_buttons="sorting",
     medicine="supplies",reloads="reloads",shortcut_button="menus",send_to="destinations",
+    nested_carried="sources",prefer_stored="priority",
     key_actions="keys",key_label="optional",enabled="support",scan="inspect",refresh="repair",reconnect="confirm"
 }
 local lists={
@@ -97,7 +100,7 @@ function on_mcm_load()
         local group={id=page,text="ui_mcm_menu_inventory_tetris_"..page,sh=true,gr={}}
         groups[page]=group.gr
         menu.gr[#menu.gr+1]=group
-        local note=page=="keys" and "bind" or page=="support" and "safety" or "apply"
+        local note=page=="keys" and "bind" or page=="support" and "safety" or page=="crafting" and "crafting" or "apply"
         group.gr[1]={id="note_"..note,type="desc",text="ui_mcm_inventory_tetris_note_"..note}
         for i=2,#p do
             local id=p[i]

@@ -8,7 +8,7 @@ local function read(path)
 end
 local function source(profile)
     local mods={}
-    for line in read(arg[1].."/profiles/"..profile.."/modlist.txt"):gmatch("[^\n]+") do
+    for line in read(dofile("tests/modlist.lua")(arg[1],profile)):gmatch("[^\n]+") do
         if line:sub(1,1)=="+" then mods[#mods+1]=line:sub(2) end
     end
     return function(name)
@@ -24,7 +24,7 @@ local function noop() end
 local function run(profile,sec,output,matrix)
     local W,objects,records,locks,opened={},{},{},{},{}
     local deleted,created,missing,callbacks,busy,lost={},{},false,{},false,{}
-    local cfg={allow_workshop_stash=true,allow_nearby_stashes=true,prefer_low_condition=true,prefer_partial_materials=true}
+    local cfg={nested_carried=true,nested_workbench=true,nested_nearby=false,nested_toolkits=true,prefer_stored=false,allow_workshop_stash=true,allow_nearby_stashes=true,prefer_low_condition=true,prefer_partial_materials=true}
     local function new(id,parent,section,condition)
         local o={id=function() return id end,section=function() return section end,
             section_name=function() return section end,condition=function() return condition or 1 end,
@@ -69,9 +69,9 @@ local function run(profile,sec,output,matrix)
         inventory_tetris_access={notice=noop,consuming=noop,magazine_busy=noop},inventory_tetris_retrieval={pending=noop},
         inventory_tetris_profiles={crafting_config=function() return cfg end},
         inventory_tetris_inventory={equipped_ids=function()return {} end},
-        inventory_tetris_distribution={pending=noop},inventory_tetris_pickups={received=noop},inventory_tetris_loot={requested=noop},
+        inventory_tetris_distribution={pending=noop},inventory_tetris_pickups={received=noop},inventory_tetris_loot={requested=noop,hidden=noop},
         inventory_tetris_equipment={saved=noop,hip_saved=function()return {id=31} end},
-        inventory_tetris_storage={record=function(id) return records[id] end,pinned=function(id) return locks[id] end,
+        inventory_tetris_storage={has_storage=function()return next(records)~=nil end,record=function(id) return records[id] end,pinned=function(id) return locks[id] end,
             blocked=noop,releasing=noop,records=function()return pairs(records)end,quarantined=function()return pairs(lost)end},
         inventory_tetris_transfer={busy=function() return busy end},
         inventory_tetris_release={pending=noop,managed=function(id)return records[id]end},
@@ -125,6 +125,18 @@ local function run(profile,sec,output,matrix)
         if fail then error("injected workshop fault") end
         return native(self,...)
     end
+    if matrix=="nested" then
+        W.Update,W.Reset=noop,noop
+        env.ui_workshop.UIWorkshop={Close=noop,OnButton_craft=noop}
+        env.UIWorkshopState={}
+        env.ui_workshop.UIWorkshopState=env.UIWorkshopState
+        local state=assert(source(profile)("ui_workshop"):match("function UIWorkshopState:Reset%b().-\nend\n"))
+        module("state",'local clr_list={g="",r="",b2=""}\n'..state)
+        env.inventory_tetris_persistence=module("inventory_tetris_persistence")
+        env.inventory_tetris_storage=module("inventory_tetris_storage")
+        env.inventory_tetris_transfer.using_locker=noop
+    end
+    env.inventory_tetris_sources=module("inventory_tetris_sources")
     local guard=module("inventory_tetris_crafting")
     guard.start()
     local callback=callbacks.actor_on_first_update
@@ -134,7 +146,7 @@ local function run(profile,sec,output,matrix)
     assert(first==W.Craft)
     if matrix then
         return dofile("tests/progression.lua")({
-            profile=profile,src=source(profile),module=module,E=env,W=W,new=new,objects=objects,
+            nested=matrix=="nested",profile=profile,src=source(profile),module=module,E=env,W=W,new=new,objects=objects,
             actor=actor,bench=bench,near=near,private=private,records=records,locks=locks,
             opened=opened,lost=lost,created=created,deleted=deleted,cfg=cfg,callbacks=callbacks,
             guard=guard,set_busy=function(v)busy=v end,missing=function(v)missing=v end})
@@ -261,7 +273,10 @@ local function run(profile,sec,output,matrix)
     print("PASS",profile or "standalone",sec,output,"workshop identity, changed owner, optional substitution, lock, release, stash and duplicate click")
 end
 if arg[1] then
-    for _,profile in ipairs({"CUSTOM","G.A.M.M.A"}) do run(profile,"itm_backpack",nil,true) end
+    for _,profile in ipairs({"CUSTOM","G.A.M.M.A"}) do
+        run(profile,"itm_backpack",nil,true)
+        run(profile,"itm_backpack",nil,"nested")
+    end
 end
 local chain={"itm_backpack","equ_small_pack","equ_small_military_pack","equ_military_pack","equ_tourist_pack"}
 for i=1,#chain-1 do

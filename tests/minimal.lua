@@ -33,6 +33,7 @@ env.ini_file=dofile("tests/ini.lua")
 local names={"inventory_tetris_inventory","inventory_tetris_profiles","inventory_tetris_skin","inventory_tetris_wrist","inventory_tetris_geometry","inventory_tetris_layout","inventory_tetris_sort","inventory_tetris_mcm","inventory_tetris_equipment","inventory_tetris_slots","inventory_tetris_overlays","inventory_tetris_view",
     "inventory_tetris_access","inventory_tetris_kit","inventory_tetris_ground","inventory_tetris_ejection","inventory_tetris_wheel","inventory_tetris_reload","inventory_tetris_external","inventory_tetris_loot","inventory_tetris_rig_loot","inventory_tetris_sections","inventory_tetris_loot_view",
     "inventory_tetris_persistence","inventory_tetris_storage","inventory_tetris_transfer","inventory_tetris_diagnostics","inventory_tetris_cases","inventory_tetris_cartons","inventory_tetris_containers","inventory_tetris_distribution","inventory_tetris_pickups","inventory_tetris_window","inventory_tetris_tooltip","inventory_tetris_shortcuts","inventory_tetris_pouches","inventory_tetris_hip","inventory_tetris_mounts","inventory_tetris_rigs","inventory_tetris_packs","inventory_tetris_release","inventory_tetris_recovery","inventory_tetris","zzzz_inventory_tetris_release","zzzz_inventory_tetris_input","zzzz_inventory_tetris_medical"}
+table.insert(names,"inventory_tetris_sources")
 table.insert(names,"inventory_tetris_crafting")
 table.insert(names,"inventory_tetris_service")
 table.insert(names,"inventory_tetris_retrieval")
