@@ -85,6 +85,38 @@ do
     print("PASS stacking LTX overrides, invalid inputs, protected types and per-character rules")
 end
 do
+    local patches={"army_patch","bandit_patch","csky_patch","dolg_patch","ecolog_patch","freedom_patch",
+        "greh_patch","isg_patch","killer_patch","monolith_patch","renegade_patch","stalker_patch"}
+    local p=profiles()
+    local function check_patches()
+        for _,sec in ipairs(patches) do
+            assert(p.exception(sec) and not p.split_ammo(sec),sec)
+        end
+        assert(p.individual("wd_504th_patch") and p.individual("custom_patch"))
+    end
+    check_patches()
+    local old={inventory_tetris_stacking={meal=true}}
+    p.load_stacking(old)
+    check_patches()
+    assert(p.exception("meal") and p.individual("matches") and not old.inventory_tetris_stacking.army_patch)
+    for _,flag in ipairs({"dont_stack","quest_item"}) do
+        info.army_patch={[flag]=true}
+        assert(p.individual("army_patch"))
+    end
+    info.army_patch=nil
+    p=profiles(nil,nil,{stack_exceptions={army_patch="false",meal="true"}})
+    p.load_stacking({inventory_tetris_stacking={matches=true,bandit_patch=true}})
+    assert(p.individual("army_patch") and p.exception("bandit_patch") and p.individual("meal"))
+    local saved={}
+    p.save_stacking(saved)
+    p=profiles()
+    p.load_stacking(saved)
+    assert(p.individual("army_patch") and p.exception("bandit_patch") and p.exception("matches"))
+    p.load_stacking({inventory_tetris_stacking=false})
+    assert(not p.exception("army_patch") and not p.individual("meal"))
+    print("PASS twelve faction patches, saved exceptions, opt-outs, protected items and legacy stacking")
+end
+do
     local p=profiles({hip_equipment={enabled="false",compact="false",show_weight="false",allow_loaded_swaps="false"},
         hip_slot={it_hip_light="false"},rules={belt_cargo="*"}})
     local cfg=p.hip_config()
