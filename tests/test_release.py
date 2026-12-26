@@ -10,6 +10,58 @@ from tools import package, pages
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_inventory_icon_coverage(self):
+        items = (package.ROOT / package.PACK_ITEMS).read_text()
+        atlas = (package.ROOT / package.PACKS).read_bytes()
+        package.validate_sprites(items, "pack", 512, atlas)
+        # A valid DDS header alone cannot catch an empty Runner or a broken gutter.
+        blank = bytearray(atlas)
+        key, x, y, w, h = next(package.sprite_rects(items, "pack", 512))
+        self.assertEqual(key, "it_pack_runner")
+        for row in range(y, y+h, 4):
+            for col in range(x, x+w, 4):
+                offset = 128 + (row//4 * 128 + col//4)*16
+                blank[offset:offset+8] = bytes(8)
+        with self.assertRaisesRegex(ValueError, key):
+            package.validate_sprites(items, "pack", 512, blank)
+        bleed = bytearray(atlas)
+        bleed[128:136] = bytes([255]) + bytes(7)
+        with self.assertRaisesRegex(ValueError, "bleed"):
+            package.validate_sprites(items, "pack", 512, bleed)
+
+    def test_world_visuals(self):
+        tables = (package.ITEMS, package.PACK_ITEMS, package.POUCH_ITEMS, package.CASE_ITEMS)
+        files = {path: (package.ROOT / path).read_bytes() for path in package.FILES}
+        self.assertEqual(len(package.WORLD_ASSETS), 42)
+        package.validate_world_visuals(files)
+        # Both the Runner and Courier used this missing optional mesh.
+        for key in ("it_pack_runner", "it_pack_courier"):
+            line = fr"visual = dynamics\inventory_tetris\{key}.ogf".encode()
+            missing = rb"visual = dynamics\devices\dev_rukzak\dev_rukzak_sta_bl.ogf"
+            changed = files[package.PACK_ITEMS].replace(line, missing)
+            with self.subTest(section=key), self.assertRaisesRegex(ValueError, "visual"):
+                package.validate_world_visuals({**files, package.PACK_ITEMS: changed})
+        # A missing explicit visual would silently inherit the parent item's model.
+        for table in tables:
+            lines = files[table].splitlines(keepends=True)
+            index = next(i for i, line in enumerate(lines) if line.startswith(b"visual ="))
+            for replacement in (b"", lines[index] * 2):
+                changed = b"".join(lines[:index] + [replacement] + lines[index+1:])
+                with self.subTest(table=table, replacement=replacement), self.assertRaisesRegex(ValueError, "visual"):
+                    package.validate_world_visuals({**files, table: changed})
+
+        for path in package.WORLD_ASSETS["it_pack_runner"]:
+            with self.subTest(missing=path), self.assertRaises(ValueError):
+                package.validate_world_visuals({k: v for k, v in files.items() if k != path})
+        for key in ("it_pack_runner", "it_pack_trapper", "it_rig_issue", "it_pouch_tall",
+                    "it_case_ammo", "it_hip_trail"):
+            model, texture = (files[path] for path in package.WORLD_ASSETS[key])
+            for bad_mesh, bad_dds in ((model[:-1], texture), (model, texture[:-1]),
+                                      (model.replace(key.encode(), b"x"*len(key)), texture)):
+                with self.subTest(section=key), self.assertRaises(ValueError):
+                    package.validate_world_model(key, bad_mesh, bad_dds)
+
+
     def test_tag_overrides_development_version(self):
         main = package.SCRIPTS + ".script"
         original = (package.ROOT / main).read_bytes()

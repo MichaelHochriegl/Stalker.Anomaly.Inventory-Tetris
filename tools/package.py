@@ -2,7 +2,9 @@
 
 import argparse
 import hashlib
+import math
 import re
+import struct
 import subprocess
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -25,6 +27,19 @@ RIG_LAYOUTS = "gamedata/configs/inventory_tetris/rigs.ltx"
 BAG_LAYOUTS = "gamedata/configs/inventory_tetris/backpacks.ltx"
 PACKS = "gamedata/textures/ui/inventory_tetris_backpacks.dds"
 PACK_ITEMS = "gamedata/configs/mod_system_inventory_tetris_backpacks.ltx"
+WORLD_SECTIONS = {
+    "pack": "runner forager courier trapper orderly freighter marksman",
+    "rig": "patrol smersh cutaway marsh issue hunter drum type56 scout field_mk2 gunner assault_mk2",
+    "pouch": "small medium large tall advanced medical utility",
+    "case": "medical ammo ammo_large food_small food weapon weapon_large magazine parts hip pistol armor docs",
+    "hip": "light cartridge trail",
+}
+WORLD_ASSETS = {
+    key: (f"gamedata/meshes/dynamics/inventory_tetris/{key}.ogf",
+          f"gamedata/textures/inventory_tetris/{key}.dds")
+    for group, names in WORLD_SECTIONS.items()
+    for key in (f"it_{group}_{name}" for name in names.split())
+}
 PACK_LABELS = "gamedata/configs/text/eng/st_inventory_tetris_backpacks.xml"
 HIPS = "gamedata/textures/ui/inventory_tetris_hips.dds"
 CASES = "gamedata/textures/ui/inventory_tetris_cases.dds"
@@ -48,10 +63,103 @@ FILES = [SCRIPTS + "_controls.script", SCRIPTS + "_actions.script", SCRIPTS + "_
      "gamedata/configs/inventory_tetris/access.ltx", SCRIPTS + "_wheel.script", SCRIPTS + "_retrieval.script",
      SCRIPTS + "_help.script",
      "gamedata/configs/items/settings/mod_death_generic_inventory_tetris.ltx",
-     PACKS, PACK_ITEMS, PACK_LABELS, SCRIPTS + "_crafting.script", SCRIPTS + "_sources.script",
+     PACKS, PACK_ITEMS, PACK_LABELS, *(path for pair in WORLD_ASSETS.values() for path in pair),
+     SCRIPTS + "_crafting.script", SCRIPTS + "_sources.script",
      "gamedata/configs/mod_system_zzzz_inventory_tetris_magpouches.ltx",
      "gamedata/configs/items/settings/mod_craft_zzzz_inventory_tetris_magpouches.ltx",
      "gamedata/configs/items/settings/mod_parts_zzzz_inventory_tetris_magpouches.ltx"]
+
+
+def ogf_chunks(data):
+    """Uncompressed OGF v4 chunks used by the gear exporters."""
+    chunks = {}
+    offset = 0
+    while offset < len(data):
+        if offset + 8 > len(data):
+            raise ValueError("Incomplete OGF chunk header")
+        key, size = struct.unpack_from("<II", data, offset)
+        offset += 8
+        if offset + size > len(data) or key in chunks:
+            raise ValueError(f"Truncated or duplicate OGF chunk {key}")
+        chunks[key] = data[offset:offset+size]
+        offset += size
+    return chunks
+
+
+def validate_world_visuals(files):
+    """Check all section → OGF → DDS references before X-Ray tries to resolve them."""
+    visuals = {}
+    for path in (ITEMS, PACK_ITEMS, POUCH_ITEMS, CASE_ITEMS):
+        section = None
+        for line in files[path].decode().splitlines():
+            line = line.partition(";")[0].strip()
+            if line.startswith("["):
+                section = line[1:].partition("]")[0]
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "visual":
+                if section in visuals:
+                    raise ValueError(f"Duplicate visual in {section}")
+                visuals[section] = "gamedata/meshes/" + value.strip().replace("\\", "/")
+    expected = {key: paths[0] for key, paths in WORLD_ASSETS.items()}
+    if visuals != expected:
+        raise ValueError(f"Wrong or missing gear visual: {visuals.items() ^ expected.items()}")
+    triangles = []
+    for key, (mesh, texture) in WORLD_ASSETS.items():
+        try:
+            triangles.append(validate_world_model(key, files[mesh], files[texture]))
+        except (KeyError, ValueError, struct.error) as error:
+            raise ValueError(f"{key} world visual: {error}") from error
+    print(f"PASS {len(triangles)} world models, collision boxes and DDS mip chains "
+          f"({min(triangles)}–{max(triangles)} triangles)")
+
+
+def validate_world_model(key, data, dds):
+    model = ogf_chunks(data)
+    children = ogf_chunks(model.get(9, b""))
+    child = ogf_chunks(children.get(0, b""))
+    if (set(children) != {0} or model.get(1, b"")[:4] != b"\x04\x0a\0\0"
+            or child.get(1, b"")[:4] != b"\x04\x05\0\0" or len(model[1]) != 44
+            or child[1][4:] != model[1][4:]
+            or len(model.get(13, b"")) != 70 or not model[13].startswith(b"\1\0\0\0link\0\0")):
+        raise ValueError("Invalid rigid skeleton or visual header")
+    bounds = struct.unpack_from("<10f", model[1], 4)
+    if (not all(map(math.isfinite, bounds)) or not 0 < bounds[-1] < 2
+            or any(bounds[i] >= bounds[i+3] for i in range(3))):
+        raise ValueError("Invalid visual bounds")
+    hard = key.startswith("it_case_") and key not in {"it_case_medical", "it_case_hip", "it_case_docs"}
+    material = b"objects\\metal_box" if hard else b"objects\\clothes"
+    prefix = b"\1\0\0\0" + material + b"\0\1\0\0\0"
+    physics = model.get(16, b"")
+    if len(physics) != len(prefix)+224 or not physics.startswith(prefix):
+        raise ValueError("Invalid physics material or box")
+    box = struct.unpack_from("<6f", physics, len(prefix)+36)
+    for i in range(3):
+        if not (box[i+3] > 0 and bounds[i]-.001 <= box[i]-box[i+3]
+                and box[i]+box[i+3] <= bounds[i+3]+.001):
+            raise ValueError("Invalid collision box dimensions")
+    if child.get(2) != b"inventory_tetris\\" + key.encode() + b"\0models\\model\0":
+        raise ValueError("Model references the wrong texture or shader")
+    side = 2048 if key.startswith("it_pack_") else 1024
+    levels = side.bit_length()
+    size = 128 + sum(8 * max(1, (side//4) >> level)**2 for level in range(levels))
+    if (len(dds) != size or dds[:4] != b"DDS " or dds[84:88] != b"DXT1"
+            or struct.unpack_from("<II8xI", dds, 12) != (side, side, levels)):
+        raise ValueError(f"Expected a complete {side}px DXT1 mip chain")
+    vb, ib = child.get(3, b""), child.get(4, b"")
+    count = int.from_bytes(vb[4:8], "little")
+    indices = int.from_bytes(ib[:4], "little")
+    if (vb[:4] != b"\1\0\0\0" or not 0 < count <= 65535 or len(vb) != 8 + count*60
+            or not 0 < indices <= 3*8000 or indices % 3 or len(ib) != 4 + indices*2
+            or any(i >= count for i, in struct.iter_unpack("<H", ib[4:]))):
+        raise ValueError("Invalid vertex or triangle buffer")
+    for vertex in struct.iter_unpack("<14fI", vb[8:]):
+        if (vertex[-1] != 0 or not all(map(math.isfinite, vertex[:-1]))
+                or not all(0 <= v <= 1 for v in vertex[12:14])
+                or any(not bounds[i]-.0001 <= vertex[i] <= bounds[i+3]+.0001 for i in range(3))
+                or any(not .95 < math.hypot(*vertex[i:i+3]) < 1.05 for i in (3, 6, 9))):
+            raise ValueError("Invalid vertex, tangent basis, UV or bone assignment")
+    return indices//3
+
 
 
 def validate_atlas(atlas, height=256, width=512):
@@ -60,7 +168,7 @@ def validate_atlas(atlas, height=256, width=512):
         raise ValueError("Invalid DXT5 atlas")
 
 
-def validate_sprites(items, kind, height):
+def sprite_rects(items, kind, height):
     used = set()
     for block in items.split("[it_" + kind + "_")[1:]:
         block = block.split("[", 1)[0]
@@ -71,6 +179,37 @@ def validate_sprites(items, kind, height):
         if not cells or cells & used or (x+w)*50 > 512 or (y+h)*50 > height:
             raise ValueError(f"Bad {kind} sprite coordinates for {name}")
         used.update(cells)
+        yield f"it_{kind}_{name}", x*50, y*50, w*50, h*50
+
+
+def validate_sprites(items, kind, height, atlas):
+    """Check the actual DXT5 coverage, including cells that share a 4x4 block."""
+    width = 512
+    validate_atlas(atlas, height, width)
+    alpha = bytearray(width * height)
+    for offset in range(128, len(atlas), 16):
+        a, b = atlas[offset:offset+2]
+        if a == b == 0 and not any(atlas[offset+2:offset+8]):
+            continue
+        n = 7 if a > b else 5
+        palette = [a, b] + [((n-i)*a + i*b)//n for i in range(1, n)] + [0, 255]
+        bits = int.from_bytes(atlas[offset+2:offset+8], "little")
+        row, column = divmod((offset-128)//16, width//4)
+        for y in range(row*4, row*4+4):
+            for x in range(column*4, column*4+4):
+                alpha[y*width+x] = palette[bits & 7]
+                bits >>= 3
+    for name, x, y, w, h in sprite_rects(items, kind, height):
+        # Leave one transparent pixel on every side for linear sampling.
+        covered = 0
+        for j in range(y+1, y+h-1):
+            start = j*width+x+1
+            covered += sum(a >= 128 for a in alpha[start:start+w-2])
+            alpha[start:start+w-2] = bytes(w-2)
+        if covered < w*h//16:
+            raise ValueError(f"Missing or undersized icon for {name}")
+    if max(alpha) > 16:
+        raise ValueError(f"Stray pixels or icon bleed in {kind} atlas")
 
 
 def validate_progression(data, outputs):
@@ -199,7 +338,6 @@ def validate(files, gamma):
         raise ValueError("Expected Inventory Tetris License 1.0 in LICENSE")
     validate_atlas(files[EQUIPMENT], 1024, 1024)
     validate_atlas(files[FIELD], 1024, 2048)
-    validate_atlas(files[RIGS], 512)
     validate_pouch_removal(files, gamma)
     labels = {e.get("id") for e in ET.fromstring(files[GEAR]).findall("string") if e.findtext("text")}
     items = files[ITEMS].decode()
@@ -217,10 +355,10 @@ def validate(files, gamma):
     profiles = set(re.findall(r"^(it_rig_\w+)\s*=", files[RIG_LAYOUTS].decode(), re.M))
     if len(rigs) != 12 or rigs != profiles or rigs != recipes:
         raise ValueError("Rig definitions, recipes and profiles disagree")
-    validate_sprites(items, "rig", 512)
-    validate_atlas(files[PACKS], 512)
+    validate_sprites(items, "rig", 512, files[RIGS])
+    validate_world_visuals(files)
     sections = files[PACK_ITEMS].decode()
-    validate_sprites(sections, "pack", 512)
+    validate_sprites(sections, "pack", 512, files[PACKS])
     names = {e.get("id") for e in ET.fromstring(files[PACK_LABELS]).findall("string") if e.findtext("text")}
     packs = set(re.findall(r"^\[(it_pack_\w+)\]:itm_backpack$", sections, re.M))
     stock = {"itm_backpack", "equ_small_pack", "equ_small_military_pack", "equ_military_pack", "equ_tourist_pack"}
@@ -230,7 +368,6 @@ def validate(files, gamma):
             or packs | stock != set(re.findall(r"^(\w+)\s*=", layouts, re.M))
             or names != set(re.findall(r"= (st_it_\w+)", sections))):
         raise ValueError("Backpack definitions, recipes, labels and layouts disagree")
-    validate_atlas(files[POUCHES])
     sections = files[POUCH_ITEMS].decode()
     names = {e.get("id") for e in ET.fromstring(files[POUCH_LABELS]).findall("string") if e.findtext("text")}
     pouches = set(re.findall(r"^\[(it_pouch_\w+)\]", sections, re.M))
@@ -239,8 +376,7 @@ def validate(files, gamma):
     if (len(pouches) != 7 or pouches != recipes or pouches != layouts
             or names != set(re.findall(r"= (st_it_\w+)", sections))):
         raise ValueError("Pouch definitions, recipes, labels and profiles disagree")
-    validate_sprites(sections, "pouch", 256)
-    validate_atlas(files[CASES], 512)
+    validate_sprites(sections, "pouch", 256, files[POUCHES])
     data = files[CASE_ITEMS].decode()
     names = {e.get("id") for e in ET.fromstring(files[CASE_LABELS]).findall("string") if e.findtext("text")}
     if names != set(re.findall(r"= (st_it_\w+)", data)):
@@ -250,9 +386,8 @@ def validate(files, gamma):
     profiles = set(re.findall(r"^(it_case_\w+)\s*=", files[CASE_LAYOUTS].decode(), re.M))
     if len(cases) < 13 or cases != profiles or cases != recipes:
         raise ValueError("Case definitions, recipes and profiles disagree")
-    validate_sprites(data, "case", 512)
-    validate_atlas(files[HIPS], 64)
-    validate_sprites(data, "hip", 64)
+    validate_sprites(data, "case", 512, files[CASES])
+    validate_sprites(data, "hip", 64, files[HIPS])
     hips = set(re.findall(r"^\[(it_hip_\w+)\]", data, re.M))
     hip_recipes = set(re.findall(r"^x_(it_hip_\w+) ", files[RECIPES].decode(), re.M))
     hip_layouts = files[CASE_LAYOUTS].decode().split("[containers]", 1)[1].split("[", 1)[0]

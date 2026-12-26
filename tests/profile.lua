@@ -178,11 +178,10 @@ function actor:item_in_slot(slot)
     if slot==2 and self.active_item then return self:active_item() end
     return slots[slot]
 end
-local ratings={}
-local pack_ltx=upstream("GFY Full Pack","configs/items/outfits/o_backpack.ltx")
-for section,body in pack_ltx:gmatch("%[([%w_]+)%]([^%[]+)") do
-    ratings[section]=tonumber(body:match("additional_inventory_weight%s*=%s*(%d+)") or "")
-end
+-- Stock weights from Anomaly's packed configs/items/outfits/o_backpack.ltx.
+-- Exercise these even on machines that have no loose backpack replacer.
+local ratings={itm_backpack=21,equ_small_pack=28,equ_small_military_pack=34,
+    equ_military_pack=41,equ_tourist_pack=47}
 local kinds={rifle="w_rifle",tool="i_tool",bandage="i_medical",medkit="i_medical",part="i_part",beans="i_food",
     quest="i_quest",note="i_letter",ammo="w_ammo",powder="w_ammo",mag="w_ammo",unknown="custom"}
 local case_params={}

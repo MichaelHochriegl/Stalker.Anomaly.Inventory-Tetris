@@ -3,3 +3,27 @@ __pycache__/
 *.pyc
 /dist/
 /Inventory-Tetris-*.zip
+
+# Local project notes
+/AGENTS.md
+/DEVELOPMENT.md
+/PERFORMANCE.md
+/ROADMAP.md
+
+# Blender outputs and local review galleries. Keep the generation scripts,
+# original icon sheets in tools/ and runtime meshes and textures in gamedata/.
+/tools/field_models/boards/
+/tools/field_models/renders/
+/tools/field_models/scenes/
+/tools/field_models/items.js
+/tools/field_models/review.html
+/tools/field_models/weathered/boards/
+/tools/field_models/weathered/icons/
+/tools/field_models/weathered/production/
+/tools/field_models/weathered/renders/
+/tools/field_models/weathered/scenes/
+/tools/runner/Runner.blend
+/tools/runner/Runner.blend[0-9]*
+/tools/runner/renders/
+/tools/runner/review.html
+/tools/runner/runner_game.png
