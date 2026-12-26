@@ -11,9 +11,11 @@ local users,holds,retry,legacy,reported
 -- The shell and receipt flags can change after registration. Indexing the
 -- immutable host avoids copying pending state or assuming a unique shell.
 local stations
+local changed
 local next_check=0
 local function reset()
     stations={}
+    changed={}
     state,unreadable,reason,conflicts=persistence.fresh(),nil,nil,{}
     users,holds,retry,legacy,reported={},{},{},{},{}
 end
@@ -838,6 +840,16 @@ function retire(r)
     return true
 end
 
+-- A workshop can spend cargo without moving its shell to the actor.
+-- Schedule the same bottom-up refresh for workbench roots, including
+-- partial discharges which never emit a server unregister callback.
+function cargo_changed(r)
+    if r and not r.stationary and state.records[r.id]==r then
+        changed[r]=true
+        next_check=0
+    end
+end
+
 local function unregister(se)
     if not se or reason then return end
     -- Keep the original record for diagnostics. A later object with
@@ -853,6 +865,7 @@ local function unregister(se)
     -- Invalidate its outer placement before quarantining its own box.
     for _,container in pairs(state.records) do
         if container.items[se.id] then
+            cargo_changed(container)
             container.items[se.id]=nil
             container.count=math.max(0,container.count-1)
             next_check=0
@@ -986,6 +999,14 @@ function refresh(force)
     next_check=now+interval
     if not force then migrate() end
     local visited,owners={}
+    if next(changed) then
+        owners={}
+        for _,r in pairs(state.records) do if r.box and valid(r) then owners[r.box]=r end end
+        for r in pairs(changed) do
+            if state.records[r.id]==r then refresh_tree(outermost(r,owners),visited) end
+        end
+        changed={}
+    end
     for _,r in pairs(state.records) do
         -- No journal is active during idle refresh. Recover a pin even
         -- if an adapter failed partway through its finalization.

@@ -131,6 +131,9 @@ local function override(value,key)
     Q.init()
     return Q.crafting_config()[key]
 end
+for _,id in ipairs({"nested_carried","nested_workbench","nested_nearby","nested_toolkits","prefer_stored"}) do
+    assert(cfg[id] and not override("false",id) and not pcall(override,"yes",id),id)
+end
 assert(override("true") and not pcall(override,"maybe"))
 assert(not override("false","prefer_partial_materials") and not pcall(override,"1","prefer_partial_materials"))
 print("PASS",checks,"backpack fit checks,",trials,"packing, sorting, lock and position restore trials")

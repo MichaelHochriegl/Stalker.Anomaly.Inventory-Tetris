@@ -59,7 +59,7 @@ local function method(s,name)
 end
 local function run(profile)
     local enabled={}
-    for mod in read(root.."profiles/"..profile.."/modlist.txt"):gmatch("[^\n]+") do
+    for mod in read(dofile("tests/modlist.lua")(root,profile)):gmatch("[^\n]+") do
         if mod:sub(1,1)=="+" then enabled[#enabled+1]=mod:sub(2) end
     end
     local function file(name,optional)
@@ -503,7 +503,7 @@ local function run(profile)
     print("Control: inherited Loner DLTX entry also reaches zombied.")
 end
 for _,profile in ipairs({"CUSTOM","G.A.M.M.A"}) do
-    local f=io.open(root.."profiles/"..profile.."/modlist.txt","r")
+    local f=io.open(dofile("tests/modlist.lua")(root,profile),"r")
     if f then
         f:close()
         run(profile)

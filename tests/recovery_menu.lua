@@ -5,7 +5,8 @@ return function(t)
     t.execute(t.method(src,"exec")..t.method(src,"UI_MCM:Callback_Button"),m,"MCM button")
     local options={}
     local menu={_Cap={}}
-    local page=t.E.inventory_tetris_mcm.on_mcm_load().gr[8]
+    local pages=t.E.inventory_tetris_mcm.on_mcm_load().gr
+    local page=pages[#pages]
     assert(page.id=="support")
     for _,v in ipairs(page.gr) do
         if v.type=="button" then

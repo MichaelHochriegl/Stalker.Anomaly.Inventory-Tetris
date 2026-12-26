@@ -21,16 +21,29 @@ equ_tourist_pack = AAAABBBBBBBBBBCCCC/AAAABBBBBBBBBBCCCC/AAAABBBBBBBBBBCCCC/AAAA
 it_pack_freighter = AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF/AAABBBCCCDDDEEEFFF
 it_pack_marksman = ...AAAAAAAAAAAA.../...AAAAAAAAAAAA.../BBBCCCCCCCCCCCCDDD/BBBCCCCCCCCCCCCDDD/BBBEEEEEEEEEEEEDDD/BBBEEEEEEEEEEEEDDD/BBBFFFFFFGGGGGGDDD/BBBFFFFFFGGGGGGDDD/BBBFFFFFFGGGGGGDDD/BBBFFFFFFGGGGGGDDD
 
-; Workshop sources for Inventory Tetris recipes and upgrades using storage gear.
-; Loaded, equipped, open, locked and reserved items are always ineligible.
+; Workshop sources for gear recipes and recipes using packed ingredients.
+; Locked containers protect the entire branch. Loaded shells cannot be spent.
 [crafting]
 ; Native actions for Inventory Tetris gear. Storage protection is always active.
 allow_disassembly = true
 allow_repair = true
+; Include the active workbench and its nested containers.
 allow_workshop_stash = true
+; Master switches for stash access above and below also gate nested access.
 allow_nearby_stashes = true
+; The six Crafting page defaults. Each switch accepts true or false.
+; Turning off a container source leaves loose supplies available.
+nested_carried = true
+nested_workbench = true
+; Requires Craft From Stashes. Its workshop range is in metres.
+nested_nearby = true
+; A packed toolkit can meet a recipe requirement without spending a use.
+nested_toolkits = true
+; Spend workbench, nearby, loose carried, then packed carried materials.
+; Explicit ammo preferences in Craft From Stashes take precedence.
+prefer_stored = true
 prefer_low_condition = true
-; Use the smallest remaining supplies of thread first.
+; Within each source, use the smallest remaining supplies first.
 prefer_partial_materials = true
 ; If a selected spare moves, is loaded or is locked before Craft, cancel
 ; and reselect the recipe. Set true to let a different eligible spare replace it.

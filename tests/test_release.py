@@ -30,6 +30,7 @@ class ReleaseTests(unittest.TestCase):
                 archive = root / "dist/Inventory-Tetris-v9.8.7-beta.1.zip"
                 with ZipFile(archive) as release:
                     self.assertIn(b'local VERSION="9.8.7-beta.1"', release.read(main))
+                    self.assertTrue(release.read("README.md").startswith(b"# Inventory Tetris v9.8.7-beta.1\n"))
                     self.assertIn(archive.name.encode(), release.read("README.md"))
                     for name in package.FILES:
                         if name not in (main, "README.md"):
@@ -48,6 +49,7 @@ class ReleaseTests(unittest.TestCase):
     def test_local_build_keeps_source_version(self):
         main = package.SCRIPTS + ".script"
         source = b'local VERSION="1.2.3-dev"\r\n'
-        files = {main: source}
+        files = {main: source, "README.md": b"# Inventory Tetris\nInventory-Tetris-vX.Y.Z.zip"}
         self.assertEqual(package.prepare_version(files, None), "1.2.3-dev")
+        self.assertEqual(files["README.md"], b"# Inventory Tetris v1.2.3-dev\nInventory-Tetris-v1.2.3-dev.zip")
         self.assertEqual(files[main], source)

@@ -53,12 +53,12 @@ renegade_patch = true
 stalker_patch = true
 
 [storage_safety]
-; Time to wait in each normal transfer phase, 1000..30000 ms.
+; Time per normal transfer phase and workshop locker wait, 1000..30000 ms.
 transfer_timeout_ms = 6000
 ; Time to verify a reversal before holding drops and checking actual owners.
 ; A timeout never resends an outstanding request. Range 1000..60000 ms.
 recovery_timeout_ms = 6000
-; Delay between receipt checks after a pouch rollback times out, 35..1000 ms.
+; Delay between pouch rollback or pending workshop checks, 35..1000 ms.
 ; Outstanding transfers are never resent.
 pouch_retry_ms = 150
 ; Include per-mount cargo checks and counts in the storage report.

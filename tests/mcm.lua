@@ -23,11 +23,11 @@ local function setup(values,custom)
     return E,E.inventory_tetris_mcm.on_mcm_load()
 end
 
-local pages={"kit","items","windows","loot","access","menus","keys","support"}
+local pages={"kit","items","windows","loot","access","crafting","menus","keys","support"}
 local labels={ui_mcm_menu_inventory_tetris=true}
 local function inspect(menu,coords)
     local options={}
-    assert(menu.id=="inventory_tetris" and not menu.sh and #menu.gr==8)
+    assert(menu.id=="inventory_tetris" and not menu.sh and #menu.gr==#pages)
     local buttons=0
     for i,p in ipairs(menu.gr) do
         assert(p.id==pages[i] and p.sh and p.text)
@@ -59,7 +59,7 @@ local function inspect(menu,coords)
                 end
             end
         end
-        assert(count==({coords and 13 or 11,13,5,5,8,9,10,2})[i],p.id.." "..count)
+        assert(count==({coords and 13 or 11,13,5,5,8,6,9,10,2})[i],p.id.." "..count)
     end
     assert(buttons==5)
     return options
@@ -69,7 +69,10 @@ local E,menu=setup(blank)
 local stock=inspect(menu,false)
 assert(not next(blank) and stock.key_send.def==-1 and stock.require_mag_space.def)
 assert(stock.max_open.def==4 and stock.delay_ms.def==400 and stock.window_scale.def==100)
+local crafting={"nested_carried","nested_workbench","nested_nearby","nested_toolkits","prefer_stored","prefer_partial_materials"}
+for _,id in ipairs(crafting) do assert(stock[id].def==true,id) end
 local custom={
+    backpacks={crafting={nested_carried="false",nested_nearby="false",prefer_partial_materials="false"}},
     interaction={preferences={lines="false",strict_loose="true",logging="true"},
         windows={max_open="2",remember_positions="false",close_focused_on_escape="false"},
         smart_sort={auto_rotate="false",show_buttons="false"},
@@ -89,6 +92,7 @@ end
 values["inventory_tetris/kit/storage_width"]=357
 local env,tree=setup(values,custom)
 local opts=inspect(tree,true)
+assert(not opts.nested_carried.def and not opts.nested_nearby.def and not opts.prefer_partial_materials.def)
 assert(opts.storage_width.def==387 and opts.text_size.def==3 and opts.label_palette.def==2)
 assert(opts.slot_cells.def==2 and opts.window_x.def==88 and opts.overlay_threshold.def==41)
 assert(opts.key_open.def==87 and opts.key_send.def==-1 and opts.shortcut_hints.def==false)
@@ -125,6 +129,18 @@ values["inventory_tetris/windows/remember_positions"]=true
 values["inventory_tetris/windows/close_focused_on_escape"]=true
 values["inventory_tetris/loot/show_buttons"]=true
 values["inventory_tetris/loot/auto_rotate"]=true
+local cp="inventory_tetris/crafting/"
+local base=P.crafting_config()
+assert(not base.nested_carried and not base.nested_nearby and base.nested_toolkits and base.prefer_stored)
+for _,id in ipairs(crafting) do
+    values[cp..id]=not base[id]
+    local cfg=P.crafting_config(mock)
+    for _,key in ipairs(crafting) do assert((cfg[key]~=base[key])==(id==key),key) end
+    values[cp..id]=nil
+end
+values[cp.."nested_toolkits"]="false"
+assert(P.crafting_config(mock).nested_toolkits)
+values[cp.."nested_toolkits"]=false
 P.begin_display(mock)
 assert(P.windows_config().max_open==1 and P.windows_config().remember_positions and P.windows_config().close_focused_on_escape)
 assert(P.tooltip_config().enabled and P.tooltip_config().delay_ms==0)
@@ -141,7 +157,7 @@ values["inventory_tetris/windows/delay_ms"]=2501
 P.begin_display(mock)
 assert(P.windows_config().max_open==2 and P.tooltip_config().delay_ms==357)
 P.end_display()
-print("PASS eight MCM pages, 63 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
+print("PASS nine MCM pages, 69 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
 if not arg[1] then return end
 
 -- Run the installed indexer, value cache, Defaults, Reset, Discard and
@@ -200,7 +216,13 @@ gui:OnButton_Reset()
 assert(not m.opt_temp["inventory_tetris/items/overlay_threshold"] and m.opt_temp["inventory_tetris/kit/window_x"]==88)
 gui:On_Discard()
 assert(values["inventory_tetris/kit/window_x"]==710 and not next(m.opt_temp))
-for i=1,8 do select_page(i);gui:OnButton_Default() end
+select_page(6)
+assert(not P.crafting_config(m).nested_toolkits)
+gui:OnButton_Default()
+gui:On_Accept()
+assert(P.crafting_config(m).nested_toolkits and not P.crafting_config(m).nested_nearby)
+assert(values["inventory_tetris/kit/window_x"]==710)
+for i=1,#pages do select_page(i);gui:OnButton_Default() end
 gui:On_Accept()
 for _,p in ipairs(tree.gr) do
     for _,v in ipairs(p.gr) do
