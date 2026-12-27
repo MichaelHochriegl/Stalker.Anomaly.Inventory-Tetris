@@ -595,6 +595,23 @@ local function matching_stack(cc,obj,sec,explicit)
     return false
 end
 
+-- A loot bag can be populated before GUI_on_show. Once open, use the
+-- opening's options even if MCM changes while a sort is still running.
+function native_stash(gui)
+    local cc=gui.CC and gui.CC.actor_bag
+    local s=cc and cc.inventory_tetris_state
+    local opt=s and s.live and s.options or settings
+    return settings.enabled and opt.stash_stacking and inventory_tetris_external.classify(gui,gui.npc_id)=="stash"
+end
+
+local function available_in_stash(source,obj)
+    local id=obj:id()
+    local parent=obj:parent()
+    return parent and parent:id()==source and not inventory_tetris_loot.hidden(source,id)
+        and not inventory_tetris_transfer.collecting(id) and not inventory_tetris_transfer.using(id)
+        and not inventory_tetris_loot.requested(id)
+end
+
 local function separate_stacks()
     local class=utils_ui and utils_ui.UICellContainer
     local base=class and class.FindSimilar
@@ -608,8 +625,9 @@ local function separate_stacks()
         cell.Set=function(self,obj,area,...)
             if not area and self.area and self.showcase==0 and self.ID and obj and settings.enabled then
                 local bag=self.container and self.container.ID
-                if (bag=="actor_bag" or bag=="actor_trade_bag" or bag=="npc_bag")
-                    and self.section==obj:section() and inventory_tetris_profiles.loose_rounds(self.section) then
+                local native=bag=="npc_bag" or bag=="npc_trade_bag" or bag=="npc_trade" or bag=="actor_trade"
+                local player=bag=="actor_bag" or bag=="actor_trade_bag"
+                if self.section==obj:section() and (native or player and inventory_tetris_profiles.loose_rounds(self.section)) then
                     area=self.area
                 end
             end
@@ -621,7 +639,21 @@ local function separate_stacks()
         local player=self.ID=="actor_bag" or self.ID=="actor_trade_bag"
         local loot=self.ID=="npc_bag" and self.owner and self.owner.mode=="loot"
         if not settings.enabled or not obj or not (player or loot) then
+            -- Trader stock and both offers always keep native grouping.
             return base(self,obj,sec,...)
+        end
+        if loot and native_stash(self.owner) then
+            -- Let the installed picker, condition rules and other mods
+            -- choose the cell. Never substitute a different same-section
+            -- target after a veto or consult the player's placement map.
+            local source=self.owner.npc_id
+            if not available_in_stash(source,obj) then return false end
+            local ci=base(self,obj,sec,...)
+            if not ci then return ci end
+            local other=ci.ID and level.object_by_id(ci.ID)
+            if not other or other:section()~=obj:section() or not available_in_stash(source,other)
+                or inventory_tetris_storage.pinned(obj:id())~=inventory_tetris_storage.pinned(ci.ID) then return false end
+            return ci
         end
         if inventory_tetris_profiles.individual(obj:section()) then return false end
         if loot and not inventory_tetris_profiles.exception(obj:section()) then return base(self,obj,sec,...) end

@@ -3395,7 +3395,7 @@ local function backpack_tests()
                 assert(r.items[id] and world.boxes[r.box].children[id]==objs[id])
             end
         end
-        local function exercise(path)
+        local function exercise(path,trade_test)
             local take=method(inv,"UIInventory:LMode_TakeAll")
             local hf=io.open(root.."245- Hideout Furniture - Aoldri/gamedata/scripts/hf_monkeypatches.script","rb")
             if hf then
@@ -3406,7 +3406,7 @@ local function backpack_tests()
             execute(take:gsub("LMode_TakeAll","test_take_all"),I,"native Take All")
             dofile(path)({E=E,U=U,actor=actor,gui=gui,a=a,objs=objs,menu=menu,storage=storage,upstream=upstream,sample=sample,found=found,
                 field_cycle=automatic=="field_cycle",
-                method=method,execute=execute,obj=obj,
+                method=method,execute=execute,obj=obj,trade=trade_test,
                 stash=stash,body=body,tx=tx,store=store,slots=slots,pack=pack,world=world,mb=mb,qr=qr,
                 loot=loot,open=open,popup=popup,point=point,key=key,hover=hover,frame=frame,refresh=refresh,carried=carried,
                 start=start,release=release,drag=drag,cursor=function(panel,x,y)
@@ -3432,7 +3432,7 @@ local function backpack_tests()
             elseif automatic=="labels" then
                 exercise("tests/labels.lua")
             elseif automatic=="stacking" then
-                exercise("tests/stacking.lua")
+                exercise("tests/stacking.lua",{bag=bag,config=config})
             elseif automatic=="hips" or automatic=="field_cycle" then
                 exercise("tests/hips.lua")
             elseif automatic=="pouches" then

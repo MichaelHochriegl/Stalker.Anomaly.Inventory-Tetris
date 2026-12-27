@@ -35,11 +35,12 @@ return function(t)
     objs[827].condition=function()return .985 end
     ui.stack,ui.priler_stacking=true,true
     assert(profiles.individual("medkit") and profiles.individual("part"))
+    dofile("tests/stash_stacking.lua")(t)
     for id=831,834 do t.actor:transfer_item(objs[id],t.stash) end
     t.world:flush()
     t.loot(t.stash)
     local src=t.gui.CC.npc_bag
-    assert(src.indx_id[804]~=src.indx_id[805] and src.indx_id[805]~=src.indx_id[806])
+    assert(src.indx_id[804] and src.indx_id[804]==src.indx_id[805] and src.indx_id[805]==src.indx_id[806])
     assert(src.indx_id[831] and src.indx_id[831]==src.indx_id[832] and src.indx_id[831]~=src.indx_id[833])
     t.hide()
     for id=831,834 do t.stash:transfer_item(objs[id],t.actor) end

@@ -19,6 +19,8 @@
     <string id="ui_mcm_inventory_tetris_title_identification"><text>Container labels</text></string>
     <string id="ui_mcm_inventory_tetris_title_windows"><text>Container windows</text></string>
     <string id="ui_mcm_inventory_tetris_title_previews"><text>Hover previews</text></string>
+    <string id="ui_mcm_inventory_tetris_stash_stacking"><text>Stash stacking</text></string>
+    <string id="ui_mcm_inventory_tetris_stash_stacking_desc"><text>Group loose items in ordinary stashes using the game's stacking rules. Turn off to use your character's stacking rules there. Reopen the stash to apply. Your inventory, Quick Release and traders stay unchanged.</text></string>
     <string id="ui_mcm_inventory_tetris_title_filing"><text>Automatic filing</text></string>
     <string id="ui_mcm_inventory_tetris_title_sorting"><text>Smart sort</text></string>
     <string id="ui_mcm_inventory_tetris_title_supplies"><text>Medicine, food and drink</text></string>

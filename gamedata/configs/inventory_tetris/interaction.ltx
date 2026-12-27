@@ -16,6 +16,10 @@ require_mag_space = true
 strict_loose = false
 
 [stacking]
+; Loot & sorting. Use native Anomaly/GAMMA grouping in ordinary stashes.
+; false keeps the character's existing selective or legacy rules there.
+; Applies on reopening. Trader stock and offers always use native grouping.
+stash_stacking = true
 ; Initial rule for a new character. Saved with the character to avoid
 ; expanding an existing inventory beyond its capacity on load.
 ; true = loose rounds plus exceptions. false = native and per-case rules.

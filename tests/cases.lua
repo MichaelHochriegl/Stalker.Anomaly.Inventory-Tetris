@@ -80,6 +80,7 @@ do
     assert(not p.split_ammo("ammo"))
     assert(not pcall(profiles,nil,nil,{stacking={split_ammo_on_shift_drag="maybe"}}))
     assert(not pcall(profiles,nil,nil,{stacking={restrict_stacks="maybe"}}))
+    assert(not pcall(profiles,nil,nil,{stacking={stash_stacking="maybe"}}))
     assert(not pcall(profiles,nil,nil,{stacking={preserve_servings="maybe"}}))
     assert(not pcall(profiles,nil,nil,{stack_exceptions={matches="unsafe"}}))
     print("PASS stacking LTX overrides, invalid inputs, protected types and per-character rules")

@@ -59,7 +59,7 @@ local function inspect(menu,coords)
                 end
             end
         end
-        assert(count==({coords and 17 or 15,13,5,5,8,6,9,10,2})[i],p.id.." "..count)
+        assert(count==({coords and 17 or 15,13,5,6,8,6,9,10,2})[i],p.id.." "..count)
     end
     assert(buttons==5)
     return options
@@ -67,6 +67,7 @@ end
 local blank={}
 local E,menu=setup(blank)
 local stock=inspect(menu,false)
+assert(stock.stash_stacking.def==true and stock.stash_stacking.type=="check")
 assert(not next(blank) and stock.key_send.def==-1 and stock.require_mag_space.def)
 assert(stock.max_open.def==4 and stock.delay_ms.def==400 and stock.window_scale.def==100)
 assert(stock.kit_layout.def==1 and stock.kit_layout.type=="list" and stock.kit_layout.content[2][2]=="it_adaptive")
@@ -78,6 +79,7 @@ for _,id in ipairs(crafting) do assert(stock[id].def==true,id) end
 local custom={
     backpacks={crafting={nested_carried="false",nested_nearby="false",prefer_partial_materials="false"}},
     interaction={preferences={lines="false",strict_loose="true",logging="true"},
+        stacking={stash_stacking="false"},
         windows={max_open="2",remember_positions="false",close_focused_on_escape="false"},
         smart_sort={auto_rotate="false",show_buttons="false"},
         automatic_distribution={from_ground="false",fast_transfer="false"},
@@ -125,8 +127,12 @@ P.init()
 env.ui_mcm=nil
 local bare=env.inventory_tetris_mcm.settings()
 assert(not bare.lines and bare.logging and bare.strict_loose and not bare.quick_slots)
-assert(not bare.from_ground and not bare.fast_transfer)
+assert(not bare.from_ground and not bare.fast_transfer and bare.stash_stacking==false)
 local mock={get=function(path) return values[path] end}
+env.ui_mcm=mock
+values["inventory_tetris/loot/stash_stacking"]=true
+assert(env.inventory_tetris_mcm.settings().stash_stacking and not opts.stash_stacking.def)
+env.ui_mcm=nil
 values["inventory_tetris/windows/max_open"]=1
 values["inventory_tetris/windows/container_previews"]=true
 values["inventory_tetris/windows/delay_ms"]=0
@@ -163,7 +169,7 @@ values["inventory_tetris/windows/delay_ms"]=2501
 P.begin_display(mock)
 assert(P.windows_config().max_open==2 and P.tooltip_config().delay_ms==357)
 P.end_display()
-print("PASS nine MCM pages, 73 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
+print("PASS nine MCM pages, 74 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
 if not arg[1] then return end
 
 -- Run the installed indexer, value cache, Defaults, Reset, Discard and
@@ -241,7 +247,7 @@ end
 assert(m.key_by_path["inventory_tetris/keys/key_open"]==87 and values["inventory_tetris/key_open"]==-1)
 env.ui_mcm=m
 local cfg=env.inventory_tetris_mcm.settings()
-assert(cfg.strict_loose and cfg.logging and cfg.medicine and not cfg.lines)
+assert(cfg.strict_loose and cfg.logging and cfg.medicine and not cfg.lines and cfg.stash_stacking==false)
 local keys=env.inventory_tetris_controls.snapshot(m)
 assert(keys.key_open==87 and keys.key_send==0 and not keys.shortcut_hints)
 P.begin_display(m)

@@ -27,6 +27,40 @@ function hidden(source,id)
     return search and (not search.is_item_hidden or search.is_item_hidden(source,id))
 end
 
+-- Native Ctrl moves check Cond_Move for the head, then dispatch every
+-- child by ID. Check those children too, before sending any of the stack.
+function allow_stash_stack(gui,id)
+    if not id or not gui.CC or not gui.CC.npc_bag or inventory_tetris_transfer.busy()
+        or inventory_tetris_distribution.pending() then return false end
+    local source=gui.npc_id
+    local visible=inventory_tetris_distribution.visible
+    local head,ci=visible(gui,id)
+    if not head or ci.ID~=id or not gui.Cond_Move then return false end
+    local sec,children=ci.section,{}
+    for child in pairs(ci.childs or {}) do
+        local obj,cell=visible(gui,child,sec)
+        if child==id or not obj or not rawequal(cell,ci) then return false end
+        children[child]=obj
+    end
+    for _,obj in pairs(children) do
+        if not gui:Cond_Move(obj,"npc_bag",nil,"actor_bag") or gui.npc_id~=source then return false end
+    end
+    -- Permission callbacks can refresh the list or change ownership.
+    local obj,cell=visible(gui,id,sec)
+    if not rawequal(obj,head) or not rawequal(cell,ci) or ci.ID~=id
+        or inventory_tetris_external.classify(gui,source)~="stash"
+        or inventory_tetris_inventory.guarded_cell(ci,"bulk") then return false end
+    for child in pairs(ci.childs or {}) do
+        if not children[child] then return false end
+    end
+    for child,original in pairs(children) do
+        local current,owner=visible(gui,child,sec)
+        if not ci.childs or not ci.childs[child] or not rawequal(original,current)
+            or not rawequal(owner,ci) then return false end
+    end
+    return not inventory_tetris_transfer.busy() and not inventory_tetris_distribution.pending()
+end
+
 function forget(id) requests[id]=nil end
 
 -- Preserve the exact source area for stale-cell checks. Only the logical

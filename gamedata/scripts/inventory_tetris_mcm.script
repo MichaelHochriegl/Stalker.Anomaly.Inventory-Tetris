@@ -5,7 +5,7 @@ local pages={
     {"kit","loadout","lines"},
     {"items"},
     {"windows","max_open","remember_positions","close_focused_on_escape","container_previews","delay_ms"},
-    {"loot","distribution","from_ground","fast_transfer","show_buttons","auto_rotate"},
+    {"loot","stash_stacking","distribution","from_ground","fast_transfer","show_buttons","auto_rotate"},
     {"access","medicine","wheel_provisions","wheel_indicators","quick_slots","backpack_retrieval",
         "reloads","require_mag_space","strict_loose"},
     {"crafting","nested_carried","nested_workbench","nested_nearby","nested_toolkits",
