@@ -259,16 +259,19 @@ for _,bad in ipairs({"type:other","-kind:w_ammo","kind:","section:"}) do
 end
 assert(not pcall(profiles,{containers={bad="1x1,typo"}}))
 do
-    local p=profiles(nil,{field_kit={storage_width="401",grid_scale="75",match_trade_size="false",
+    local p=profiles(nil,{field_kit={kit_layout="3",cell_target="0",target_pixels="65",storage_width="401",grid_scale="75",match_trade_size="false",
         grid_align="-1",window_scale="161",text_size="1.5",icon_scale="wrong"}})
     local f=p.field()
     assert(f.storage_width==401 and f.grid_scale==75 and not f.match_trade_size)
     assert(f.grid_align==50 and f.window_scale==100 and f.text_size==2 and f.icon_scale==100)
-    local prefs={storage_width=360,slot_cells=6,grid_scale=0,
+    assert(f.cell_target==1 and f.target_pixels==40)
+    local prefs={kit_layout=1.5,cell_target=2,target_pixels=23,storage_width=360,slot_cells=6,grid_scale=0,
         icon_scale=72,match_loot_size=false,match_trade_size=true}
     local m={get=function(path) return prefs[path:match("/([^/]+)$")] end}
     p.begin_display(m)
     local current=p.field()
+    assert(f.kit_layout==1 and current.kit_layout==1)
+    assert(current.cell_target==2 and current.target_pixels==40)
     assert(current.storage_width==360 and current.icon_scale==72 and current.slot_cells==3)
     assert(current.grid_scale==75 and current.match_trade_size and not current.match_loot_size)
     prefs.icon_scale=90

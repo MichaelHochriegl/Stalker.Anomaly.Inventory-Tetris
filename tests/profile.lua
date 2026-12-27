@@ -101,6 +101,10 @@ local W={}
 E.Frect=function()return {set=function(s,a,b,c,d) s.x1,s.y1,s.x2,s.y2=a,b,c,d; return s end} end
 function W:GetAbsoluteRect(r)
     r.x1,r.y1=self.ox or 0,self.oy or 0
+    if self.layout then
+        local parent=self.layout_parent
+        r.x1,r.y1=self.x+(parent and parent.x or 0),self.y+(parent and parent.y or 0)
+    end
     r.x2,r.y2=r.x1+self.w,r.y1+self.h
 end
 function W:GetHeading() return self.angle or 0 end
@@ -150,7 +154,8 @@ function W:SetScrollPos(p) self.pos=p end
 E.CScriptXmlInit=function() return {
     ParseFile=function(self,path) self.path=path end,
     InitStatic=function(self,k,parent)
-        if self.path~="ui_inventory_antifreeze.xml" then
+        -- The opening benchmark excludes the test-only disk read per widget.
+        if arg[4]~="opening" and self.path~="ui_inventory_antifreeze.xml" then
             local p="configs/ui/"..self.path
             local xml=self.path=="inventory_sections.xml" and upstream(sections,p) or read("gamedata/"..p)
             assert(xml:find("<"..k:match("[^:]+$").." "))
@@ -370,6 +375,7 @@ addon("inventory_tetris_profiles").init()
 addon("inventory_tetris_skin")
 addon("inventory_tetris_wrist")
 addon("inventory_tetris_geometry")
+addon("inventory_tetris_adaptive")
 local gear=addon("inventory_tetris_equipment")
 addon("inventory_tetris_slots")
 addon("inventory_tetris_external")
@@ -526,6 +532,32 @@ local function batch(n)
     local list={}
     for i=1,n do list[i]=obj(i,sample_sections[(i-1)%#sample_sections+1]) end
     return list
+end
+local native_xml
+local function panel(src,name)
+    local x,y,w,h=src:match("<"..name..' x="([%-0-9.]+)" y="([%-0-9.]+)" width="([%d.]+)" height="([%d.]+)"')
+    assert(h,name)
+    local win=window(tonumber(w),tonumber(h))
+    win.x,win.y,win.layout=tonumber(x),tonumber(y),true
+    return win
+end
+local function manual(name,tag,n,source)
+    local xml=assert((source or native_xml):match("<"..tag.." .-</"..tag..">"))
+    local prof=panel(xml,tag)
+    local container=bag(name,prof.w,prof.h)
+    container.manual,container.disable_scroll,container.prof=true,true,prof
+    container:Scroll_Reinit(false)
+    for i=1,n do
+        container.cell[i]={cell=panel(xml,"cell_"..i),hl=window(),ico=window(),shadow=window(),bar=window()}
+    end
+    return container
+end
+if arg[4]=="opening" then
+    return dofile("tests/opening.lua")({
+        E=E,a=a,gui=gui,config=config,callbacks=callbacks,obj=obj,batch=batch,
+        panel=panel,manual=manual,upstream=upstream,window=window,read=read,
+        populate=populate,show=show,hide=hide,check=check,
+    })
 end
 if arg[4]=="performance" then
     return dofile("tests/performance.lua")({
@@ -1594,25 +1626,14 @@ end
 
 -- Use the profile's actual 16:9 panel and slot sizes. Validate all moved
 -- equipment rectangles, projected icons, filters, quick slots and restoration.
-local native_xml=upstream("GAMMA Enhanced GUI Inventory","configs/ui/ui_inventory_16.xml")
-local function panel(src,name)
-    local x,y,w,h=src:match("<"..name..' x="([%-0-9]+)" y="([%-0-9]+)" width="(%d+)" height="(%d+)"')
-    assert(h,name)
-    local win=window(tonumber(w),tonumber(h))
-    win.x,win.y=tonumber(x),tonumber(y)
-    return win
-end
-local function manual(name,tag,n)
-    local xml=assert(native_xml:match("<"..tag.." .-</"..tag..">"))
-    local prof=panel(xml,tag)
-    local container=bag(name,prof.w,prof.h)
-    container.manual,container.disable_scroll,container.prof=true,true,prof
-    container:Scroll_Reinit(false)
-    for i=1,n do
-        container.cell[i]={cell=panel(xml,"cell_"..i),hl=window(),ico=window(),shadow=window(),bar=window()}
-    end
-    return container
-end
+native_xml=upstream("GAMMA Enhanced GUI Inventory","configs/ui/ui_inventory_16.xml")
+dofile("tests/stock_kit.lua")({
+    E=E,gui=gui,a=a,config=config,panel=panel,manual=manual,window=window,upstream=upstream,
+    load=callbacks.load_state,fit=fit,equipment=equipment,populate=populate,obj=obj,
+    show=show,hide=hide,check=function() s=check(); return s end,lookup=lookup,
+    start=start,release=release,key=key,hover=hover,aspect=function(value) ratio,icon.ratio=value,value end
+})
+gui.player_dialog=panel(native_xml,"player")
 gui.player_background=panel(native_xml,"background")
 gui.equ_dialog=panel(native_xml,"equipment")
 gui.sort_dialog=panel(native_xml,"sorter")
@@ -1624,6 +1645,8 @@ gui.blocker_bkpk=panel(native_xml,"blocker_13")
 gui.scroll_prev,gui.scroll_next=window(),window()
 a.drag_up,a.drag_down=window(),window()
 a.prof=panel(native_xml,"cont_bag")
+gui.player_background.layout_parent,a.prof.layout_parent=gui.player_dialog,gui.player_dialog
+equ.prof.layout_parent,gui.sort_dialog.layout_parent=gui.equ_dialog,gui.equ_dialog
 config["inventory_tetris/kit/loadout"]=true
 local prev_x=equ.cell[7].cell.x
 local prev_pack,prev_blocker=equ.cell[13].cell.x,gui.blocker_bkpk.x
@@ -1723,7 +1746,7 @@ dofile("tests/overlays.lua")({
     fit=fit,equipment=equipment,populate=populate,obj=obj,method=method,upstream=upstream,execute=execute
 })
 dofile("tests/responsive.lua")({
-    E=E,gui=gui,a=a,slot=equ,belt=belt,quick=quickbar,load=callbacks.load_state,config=config,
+    E=E,gui=gui,a=a,slot=equ,belt=belt,quick=quickbar,window=window,load=callbacks.load_state,config=config,
     aspect=function(value) ratio,icon.ratio=value,value end,
     lookup=lookup,check=function() s=check(); return s end,show=show,hide=hide,fit=fit,bag=bag,
     equipment=equipment,populate=populate,obj=obj,hover=hover,start=start,key=key,release=release
@@ -2019,7 +2042,7 @@ do
             end
             active_bag=a
         else
-            assert(s.kit and a.scroll.w==352)
+            assert(s.kit and a.scroll.w==(E.inventory_tetris_profiles.field().kit_layout==2 and 606 or 352))
         end
         return s.panes
     end
@@ -2056,6 +2079,23 @@ do
         assert(lookup(241).x==18 and lookup(241).y==4)
         hide()
     end
+    -- Adaptive keeps full inventory width even with a narrow hidden search
+    -- panel. The visible search grid still has to fit every native column.
+    config["inventory_tetris/kit/kit_layout"]=2
+    ratio,icon.ratio=.75,.75
+    local oldCols=src.cols
+    src.cols=14
+    local adaptive=open("inventory")[false]
+    assert(math.abs(adaptive.dy*720/768-math.min(35.67,64*720/E.device().height))<.001)
+    hide()
+    for _,box in ipairs({true,false}) do
+        local loot=open("loot",box)[false]
+        assert(loot.dy<adaptive.dy and math.abs(loot.dx*src.cols-src.scroll.w)<.001)
+        hide()
+        assert(src.grid_size==41 and src.grid_line==2)
+    end
+    src.cols=oldCols
+    config["inventory_tetris/kit/kit_layout"]=nil
     assert(style.match_loot_size)
     ratio,icon.ratio=5/9,5/9
     local function native()
@@ -2071,7 +2111,7 @@ do
     config["inventory_tetris/kit/match_loot_size"]=false
     native()
     config["inventory_tetris/kit/match_loot_size"]=true
-    gui.equ_dialog.w=649
+    gui.equ_dialog.w=500
     native()
     gui.equ_dialog.w=650
     config["inventory_tetris/kit/loadout"]=false
