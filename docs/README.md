@@ -12,7 +12,7 @@ The [release workflow](../.github/workflows/release.yml) deploys this static sit
 
 Create a release on GitHub, choose a **new tag** on the tested commit and publish. The tag is the only version input. The title is free text. For example, `v0.18.0-beta.1` and `0.18.0-beta.1` both produce `Inventory-Tetris-v0.18.0-beta.1.zip`. Use letters, digits, dots, underscores or hyphens, beginning with a letter or digit.
 
-The workflow sets the version in the packaged script, README and Field Guide. It preserves the exact tag in all GitHub links. No source edits or version commits are needed. The **pages** job reports the site URL.
+The workflow sets the version in the packaged script, the ZIP filename in the README install instructions and the Field Guide. The README heading always stays **Inventory Tetris**. The workflow preserves the exact tag in all GitHub links. No source edits or version commits are needed. The **pages** job reports the site URL.
 
 ### Recover a release that has no ZIP
 

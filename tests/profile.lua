@@ -5080,7 +5080,9 @@ local function backpack_tests()
             end
             local b,p,p2,watch,vektor=obj(600,"wd_bracer"),obj(601,"wd_promin"),obj(602,"wd_promin"),
                 obj(603,"wd_metro_watch"),obj(604,"wd_vektor")
-            ruck={b,p,p2,watch,vektor}
+            local glow,blue,spare=obj(606,"device_glowstick"),obj(607,"device_glowstick_blue"),obj(608,"device_glowstick_blue")
+            blue.condition=function() return .37 end
+            ruck={b,p,p2,watch,vektor,glow,blue,spare}
             a.stack=true
             config["inventory_tetris/kit/loadout"]=true
             fire("load_state",{})
@@ -5090,7 +5092,12 @@ local function backpack_tests()
             open()
             local baseline=mass()
             local wrist=E.inventory_tetris_wrist
-            assert(s.kit and s.panes.wrist and not s.incomplete and #s.board.items==5)
+            assert(s.kit and s.panes.wrist and not s.incomplete and #s.board.items==8)
+            assert(lookup(607)~=lookup(608) and s.slot_pool.wrist_bar.count.text=="0 / 4")
+            assert(not s.targets.side.icon.shown and not wrist.accepts("side",glow))
+            local side,watch_slot=s.targets.side,s.targets.wrist
+            assert(side.w==watch_slot.w and side.h==watch_slot.h and side.fill.texrect.x1==watch_slot.fill.texrect.x1)
+            assert(side.bg.text=="Glow" and side.bg.x+side.bg.w<=watch_slot.bg.x+.001)
             assert(lookup(601)~=lookup(602))
             local q=s.panes
             assert(q.wrist.dy==q.pocket.dy and q.pocket.dy==q[false].dy and q[true].dy==q.pocket.dy)
@@ -5108,6 +5115,13 @@ local function backpack_tests()
                 frame()
                 assert(E.inventory_tetris_slots.target(a,s)==k)
             end
+            point("side")
+            for _,x in ipairs({side.x+.01,side.x+side.w-.01}) do
+                mouse_x=a.st.ox+x
+                assert(E.inventory_tetris_slots.target(a,s)=="side")
+            end
+            mouse_x=a.st.ox+(side.x+side.w+watch_slot.x)/2
+            assert(not E.inventory_tetris_slots.target(a,s),"Glow caption expanded the drop target")
             local function change(k,id)
                 if id then
                     local it=assert(lookup(id))
@@ -5120,6 +5134,8 @@ local function backpack_tests()
             end
             change("forearm",601)
             assert(lookup(601) and not wrist.worn(601))
+            change("side",606)
+            assert(lookup(606) and not wrist.worn(606))
             local prior_texture=E.utils_xml.get_icons_texture
             E.utils_xml.get_icons_texture=function(sec) return "item_"..sec end
             change("wrist",603)
@@ -5136,10 +5152,22 @@ local function backpack_tests()
             actor.object_id=fetch
             change("bracer",600)
             change("forearm",601)
-            assert(wrist.worn(601) and wrist.worn(600) and #s.board.items==2)
+            assert(wrist.worn(601) and wrist.worn(600) and #s.board.items==5)
+            change("side",602)
+            assert(lookup(602) and not s.targets.side.object and not wrist.accepts("wrist",glow))
+            local iterate=actor.iterate_inventory
+            actor.iterate_inventory=function() error("glowstick hover rescanned inventory") end
+            assert(E.inventory_tetris_slots.accepts(a,"side",glow))
+            actor.iterate_inventory=iterate
+            change("side",606)
+            assert(wrist.worn(606) and not lookup(606) and s.slot_pool.wrist_bar.count.text=="4 / 4")
+            change("side",607)
+            assert(lookup(606) and lookup(608) and not lookup(607) and wrist.object("side")==blue)
+            assert(s.targets.side.icon.shown and s.targets.side.icon.texture=="item_device_glowstick_blue")
             change("forearm",602)
             assert(wrist.worn(602) and lookup(601) and not lookup(602))
             local cargo=assert(E.inventory_tetris_packs.contents(s))
+            assert(not cargo[607] and cargo[608] and not E.inventory_tetris_inventory.loose(blue))
             assert(cargo[601] and cargo[604] and not cargo[600] and not cargo[602] and not cargo[603])
             assert(not E.inventory_tetris_inventory.loose(p2) and not E.inventory_tetris_packs.cargo_allowed(b))
             local flags={ret_value=true}
@@ -5147,11 +5175,21 @@ local function backpack_tests()
             assert(flags.ret_value==false)
             change("bracer")
             assert(wrist.worn(603) and lookup(602) and lookup(600))
+            assert(lookup(607) and not s.targets.side.icon.shown and s.slot_pool.wrist_bar.count.text=="1 / 4")
             local data={}
             E.wd_slots.save_state(data)
             E.wd_slots.load_state(data)
             change("bracer",600)
             assert(wrist.worn(602) and not wrist.worn(601))
+            assert(wrist.object("side")==blue and lookup(608) and blue:condition()==.37)
+            E.wd_slots.unmount("side")
+            frame()
+            assert(lookup(607) and not s.targets.side.object and not s.targets.side.icon.shown)
+            change("side",607)
+            point("side");key(1,true)
+            local gx,gy=layout.vacancy(s.board,{w=1,h=1},false,false)
+            hover(gx,gy,false);key(1,false);frame()
+            assert(lookup(607).x==gx and lookup(607).y==gy and not wrist.worn(607))
             change("wrist",604)
             assert(wrist.worn(604) and lookup(603) and math.abs(mass()-baseline)<.0001)
             E.wd_slots.unmount("wrist")
@@ -5216,18 +5254,23 @@ local function backpack_tests()
                 E.SYS_GetParam=get
                 print("PASS 9x19 FMJ merge with worn bracer and Promin in the native ruck")
             end
-            -- Three available cells cannot accept two 2x1 devices together.
+            -- Four cells fit the bracer and Promin but not the glowstick too.
             local old=slots[13]
             slots[13]=obj(605,"custom_pack")
-            ruck={b,p2}
-            for i=1,15 do ruck[#ruck+1]=obj(610+i,"tool") end
+            ruck={b,p2,blue}
+            assert(E.wd_slots.mount(blue,true))
+            for i=1,14 do ruck[#ruck+1]=obj(610+i,"tool") end
             a.stack=false
             fire("load_state",{})
             world=dofile("tests/storage_world.lua")(E,actor,objs,ruck,fire,slots)
             world.online=true
             fire("actor_on_first_update")
             open()
-            assert(s.board.capacity==18 and s.board.used==15)
+            assert(s.board.capacity==18 and s.board.used==14 and wrist.worn(607))
+            change("bracer")
+            assert(wrist.worn(600) and wrist.worn(602) and wrist.worn(607) and not s.review)
+            change("side")
+            assert(lookup(607) and s.board.used==15 and not wrist.worn(607))
             change("bracer")
             assert(wrist.worn(600) and wrist.worn(602) and not s.review)
             hide()
@@ -5236,7 +5279,7 @@ local function backpack_tests()
             a.stack=true
             E.SYS_GetParam=prior
             config["inventory_tetris/kit/loadout"]=false
-            print("PASS WD adapter, shared pitch, locked Promin, swap, exact ID remount, quick release exclusion, full-pack refusal")
+            print("PASS WD bracer, Promin, glowstick and watch, exact ID swaps and remounts, Quick Release exclusion, full-pack refusal")
         end
         wrist_tests()
         local function direct_tests()

@@ -66,6 +66,7 @@ class ReleaseTests(unittest.TestCase):
         main = package.SCRIPTS + ".script"
         original = (package.ROOT / main).read_bytes()
         readme = (package.ROOT / "README.md").read_bytes()
+        self.assertEqual(readme.splitlines()[0], b"# Inventory Tetris")
         for tag in ("v9.8.7-beta.1", "9.8.7-beta.1", "V9.8.7-beta.1"):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -82,7 +83,7 @@ class ReleaseTests(unittest.TestCase):
                 archive = root / "dist/Inventory-Tetris-v9.8.7-beta.1.zip"
                 with ZipFile(archive) as release:
                     self.assertIn(b'local VERSION="9.8.7-beta.1"', release.read(main))
-                    self.assertTrue(release.read("README.md").startswith(b"# Inventory Tetris v9.8.7-beta.1\n"))
+                    self.assertEqual(release.read("README.md").splitlines()[0], b"# Inventory Tetris")
                     self.assertIn(archive.name.encode(), release.read("README.md"))
                     for name in package.FILES:
                         if name not in (main, "README.md"):
@@ -103,5 +104,5 @@ class ReleaseTests(unittest.TestCase):
         source = b'local VERSION="1.2.3-dev"\r\n'
         files = {main: source, "README.md": b"# Inventory Tetris\nInventory-Tetris-vX.Y.Z.zip"}
         self.assertEqual(package.prepare_version(files, None), "1.2.3-dev")
-        self.assertEqual(files["README.md"], b"# Inventory Tetris v1.2.3-dev\nInventory-Tetris-v1.2.3-dev.zip")
+        self.assertEqual(files["README.md"], b"# Inventory Tetris\nInventory-Tetris-v1.2.3-dev.zip")
         self.assertEqual(files[main], source)

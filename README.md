@@ -1,4 +1,4 @@
-# Inventory Tetris v1.0.0-dev.007
+# Inventory Tetris
 
 Inventory Tetris turns your inventory in **S.T.A.L.K.E.R. Anomaly** into a grid of compartments. Your rig, pockets, hip pouch and backpack each have their own layout. Where you pack supplies affects what you can reach in a fight. Rigs and backpacks keep their contents when you swap them or leave them in a stash.
 
@@ -9,13 +9,14 @@ Inventory Tetris turns your inventory in **S.T.A.L.K.E.R. Anomaly** into a grid 
 
 **GAMMA 0.9.5.1** includes everything you need for the grid and gear. Its standard installation provides **DLTX** support for the new items and the crafting materials for workshop recipes. Standalone Anomaly compatibility is unverified.
 
-These integrations are optional. The standard GAMMA profile already includes all of them except Priler’s fork of Mags Reloaded and Ammunition Management.
+These integrations are optional.
 
 | Feature | Mod needed |
 | --- | --- |
 | Nearby stash supplies at the workshop | Craft From Stashes |
 | In-game settings and recovery menu | Mod Configuration Menu (MCM) |
 | Free faction rig at character creation | MCM and New Game Loadout Items Injector |
+| Wearable Devices slots | Custom slots to store the Wearable Devices equipment |
 | Reloading detachable magazines from your rig | GAMMA Mags Reloaded (Priler’s fork) |
 | READY and PACK indicators on the wheel | Haru’s Quick Action Wheel |
 | Backpack search animations | FDDA Redone with backpack animations enabled |
@@ -24,8 +25,6 @@ These integrations are optional. The standard GAMMA profile already includes all
 ## Install with Mod Organizer 2
 
 Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile. Before upgrading Inventory Tetris, check the release notes for save compatibility and make a separate save.
-
-**Original inventory icons restored.** All 42 custom items use their original inventory artwork. Dropped gear keeps the weathered models and fitted straps from dev.006. No extra model pack is required. Saves from v1.0.0-beta.1 and dev.001 through dev.006 can continue. Item footprints, contents and save formats are unchanged.
 
 1. Close the game. Download the `Inventory-Tetris-vX.Y.Z.zip` asset from the release and select it in MO2’s archive installer. The **Source code** downloads are for development.
 2. Install it as a separate mod with `gamedata` at the top level. Enable only one version of Inventory Tetris and leave Pack-Grid disabled.

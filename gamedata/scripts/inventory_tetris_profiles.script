@@ -367,8 +367,12 @@ local function field_kit(ini)
         f[k]={tonumber(r),tonumber(g),tonumber(b)}
     end
     boolean(w,"enabled")
+    -- Older Field kit overrides predate the bracer's side mount.
+    w.side=w.side or "1"
+    w.side_label=w.side_label or "Glowstick"
+    w.order={"bracer","forearm","side","wrist"}
     w.cols=0
-    for _,k in ipairs({"bracer","forearm","wrist"}) do
+    for _,k in ipairs(w.order) do
         number(w,k,1,4,true)
         local label=w[k.."_label"]
         check(label and #label>=1 and #label<=16,"invalid Wrist label "..k)

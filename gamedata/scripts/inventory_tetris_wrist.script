@@ -1,6 +1,5 @@
 -- Optional Wearable Devices adapter. WD alone owns attachments, modules,
 -- power, remembered device IDs and save state. Never write these to our save.
-local sockets={"bracer","forearm","wrist"}
 local places
 function start(get_places) places=get_places end
 
@@ -15,11 +14,19 @@ function config()
     end
 end
 
+-- Probe the WD registry at layout time, after device registration.
+function panel()
+    local cfg=config()
+    if not cfg or wd_slots.get_slot_of("device_glowstick")=="side" then return cfg end
+    return setmetatable({order={"bracer","forearm","wrist"},side=false,cols=cfg.cols-cfg.side},{__index=cfg})
+end
+
 function slot(sec)
     if not sec or not config() then return end
     if d_bracer.is_bracer_section(sec) then return "bracer" end
     local k=wd_slots.get_slot_of(sec)
     if k=="forearm" or k=="wrist" then return k end
+    if k=="side" and sec:find("glowstick",1,true) then return k end
 end
 
 -- A stale ID can point to another tier or even another device on the
@@ -51,9 +58,10 @@ end
 -- Read WD again on every inventory rebuild or handover. Never cache an
 -- object across frames. Check section as well as ID after a dropped item.
 function mark(equipped)
-    if not config() then return false end
+    local cfg=config()
+    if not cfg then return false end
     local ids={}
-    for i,k in ipairs(sockets) do
+    for i,k in ipairs(cfg.order) do
         local o=resolve(k)
         local id=o and o:id()
         ids[i]=id or 0
@@ -63,16 +71,22 @@ function mark(equipped)
 end
 
 function worn(id)
-    if not id or not config() then return false end
-    for _,k in ipairs(sockets) do
+    local cfg=id and config()
+    if not cfg then return false end
+    for _,k in ipairs(cfg.order) do
         if resolve(k,id) then return true end
     end
     return false
 end
 
-function accepts(k,obj)
+function accepts(k,obj,preview)
     if not obj or slot(obj:section())~=k then return false end
     if k=="bracer" then return true end
+    if k=="side" then
+        if not object("bracer") then return false end
+        -- WD's glowstick lookup walks the inventory. Only do that on release.
+        if preview then return true end
+    end
     return wd_slots.can_mount(obj:section())==true
 end
 
@@ -120,7 +134,8 @@ end
 
 function change(cc,s,k,obj,col,row,where)
     local inv,access=inventory_tetris_inventory,inventory_tetris_access
-    if not config() or s.partial or s.window or s.syncing or s.dirty or cc.owner.update_info
+    local cfg=config()
+    if not cfg or s.partial or s.window or s.syncing or s.dirty or cc.owner.update_info
         or cc.owner.tg_info or inventory_tetris_transfer.busy() or access.wait_for_magazine()
         or not inv.current(s,inv.snapshot()) then
         access.notice("Close storage and open a stable All view first.")
@@ -128,17 +143,19 @@ function change(cc,s,k,obj,col,row,where)
     end
     local id=obj and obj:id()
     if id and (not accepts(k,obj) or not inv.loose(obj) or s.members[id]~=obj:section()) then
-        access.notice("Check device compatibility and equip a bracer for Promin.")
+        access.notice("Equip a bracer for a Promin or glowstick and check device compatibility.")
         return false
     end
     local prior=object(k)
+    if k=="side" and not prior and wd_slots.get_mounted(k) then return false end
     if not prior and not id then return false end
     local old={}
     if prior then old[1]=prior end
     if not id and k=="bracer" then
         -- WD detaches every non-bare attachment. The patch already
         -- occupies a normal inventory cell and needs no extra slot.
-        for _,name in ipairs({"forearm","wrist"}) do
+        for i=2,#cfg.order do
+            local name=cfg.order[i]
             local spec=wd_slots.get_mounted(name)
             if spec and not spec.bare then
                 local device=object(name)
@@ -168,7 +185,7 @@ function change(cc,s,k,obj,col,row,where)
     for restored,p in pairs(out) do
         if not worn(restored) then saved[restored]=p end
     end
-    for _,name in ipairs(sockets) do
+    for _,name in ipairs(cfg.order) do
         local mounted=object(name)
         if mounted then saved[mounted:id()]=nil end
     end

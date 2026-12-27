@@ -383,7 +383,16 @@ do
         assert(r.dx==b.dx and p.dx==b.dx and w.dx==b.dx)
         assert(r.slot.w==b.slot.w and r.slot.h==b.slot.h and r.slot.w==b.dx*slot_cells)
         assert(b.left+18*b.dx<=width+.0001 and b.left==r.left)
-        assert(w.slots.wrist.x+w.slots.wrist.w<=w.x+w.width+.0001)
+        local edge=w.x
+        for _,k in ipairs({"bracer","forearm","side","wrist"}) do
+            local slot=w.slots[k]
+            assert(slot.x>=edge and slot.w>0 and slot.y==w.slots.bracer.y)
+            edge=slot.x+slot.w
+        end
+        assert(edge<=w.x+w.width+.0001)
+        local glow,watch=w.slots.side,w.slots.wrist
+        assert(style.wrist.side==1 and glow.w==watch.w and glow.h==watch.h)
+        assert(watch.x-glow.x>=24*ratio-.0001)
         assert(w.y>=p.bottom or w.x>=p.x+p.width)
         if p.y==0 then
             assert(p.x>=r.x+r.width and w.x==p.x and w.y>p.bottom and w.bottom<=r.bottom+.0001)
