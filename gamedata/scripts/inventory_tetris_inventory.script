@@ -303,6 +303,8 @@ local function protect_actions(class)
             local id=type(value)=="number" and value or value and value:id()
             if inventory_tetris_access.active() and id and (reserved(id) or inventory_tetris_equipment.reserved(id) or inventory_tetris_storage.guarded(id,"bulk")
                 or (cc and cc.GetCell_ID and guarded_cell(cc:GetCell_ID(id),"bulk"))) then return false end
+            if bag=="npc_bag" and gui.mode=="loot" and inventory_tetris_access.native_stash(gui)
+                and not inventory_tetris_loot.allow_stash_stack(gui,id) then return false end
             return bulk_action(gui,all,value,bag,...)
         end
     end

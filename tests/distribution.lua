@@ -305,6 +305,7 @@ return function(t)
     t.reload()
     frame(500)
     t.loot(public)
+    assert(not E.inventory_tetris_access.native_stash(gui))
     local retained=boxes.destinations(state(),cfg,true)
     assert(#retained==2)
     for _,target in ipairs(retained) do assert(target.path[1].id==803) end

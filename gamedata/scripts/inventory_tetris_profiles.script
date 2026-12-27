@@ -611,6 +611,7 @@ function preference_defaults()
     base("quick_slots",true,"access","quick_wheel","quick_slots")
     base("backpack_retrieval",true,"access","backpack_retrieval","enabled")
     base("distribution",true,"interaction","automatic_distribution","enabled")
+    option("stash_stacking","interaction","stacking","stash_stacking",true).source=true
     for _,key in ipairs({"from_ground","fast_transfer"}) do
         option(key,"interaction","automatic_distribution",key,true).source=true
     end
@@ -864,7 +865,7 @@ function expanded(sec,equipped)
 end
 
 local function interaction(ini)
-    stacking=settings(ini,"stacking",{restrict_stacks=true,split_ammo_on_shift_drag=true,
+    stacking=settings(ini,"stacking",{stash_stacking=true,restrict_stacks=true,split_ammo_on_shift_drag=true,
         preserve_servings=true,exact_manual_use=true})
     stacking.exceptions=ini:section_exist("stack_exceptions") and read(ini,"stack_exceptions",function(v)
         check(v=="true" or v=="false","expected true or false")
