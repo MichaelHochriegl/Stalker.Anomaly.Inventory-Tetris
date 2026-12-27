@@ -1,0 +1,113 @@
+-- Read native bounds on open or inventory changes, never from an idle tick.
+local min,max=math.min,math.max
+
+function rect(win)
+    local r=Frect():set(0,0,0,0)
+    win:GetAbsoluteRect(r)
+    return r
+end
+
+-- Some addons register their inventory panel directly on the HUD. Discover
+-- loaded publishers once per opening. Retain only namespace names.
+local function publishers()
+    local found={}
+    for name,m in pairs(_G) do
+        if type(name)=="string" and type(m)=="table" and (rawget(m,"HUD") or
+            (rawget(m,"ShowHUD") and rawget(m,"HideHUD"))) then
+            found[#found+1]=name
+        end
+    end
+    return found
+end
+local function background(name)
+    local m=rawget(_G,name)
+    local hud=type(m)=="table" and rawget(m,"HUD")
+    local win=hud and hud.background
+    if win and win:IsShown() then return rect(win) end
+end
+
+local function limits(gui,a)
+    local left,right=0,1024
+    local function reserve(r)
+        if not r or r.y2<=a.top or r.y1>=a.bottom or r.x2<=0 or r.x1>=1024
+            or r.x2<=r.x1 or r.y2<=r.y1 then return end
+        if r.x2<=a.center then left=max(left,r.x2+a.gap)
+        elseif r.x1>=a.center then right=min(right,r.x1-a.gap)
+        else left,right=1024,0 end
+    end
+    for _,name in ipairs(a.names) do
+        local ok,r=pcall(background,name)
+        if ok then reserve(r) end
+    end
+    for _,key in ipairs({"npc_dialog","npc_up_dialog"}) do
+        local panel=gui[key]
+        if panel and panel:IsShown() then reserve(rect(panel)) end
+    end
+    return left,right
+end
+
+-- Take a fresh measurement after the host has finished opening. Only the
+-- active inventory keeps these bounds, for subsequent board rebuilds.
+function inputs(cc,s,f,columns,height,names)
+    local gui=cc.owner
+    local bag=rect(cc.prof)
+    local eq=gui.equ_dialog and rect(gui.equ_dialog)
+    local a={bag=bag,eq=eq,columns=columns,height=height,ratio=s.ratio,
+        gap=f.section_gap*s.ratio,margin=1024*f.gameplay_space/100,
+        center=(bag.x1+bag.x2)/2,top=bag.y1,bottom=bag.y2,names=names or publishers()}
+    if eq then
+        a.top,a.bottom=min(a.top,eq.y1),max(a.bottom,eq.y2)
+    end
+    a.left,a.right=limits(gui,a)
+    return a
+end
+
+-- Move an adjacent column as a unit. Leave the original gap between
+-- equipment and bag intact and reserve scenery beyond any occupied panel.
+function expansion(cc,a,wanted)
+    local gui=cc.owner
+    local e,b=a.eq,a.bag
+    if not (gui.player_dialog and gui.player_background and e and gui.CC.actor_equ
+        and gui.CC.actor_equ.manual) then return end
+    local more=wanted-cc.scroll:GetWidth()
+    if more<=0 or e.y2<=b.y1 or e.y1>=b.y2 then return end
+    local p=rect(gui.player_dialog)
+    if b.x1<p.x1 or b.x2>p.x2 or b.y1<p.y1 or b.y2>p.y2 then return end
+    local lo,hi=e.x1,e.x2
+    for _,id in ipairs({"scroll_prev","scroll_next"}) do
+        if gui[id] then
+            local r=rect(gui[id])
+            lo,hi=min(lo,r.x1),max(hi,r.x2)
+        end
+    end
+    if e.x2<=b.x1 and b.x2<=a.right then
+        return -max(0,min(more,min(lo,p.x1)-a.left-a.margin))
+    elseif e.x1>=b.x2 and b.x1>=a.left then
+        return max(0,min(more,a.right-a.margin-max(hi,p.x2)))
+    end
+end
+
+local function moved(win,previous)
+    if not win then return previous~=nil end
+    if not previous then return true end
+    local r=rect(win)
+    return r.x1~=previous.x1 or r.y1~=previous.y1 or r.x2~=previous.x2 or r.y2~=previous.y2
+end
+
+-- Called only during a board rebuild. Restore native coordinates before
+-- measuring again if a style, viewport, HUD or worn profile changed.
+function changed(cc,s,columns,height)
+    local a=s.adaptive
+    if a.columns~=columns or a.height~=height or a.ratio~=s.ratio
+        or cc.scroll:GetWidth()~=s.width or cc.scroll:GetHeight()~=s.viewport
+        or moved(cc.prof,a.bag) or moved(cc.owner.equ_dialog,a.eq) then return true end
+    local left,right=limits(cc.owner,a)
+    return left~=a.left or right~=a.right
+end
+
+function applied(cc,s,a)
+    a.bag=rect(cc.prof)
+    a.eq=cc.owner.equ_dialog and rect(cc.owner.equ_dialog)
+    s.adaptive=a
+    return a.target
+end

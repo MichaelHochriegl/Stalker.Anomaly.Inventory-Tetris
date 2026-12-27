@@ -3,8 +3,17 @@
 ; Enables equipment framing on compatible GAMMA layouts. MCM may opt out.
 equipment = true
 ; Use Defaults on Field kit in MCM after changing saved layout preferences.
-; Storage and equipment share a fixed total width on GAMMA Enhanced GUI.
-; Storage width in UI units (316..410). Equipment receives the remainder.
+; 1 Standard (default), 2 Adaptive. Requires equipment view.
+kit_layout = 1
+; Adaptive pitch in physical pixels before grid_scale. 1 Automatic targets
+; 5% of screen height (36..64 px), 2 Custom uses target_pixels (24..64 px).
+; Space for live panels and the widest grid takes precedence.
+cell_target = 1
+target_pixels = 40
+; Adaptive leaves this percentage of screen width for the backpack animation
+; when expanding beside equipment (0..35). Visible HUD panels also take space.
+gameplay_space = 15
+; Standard storage width in UI units (316..410) when equipment trays fit.
 storage_width = 352
 ; Percent of the fitted pitch (70..100), then artwork fill (65..100).
 ; Neither changes the number of cells or the clickable footprint.
@@ -36,7 +45,7 @@ overlay_inspection = true
 ; Allow Pockets beside the rig when the Wrist row needs to wrap.
 ; Without a Hip Pouch slot, Wrist can also fit there under Pockets.
 compact_wrist = true
-; One shared cell size. Shrinks to fit the widest grid in the player pane.
+; Standard cell size (16..64 UI units). Shrinks to fit the widest grid.
 cell_size = 46
 ; Both equipment slots use the same square, measured in cells.
 slot_cells = 3

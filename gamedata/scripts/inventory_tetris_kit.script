@@ -1,18 +1,22 @@
--- Two columns within GAMMA's player pane. The existing health display,
--- stats, belt, quick bindings, picker, filters and equipment actions stay live.
--- Coordinates are in the native 1024 x 768 UI space, relative to cont_equ.
+-- Slot rectangles are local Field kit artwork coordinates. The host frame,
+-- origin, space for equipment and bag width are measured at each opening.
 local theme=inventory_tetris_profiles
--- Right edge of the player bag stays at x=606. Reallocate the same
--- amount from the equipment rail, retaining the native filter strip.
-local function split(ratio)
-    local width=math.min(theme.field().storage_width,595-math.max(184,216*ratio))
-    local delta=width-352
-    local quick=146+math.floor(delta*4/9+.5)
-    local belt=330+delta-quick
-    return {width=width,delta=delta,equip=243-delta,quick=quick,belt=belt,
-        start=294-delta,belt_x=645-belt,qs=quick/146,bs=belt/184}
-end
+local space=inventory_tetris_adaptive
+local min,max=math.min,math.max
+local horizontal={
+        [3]={0,20,214,72},   [2]={220,20,214,72},
+        [12]={0,115,82,100}, [7]={88,115,82,100},
+        [1]={176,115,126,38},[5]={308,115,126,38},
+        [6]={176,176,44,39}, [4]={224,176,64,39},
+        [8]={292,176,42,39}, [9]={338,176,46,39}, [10]={388,176,46,39}
+}
+
 local function bounds(layout,v)
+    if layout.horizontal then
+        local r=horizontal[v[1]]
+        local scale=layout.equip/434
+        return r[1]*scale,r[2],r[3]*scale,r[4]
+    end
     -- Round shared endpoints, never individual widths.
     local function edge(x) return math.floor(x*layout.equip/243+.5) end
     return edge(v[3]),v[4],edge(v[3]+v[5])-edge(v[3]),v[6]
@@ -43,7 +47,9 @@ local function move(k,w,x,y,width,height)
         local p=w:GetWndPos()
         k.saved[w]={p.x,p.y,w:GetWidth(),w:GetHeight()}
     end
-    box(w,x,y,width or w:GetWidth(),height or w:GetHeight())
+    local pos=k.saved[w]
+    pos[5],pos[6],pos[7],pos[8]=x,y,width or w:GetWidth(),height or w:GetHeight()
+    box(w,pos[5],pos[6],pos[7],pos[8])
 end
 
 -- Manual containers still own a CUIScrollView. Its cached content size
@@ -91,30 +97,87 @@ local function decorate(gui,s,l)
 
     -- Leave the native portrait, faction overlay and stats above the
     -- loadout alone. Each legend sits inside the lip of its own tray.
-    material("steel",0,153,664,586)
+    material("steel",l.back,l.y-4,l.back_width,l.bottom-l.y+7)
     for i,v in ipairs(slots) do
         local x,y,w,h=bounds(l,v)
-        x,y=16+x,157+y
+        x,y=l.x+l.offset+x,l.y+y
         material(liners[v[1]] or "small",x-1,y-18,w+2,h+19)
         local tab=math.min(w,(#v[2]*7*theme.text_factor()+24)*s.ratio)
         material(i%2==0 and "tab" or "tag",x,y-16,tab,16)
         label(v[2],x,y-16,w)
     end
-    material("short",l.start-2,159,l.quick,17)
-    label("QUICK ACCESS",l.start-2,159,l.quick)
-    for i=0,3 do material(i%2==0 and "small" or "pack",l.start-1+i*37*l.qs,179,34*l.qs,48) end
-    material("strap",l.belt_x-2,159,l.belt,17)
-    label("BELT",l.belt_x-2,159,110)
-    for i=0,4 do material(i%2==0 and "pack" or "small",l.belt_x-1+i*37*l.bs,179,33*l.bs,48) end
+    material("short",l.start+l.offset-1,l.quick_y-20,l.quick,17)
+    label("QUICK ACCESS",l.start+l.offset-1,l.quick_y-20,l.quick)
+    for i=0,3 do material(i%2==0 and "small" or "pack",l.start+l.offset+i*37*l.qs,l.quick_y,34*l.qs,l.quick_h) end
+    material("strap",l.belt_x+l.offset-1,l.belt_y-20,l.belt,17)
+    label("BELT",l.belt_x+l.offset-1,l.belt_y-20,110)
+    for i=0,4 do material(i%2==0 and "pack" or "small",l.belt_x+l.offset+i*37*l.bs,l.belt_y,33*l.bs,l.belt_h) end
 end
 
-local function compatible(cc,gui)
+-- A separate vertical equipment column can slide as one unit. Leave the
+-- native header, footer and decorations anchored on screen. Only the bag
+-- and its hit regions grow. No per-skin lists of portrait or stat controls.
+local function expand(cc,s,k,delta)
+    local gui=cc.owner
+    local extra=math.abs(delta)
+    local dx=min(0,delta)
+    local function shift(win,x,grow)
+        if not win then return end
+        local p=win:GetWndPos()
+        move(k,win,p.x+x,p.y,win:GetWidth()+(grow or 0))
+    end
+    shift(gui.equ_dialog,delta)
+    shift(gui.scroll_prev,delta)
+    shift(gui.scroll_next,delta)
+    -- The native drag handler tests the drop-to-ground area before slots.
+    -- Never leave it underneath a relocated weapon, filter or belt button.
+    local trash=gui.trash
+    if trash and trash:IsShown() then
+        local r,e=space.rect(trash),space.rect(gui.equ_dialog)
+        local p=trash:GetWndPos()
+        local lo,hi=e.x1,e.x2
+        for _,id in ipairs({"scroll_prev","scroll_next"}) do
+            if gui[id] then
+                local button=space.rect(gui[id])
+                lo,hi=min(lo,button.x1),max(hi,button.x2)
+            end
+        end
+        if delta<0 and r.x2>lo then
+            move(k,trash,p.x,p.y,max(0,lo-r.x1))
+        elseif delta>0 and r.x1<hi then
+            move(k,trash,p.x+hi-r.x1,p.y,max(0,r.x2-hi))
+        end
+    end
+    local b=space.rect(cc.prof)
+    local bg=space.rect(gui.player_background)
+    local width=cc.prof:GetWidth()+extra
+    shift(cc.prof,dx,extra)
+    shift(cc.scroll,0,extra)
+    shift(cc.drag_up,0,extra)
+    shift(cc.drag_down,0,extra)
+
+    -- The backing is a sibling of the native scroll content, underneath it.
+    -- Reuse it even on a sequence of style changes.
+    if not s.extension or not rawequal(s.extension_parent,gui.player_background) then
+        local xml=CScriptXmlInit()
+        xml:ParseFile("inventory_tetris.xml")
+        s.extension=xml:InitStatic("tile",gui.player_background)
+        s.extension_parent=gui.player_background
+    end
+    skin.apply(s.extension,"steel")
+    box(s.extension,b.x1+dx-bg.x1-2,b.y1-bg.y1-2,width+4,cc.prof:GetHeight()+4)
+    s.extension:Show(true)
+end
+
+-- A horizontal loadout above the bag with a vertical filter strip has room
+-- for the Field kit trays. Check containment and minimum usable dimensions,
+-- never a particular skin's XML fingerprint.
+local function supports_trays(cc,gui)
     local equ,belt,quick=gui.CC.actor_equ,gui.CC.actor_belt,gui.CC.actor_quick
     if not (gui.player_background and gui.equ_dialog and gui.sort_dialog
         and equ and belt and quick and equ.manual and belt.manual and quick.manual
         and cc.prof and equ.prof and equ.cell and belt.cell and quick.cell
-        and gui.equ_dialog:GetWidth()==650 and cc.prof:GetWidth()==606 and cc.prof:GetHeight()==430
-        and gui.player_background:GetWidth()==664 and equ.prof:GetHeight()==307) then return false end
+        and gui.player_dialog and gui.sort_dialog:GetHeight()>gui.sort_dialog:GetWidth()) then return end
     for _,c in ipairs({cc,equ,belt,quick}) do
         if not (c.prof and c.scroll and c.st and c.grid_size) then return false end
     end
@@ -124,7 +187,55 @@ local function compatible(cc,gui)
     for i=1,5 do
         if not (belt.cell[i] and belt.cell[i].cell) or (i<5 and not (quick.cell[i] and quick.cell[i].cell)) then return false end
     end
-    return true
+    return equ.cell[3].cell:GetHeight()<=equ.cell[3].cell:GetWidth()
+end
+
+local function frame(cc,gui,ratio,a)
+    if not supports_trays(cc,gui) then return end
+    local panels=gui.CC
+    local bag=a and a.bag or space.rect(cc.prof)
+    local eq=a and a.eq or space.rect(gui.equ_dialog)
+    local bg=space.rect(gui.player_background)
+    local gear=space.rect(panels.actor_equ.prof)
+    local sort=space.rect(gui.sort_dialog)
+    local player=space.rect(gui.player_dialog)
+    if gear.y2>bag.y1+1 or sort.x2>bag.x1 or bag.x2>eq.x2 or bag.x2>bg.x2
+        or eq.x1<bg.x1-2 or math.abs(player.y1-eq.y1)>1 or math.abs(bg.y1-eq.y1)>1 then return end
+    local right=bag.x2-eq.x1
+    local origin=bag.x1-eq.x1
+    local strip=gui.sort_dialog:GetWidth()+5
+    local y=min(panels.actor_quick.prof:GetWndPos().y,panels.actor_belt.prof:GetWndPos().y)-3
+    local bottom=bag.y2-eq.y1-1
+    local x=17
+    if y<24 or bottom-y<579 or origin<strip or right-x-strip<500 then return end
+    local l={x=x,y=y,right=right,origin=origin,strip=strip,bottom=bottom,
+        offset=eq.x1-bg.x1,root=gui.equ_dialog:GetWndPos().x,back=0,back_width=gui.player_background:GetWidth()}
+    if a then
+        -- Keep the filter strip and both trays inside the usable interval.
+        local inset=max(0,a.left-eq.x1)
+        if right+eq.x1>a.right or right-inset<400 then return end
+        l.x,l.back,l.back_width=x+inset,inset,l.back_width-inset
+        l.width=cc.prof:GetWidth()-inset
+        l.horizontal=true
+        l.top,l.equip_h=y+221,216
+        l.belt=min(184,(right-l.x)*.34)
+        l.quick=l.belt
+        l.start,l.belt_x=right-l.belt,right-l.belt
+        l.equip=l.start-l.x-10
+        l.quick_y,l.quick_h,l.belt_y,l.belt_h=y+20,72,y+115,100
+    else
+        local room=right-x-strip-1
+        l.width=min(theme.field().storage_width,room-max(184,216*ratio))
+        if l.width<316 then return end
+        l.top,l.equip_h=y+76,bottom-y
+        l.equip=room-l.width
+        l.quick=math.floor((l.width-22)*4/9+.5)
+        l.belt=l.width-22-l.quick
+        l.start,l.belt_x=right-l.width+1,right-l.belt
+        l.quick_y,l.quick_h,l.belt_y,l.belt_h=y+22,48,y+22,48
+    end
+    l.qs,l.bs=l.quick/146,l.belt/184
+    return l
 end
 
 local function refit(ci)
@@ -150,8 +261,31 @@ local function compact(k,win,width,height,restore)
     if restore or w<=0 or h<=0 then return end
     local scale=math.min((width-2)/w,(height-3)/h)
     if scale<1 then
-        k.scaled[win]={ow=w,oh=h,w=w*scale,h=h*scale}
+        k.scaled[win]={ow=w,oh=h,w=w*scale,h=h*scale,factor=scale}
         win:SetWndSize(vec(w*scale,h*scale))
+    end
+end
+
+-- Native attachments are independent child statics. Update can redraw them
+-- at original size even while the parent remains fitted to a horizontal tray.
+local accessories={"ico_scope","ico_sil","ico_gl","shadow_ico_scope","shadow_sil","shadow_gl"}
+local function fit_child(layers,win,factor)
+    if not win then return end
+    local old=layers[win]
+    if not old and not factor then return end
+    local w,h=win:GetWidth(),win:GetHeight()
+    local p=win:GetWndPos()
+    local x,y=p.x,p.y
+    if old and math.abs(w-old.w*old.f)<.001 and math.abs(h-old.h*old.f)<.001
+        and math.abs(x-old.x*old.f)<.001 and math.abs(y-old.y*old.f)<.001 then
+        if factor==old.f then return end
+        x,y,w,h=old.x,old.y,old.w,old.h
+        if not factor then box(win,x,y,w,h) end
+    end
+    layers[win]=nil
+    if factor and win:IsShown() then
+        layers[win]={x=x,y=y,w=w,h=h,f=factor}
+        box(win,x*factor,y*factor,w*factor,h*factor)
     end
 end
 
@@ -192,6 +326,14 @@ function refresh(cc,s)
             local w,h=ci.cell:GetWidth(),ci.cell:GetHeight()
             compact(k,ci.ico,w,h)
             compact(k,ci.shadow,w,h)
+            if k.layers then
+                local art=k.scaled[ci.ico]
+                local f=art and art.factor
+                for _,key in ipairs(accessories) do fit_child(k.layers,ci[key],f) end
+                if ci.layer then
+                    for _,child in ipairs(ci.layer) do fit_child(k.layers,child,f) end
+                end
+            end
         end
         if ci.bar and not k.saved[ci.bar] then
             move(k,ci.bar,2,ci.cell:GetHeight()-3,ci.cell:GetWidth()-4,2)
@@ -206,7 +348,8 @@ function shared_width(cc,s)
     local match=gui.mode=="loot" and f.match_loot_size or gui.mode=="trade" and f.match_trade_size
     if not s.options.loadout or not (s.kit or match) then return end
     local bag=gui.CC.actor_bag
-    if not s.kit and not (bag and compatible(bag,gui)) then return end
+    local l=not s.kit and bag and frame(bag,gui,s.ratio)
+    if not s.kit and not l then return end
     local cap
     local function constrain(list)
         if list and list.scroll and type(list.cols)=="number" and list.cols>0 and list.scroll:GetWidth()>0 then
@@ -214,49 +357,105 @@ function shared_width(cc,s)
             cap=math.min(cap or max_pitch,max_pitch)
         end
     end
-    if f.match_loot_size then constrain(gui.CC.npc_bag) end
-    if f.match_trade_size then constrain(gui.CC.npc_trade_bag) end
-    return match and split(s.ratio).width or nil,cap
+    -- In Adaptive, only the visible partner can limit a matched grid.
+    -- Standard retains the same pitch across all three views.
+    if f.match_loot_size and (f.kit_layout==1 or gui.mode=="loot") then constrain(gui.CC.npc_bag) end
+    if f.match_trade_size and (f.kit_layout==1 or gui.mode=="trade") then constrain(gui.CC.npc_trade_bag) end
+    return match and (f.kit_layout==2 and bag.scroll:GetWidth() or l.width) or nil,cap
 end
 
-function apply(cc,s)
-    local gui=cc.owner
-    if gui.mode~="inventory" or s.kit or not s.options.loadout or not compatible(cc,gui) then return end
-    local k={saved={},cells={},scaled={},width=cc.scroll:GetWidth()}
+function apply(cc,s,board,wrist,hip)
+    local gui,f=cc.owner,theme.field()
+    if s.adaptive and gui.mode~="inventory" then restore(cc,s) end
+    if gui.mode~="inventory" or not s.options.loadout or not (cc.prof and cc.prof.GetAbsoluteRect) then return end
+    local l,delta,a
+    if f.kit_layout==2 then
+        local screen=device and device()
+        local height=screen and screen.height
+        local geometry=inventory_tetris_geometry
+        local columns=geometry.columns(board,f,wrist,hip)
+        local names
+        if s.adaptive then
+            if not space.changed(cc,s,columns,height) then
+                refresh(cc,s)
+                return s.adaptive.target
+            end
+            names=s.adaptive.names
+            restore(cc,s)
+        end
+        a=space.inputs(cc,s,f,columns,height,names)
+        local wanted
+        a.target,wanted=geometry.target(columns,f,s.ratio,height)
+        l=frame(cc,gui,s.ratio,a)
+        if not l then delta=space.expansion(cc,a,wanted) end
+        if not l and (not delta or math.abs(delta)<1) then
+            refresh(cc,s)
+            return space.applied(cc,s,a)
+        end
+    else
+        if s.kit then return end
+        l=frame(cc,gui,s.ratio)
+        if not l then return end
+    end
+    local k={saved={},cells={},scaled={},extension=not l}
     s.kit=k
+    if delta then
+        expand(cc,s,k,delta)
+        refresh(cc,s)
+        return space.applied(cc,s,a)
+    end
     local equ,belt,quick=gui.CC.actor_equ,gui.CC.actor_belt,gui.CC.actor_quick
-    local l=split(s.ratio)
+    if l.horizontal then k.layers={} end
     decorate(gui,s,l)
-    container(k,equ,17,157,l.equip,579)
+    container(k,equ,l.x,l.y,l.equip,l.equip_h)
     for _,v in ipairs(slots) do
         local x,y,w,h=bounds(l,v)
-        slot(k,equ.cell[v[1]],x,y,w,h,l.delta>0)
+        slot(k,equ.cell[v[1]],x,y,w,h,l.horizontal or l.equip<243)
     end
     move(k,gui.blocker_helm,bounds(l,slots[1]))
-    container(k,belt,l.belt_x,179,l.belt,49)
+    container(k,belt,l.belt_x,l.belt_y,l.belt,l.belt_h+1)
     for i=1,5 do
         local x=(i-1)*37*l.bs
-        slot(k,belt.cell[i],x,0,33*l.bs,48,true)
-        if gui.blocker_arty then move(k,gui.blocker_arty[i],x,0,33*l.bs,48) end
+        slot(k,belt.cell[i],x,0,33*l.bs,l.belt_h,true)
+        if gui.blocker_arty then move(k,gui.blocker_arty[i],x,0,33*l.bs,l.belt_h) end
     end
     -- The optional belt scroller attaches its buttons to the root window.
-    move(k,gui.scroll_prev,966,158,15,17)
-    move(k,gui.scroll_next,987,158,15,17)
-    container(k,quick,l.start,179,l.quick,49)
-    for i=1,4 do slot(k,quick.cell[i],(i-1)*37*l.qs,0,34*l.qs,48,true) end
-    move(k,gui.sort_dialog,261-l.delta,236)
-    container(k,cc,254-l.delta,233,l.width,503)
+    move(k,gui.scroll_prev,l.root+l.right-38,l.belt_y-21,15,17)
+    move(k,gui.scroll_next,l.root+l.right-17,l.belt_y-21,15,17)
+    container(k,quick,l.start,l.quick_y,l.quick,l.quick_h+1)
+    for i=1,4 do slot(k,quick.cell[i],(i-1)*37*l.qs,0,34*l.qs,l.quick_h,true) end
+    local left=l.right-l.width
+    move(k,gui.sort_dialog,left-l.strip,l.top+3)
+    container(k,cc,cc.prof:GetWndPos().x+left-l.origin,l.top,l.width,l.bottom-l.top)
     refresh(cc,s)
+    if l.horizontal then return space.applied(cc,s,a) end
 end
 
 function restore(cc,s)
+    s.adaptive=nil
     for w,pos in pairs(s.pack_windows or {}) do w:SetWndPos(vec(pos[1],pos[2])) end
     s.pack_windows=nil
     local k=s.kit
     if not k then return end
     s.kit=nil
     for _,w in ipairs(s.trim or {}) do w:Show(false) end
-    for w,pos in pairs(k.saved) do box(w,pos[1],pos[2],pos[3],pos[4]) end
+    if s.extension then s.extension:Show(false) end
+    if k.layers then
+        for win in pairs(k.layers) do fit_child(k.layers,win,nil) end
+    end
+    for w,pos in pairs(k.saved) do
+        -- A native style change may have replaced just the bag geometry.
+        -- Undo our own coordinates without reverting the host's new ones.
+        if k.extension then
+            local p=w:GetWndPos()
+            if math.abs(p.x-pos[5])>.001 then pos[1]=p.x end
+            if math.abs(p.y-pos[6])>.001 then pos[2]=p.y end
+            if math.abs(w:GetWidth()-pos[7])>.001 then pos[3]=w:GetWidth() end
+            if math.abs(w:GetHeight()-pos[8])>.001 then pos[4]=w:GetHeight() end
+        end
+        box(w,pos[1],pos[2],pos[3],pos[4])
+    end
+    if k.extension then return end
     local panels=cc.owner.CC
     refresh_scroll(panels.actor_equ)
     refresh_scroll(panels.actor_belt)

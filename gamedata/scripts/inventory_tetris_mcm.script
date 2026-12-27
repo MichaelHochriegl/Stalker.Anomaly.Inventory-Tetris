@@ -23,6 +23,8 @@ local headings={
     key_actions="keys",key_label="optional",enabled="support",scan="inspect",refresh="repair",reconnect="confirm"
 }
 local lists={
+    kit_layout={"it_standard","it_adaptive"},
+    cell_target={"it_auto_pitch","it_custom_pitch"},
     overlay_mode={"it_overlay_auto","it_overlay_compact","it_overlay_original"},
     text_size={"it_small","it_regular","it_large"},
     label_palette={"it_field","it_vivid","it_contrast"},

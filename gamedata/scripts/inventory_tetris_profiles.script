@@ -290,6 +290,10 @@ end
 local style,display
 -- One definition of slider bounds for LTX, MCM and saved preference checks.
 local controls={
+    {id="kit_layout",min=1,max=2,def=1},
+    {id="cell_target",min=1,max=2,def=1},
+    {id="target_pixels",min=24,max=64,def=40},
+    {id="gameplay_space",min=0,max=35,def=15},
     {id="storage_width",min=316,max=410,def=352},
     {id="grid_scale",min=70,max=100,def=100},
     {id="grid_align",min=0,max=100,def=50},

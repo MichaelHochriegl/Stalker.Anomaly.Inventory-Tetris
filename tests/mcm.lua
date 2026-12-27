@@ -59,7 +59,7 @@ local function inspect(menu,coords)
                 end
             end
         end
-        assert(count==({coords and 13 or 11,13,5,5,8,6,9,10,2})[i],p.id.." "..count)
+        assert(count==({coords and 17 or 15,13,5,5,8,6,9,10,2})[i],p.id.." "..count)
     end
     assert(buttons==5)
     return options
@@ -69,6 +69,10 @@ local E,menu=setup(blank)
 local stock=inspect(menu,false)
 assert(not next(blank) and stock.key_send.def==-1 and stock.require_mag_space.def)
 assert(stock.max_open.def==4 and stock.delay_ms.def==400 and stock.window_scale.def==100)
+assert(stock.kit_layout.def==1 and stock.kit_layout.type=="list" and stock.kit_layout.content[2][2]=="it_adaptive")
+assert(stock.cell_target.def==1 and stock.cell_target.type=="list" and stock.target_pixels.def==40)
+assert(stock.target_pixels.min==24 and stock.target_pixels.max==64)
+assert(stock.gameplay_space.def==15 and stock.gameplay_space.min==0 and stock.gameplay_space.max==35)
 local crafting={"nested_carried","nested_workbench","nested_nearby","nested_toolkits","prefer_stored","prefer_partial_materials"}
 for _,id in ipairs(crafting) do assert(stock[id].def==true,id) end
 local custom={
@@ -80,7 +84,7 @@ local custom={
         container_tooltips={enabled="false",delay_ms="357"}},
     shortcuts={controls={key_open="87",key_send="0",shortcut_hints="false"}},
     access={quick_wheel={quick_slots="false"},backpack_retrieval={enabled="false"}},
-    field_kit={field_kit={storage_width="387",slot_cells="2",window_x="88",text_size="3",
+    field_kit={field_kit={kit_layout="2",storage_width="387",slot_cells="2",window_x="88",text_size="3",
         label_names="false",overlay_threshold="41",label_palette="2"}}
 }
 local values={}
@@ -90,6 +94,7 @@ for k,v in pairs({controls_override=true,layout_override=true,labels_override=fa
     values["inventory_tetris/"..k]=v
 end
 values["inventory_tetris/kit/storage_width"]=357
+values["inventory_tetris/kit/kit_layout"]=1
 local env,tree=setup(values,custom)
 local opts=inspect(tree,true)
 assert(not opts.nested_carried.def and not opts.nested_nearby.def and not opts.prefer_partial_materials.def)
@@ -146,6 +151,7 @@ assert(P.windows_config().max_open==1 and P.windows_config().remember_positions 
 assert(P.tooltip_config().enabled and P.tooltip_config().delay_ms==0)
 assert(P.sort_config().auto_rotate and P.sort_config().show_buttons and P.sort_config().priority)
 assert(P.field().window_x==710 and P.field().storage_width==357 and P.field().overlay_threshold==30)
+assert(opts.kit_layout.def==2 and P.field().kit_layout==1)
 values["inventory_tetris/windows/max_open"]=4
 assert(P.windows_config().max_open==1)
 P.end_display()
@@ -157,7 +163,7 @@ values["inventory_tetris/windows/delay_ms"]=2501
 P.begin_display(mock)
 assert(P.windows_config().max_open==2 and P.tooltip_config().delay_ms==357)
 P.end_display()
-print("PASS nine MCM pages, 69 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
+print("PASS nine MCM pages, 73 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
 if not arg[1] then return end
 
 -- Run the installed indexer, value cache, Defaults, Reset, Discard and
@@ -240,10 +246,17 @@ local keys=env.inventory_tetris_controls.snapshot(m)
 assert(keys.key_open==87 and keys.key_send==0 and not keys.shortcut_hints)
 P.begin_display(m)
 assert(P.field().storage_width==387 and P.field().window_x==88 and P.field().overlay_threshold==41)
+assert(P.field().kit_layout==2)
 assert(P.windows_config().max_open==2 and P.tooltip_config().delay_ms==357 and not P.sort_config().show_buttons)
 env.inventory_tetris_mcm.on_mcm_load()
 assert(values["inventory_tetris/kit/window_x"]==88 and values["inventory_tetris/keys/key_open"]==87)
 -- The native list uses a 1-based choice index even for a false value.
+select_page(1)
+for _,layout in ipairs({1,2}) do
+    gui:Callback_List({CurrentID=function() return layout end},gui.last_path,"kit_layout",opts.kit_layout)
+    gui:On_Accept()
+    assert(m.get("inventory_tetris/kit/kit_layout")==layout)
+end
 select_page(3)
 local esc=opts.close_focused_on_escape
 gui:Callback_List({CurrentID=function() return 1 end},gui.last_path,esc.id,esc)

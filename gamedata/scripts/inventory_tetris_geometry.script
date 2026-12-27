@@ -12,16 +12,37 @@ function free_origin(d,p,dx,dy,factor)
     return p.x-(gx*factor+w*(1-factor)/2)*dx,p.y-(gy*factor+h*(1-factor)/2)*dy
 end
 
-function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_pitch)
+local function widest(board,wrist,hip)
+    return max(board.draw_cols or board.cols,hip and board.hip.cols or 0,
+        board.rig.rows>0 and board.rig.cols or 0,board.pockets.cols,wrist and wrist.cols or 0)
+end
+
+-- Use the same column count for requesting space and placing cells. No
+-- compartment can change its shape, even temporarily during overflow.
+function columns(board,style,wrist,hip)
+    return widest(board,wrist,hip)+style.slot_cells
+end
+
+function target(cols,style,ratio,height)
+    local pitch=style.cell_size
+    if type(height)=="number" and height>0 then
+        local px=style.cell_target==2 and style.target_pixels or min(64,max(36,height/20))
+        pitch=px*768/height
+    end
+    pitch=pitch*style.grid_scale/100
+    return pitch,math.ceil((cols*pitch+style.section_gap)*ratio)
+end
+
+function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_pitch,target_pitch)
     local width=width_limit and min(viewport,width_limit) or viewport
     style=style or {cell_size=46,slot_cells=3,section_gap=9,compartment_gap=3}
     local gap=style.section_gap
     local gutter=min(gap*ratio,width*.03)
     local rig,pk=board.rig,board.pockets
     local rc=rig.rows>0 and rig.cols or 0
-    local columns=max(board.draw_cols or board.cols,hip and board.hip.cols or 0,rc,pk.cols,wrist and wrist.cols or 0)
-    local pitch=min(style.cell_size,max_pitch or math.huge,(width-gutter)/((columns+style.slot_cells)*ratio))
-        *((style.grid_scale or 100)/100)
+    local columns=widest(board,wrist,hip)
+    local fit=min(max_pitch or math.huge,(width-gutter)/((columns+style.slot_cells)*ratio))
+    local pitch=target_pitch and min(target_pitch,fit) or min(style.cell_size,fit)*((style.grid_scale or 100)/100)
     local dx=pitch*ratio
     local rail=style.slot_cells*dx
     local inset=min(style.compartment_gap,pitch*.14)/2
