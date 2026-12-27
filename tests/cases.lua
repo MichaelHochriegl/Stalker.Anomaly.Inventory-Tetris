@@ -293,7 +293,8 @@ do
     assert(not x.field().label_names and x.field().label_shortcut and not x.field().label_loot)
     print("PASS layout and independent label settings, per-setting LTX and MCM fallback, disabled MCM and gesture snapshot")
 end
-for _,bad in ipairs({{wrist={bracer="0"}},{wrist={enabled="typo"}},{field_kit={equipment="no"}},
+for _,bad in ipairs({{wrist={bracer="0"}},{wrist={side="5"}},{wrist={side_label=""}},
+    {wrist={enabled="typo"}},{field_kit={equipment="no"}},
     {field_kit={compact_wrist="maybe"}},{field_kit={lining="1,2"}},{field_kit={plate="3,256,1"}},
     {field_kit={contrast="256"}},{field_kit={empty_opacity="-1"}},{field_kit={cell_size="0"}},{field_kit={rim="190,256,33"}}}) do
     assert(not pcall(profiles,nil,bad))

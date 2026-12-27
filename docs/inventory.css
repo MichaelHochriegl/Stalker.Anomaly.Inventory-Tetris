@@ -161,15 +161,26 @@ h1 span { background-image: linear-gradient(#f2bc6eaa,#c4853dbb), var(--steel); 
 [data-board="hip"] .gear-icon { height: calc(2 * var(--cell)); }
 .wrist-devices {
   display: grid;
-  grid-template-columns: 2fr 2fr 1fr;
+  grid-template-columns: 2fr 2fr 1fr 1fr;
   align-items: center;
   gap: 2px;
-  width: min(100%, calc(5 * var(--cell, 50px) + 4px));
+  width: min(100%, calc(6 * var(--cell, 50px) + 6px));
 }
-.wrist-devices img {
+.wrist-devices > * {
   width: 100%;
   background: linear-gradient(#10120ecd, #10120ecd), var(--cloth);
   box-shadow: inset 0 0 0 1px #756f5c;
+}
+.wrist-devices .glowstick { display: grid; place-items: center; aspect-ratio: 1; }
+.glowstick::before {
+  content: "";
+  width: 98%;
+  height: 16%;
+  border-radius: 12% / 50%;
+  transform: rotate(-45deg);
+  background: linear-gradient(90deg, #869682 7%, transparent 8% 87%, #465542 88% 90%, #a9b69b 91%),
+              linear-gradient(#418568, #bfffd8 35%, #55dd9d 68%, #245a3e);
+  box-shadow: 0 0 6px #64ffab80;
 }
 .wrist a:hover { outline: 1px solid var(--accent); }
 .live-grid { --cell: inherit; gap: 0; position: relative; isolation: isolate; touch-action: manipulation; }

@@ -1,5 +1,5 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.011"
+local VERSION="1.0.0-dev.013"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
@@ -410,7 +410,7 @@ local function rebuild(cc,s,repack)
     end
     s.painting=true
     s.board=board
-    local wrist=inventory_tetris_wrist.config()
+    local wrist=inventory_tetris_wrist.panel()
     local hip=(key or inventory_tetris_profiles.hip_config().enabled) and inventory_tetris_profiles.hip_config()
     local target=inventory_tetris_kit.apply(cc,s,board,wrist,hip)
     local limit,cap=inventory_tetris_kit.shared_width(cc,s)

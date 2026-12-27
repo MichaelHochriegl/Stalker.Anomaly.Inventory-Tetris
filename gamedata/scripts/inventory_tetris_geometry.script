@@ -57,7 +57,10 @@ function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_
     end
     local rig_width=max(rail+gutter+rc*dx,138,178*ratio)
     local pocket_width=max(74,108*ratio,pk.cols*dx)
-    local wrist_width=wrist and max(90,116*ratio,wrist.cols*dx+max(0,30*ratio-wrist.wrist*dx)) or 0
+    -- Leave room for "Glow" at small pitches without widening the hit box.
+    local glow_gap=wrist and wrist.side and
+        max(0,24*ratio*(style.text_size==3 and 1.15 or 1)-wrist.side*dx) or 0
+    local wrist_width=wrist and max(90,116*ratio,wrist.cols*dx+glow_gap+max(0,30*ratio-wrist.wrist*dx)) or 0
     -- Preserve reading order when wrapping. With all three enabled, keep
     -- Pockets, Hip Pouch and Wrist together whenever the labels fit.
     local hip_width=hip and max(rail+gutter+board.hip.cols*dx,204*ratio) or 0
@@ -122,12 +125,12 @@ function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_
         if stacked then wx,wy=px,p.bottom+gap
         elseif pair and not hip then wx,wy=x+pw+gutter,py
         elseif not wx then wx,wy=x,bottom+gap end
-        local w={x=wx,y=wy,top=wy+21,width=x+span-wx,dx=dx,dy=pitch,slots={}}
+        local w={x=wx,y=wy,top=wy+21,width=x+span-wx,dx=dx,dy=pitch,slots={},order=wrist.order}
         local offset=0
-        for _,k in ipairs({"bracer","forearm","wrist"}) do
+        for _,k in ipairs(w.order) do
             local pad=inset*ratio
-            w.slots[k]={x=wx+offset*dx+pad,y=w.top+inset,w=wrist[k]*dx-2*pad,h=pitch-2*inset}
-            offset=offset+wrist[k]
+            w.slots[k]={x=wx+offset+pad,y=w.top+inset,w=wrist[k]*dx-2*pad,h=pitch-2*inset}
+            offset=offset+wrist[k]*dx+(k=="side" and glow_gap or 0)
         end
         w.bottom=w.top+pitch+15
         result.wrist=w

@@ -4,7 +4,7 @@ local gear=inventory_tetris_equipment
 local wrist=inventory_tetris_wrist
 local theme=inventory_tetris_profiles
 local skin=inventory_tetris_skin
-local function device(k) return k=="bracer" or k=="forearm" or k=="wrist" end
+local function device(k) return k=="bracer" or k=="forearm" or k=="side" or k=="wrist" end
 local xml
 local function vec(x,y) return vector2():set(x,y) end
 local function box(w,x,y,width,height)
@@ -172,12 +172,12 @@ local function wrist_slots(cc,s,p)
     end
     local cfg=wrist.config()
     local used=0
-    for _,k in ipairs({"bracer","forearm","wrist"}) do
+    for _,k in ipairs(p.order) do
         local u=s.slot_pool[k]
         if not u then
             u={edge=tile(cc.st),bg=label(cc.st)}
             u.fill=tile(u.edge)
-            skin.apply(u.fill,k=="wrist" and "small" or "wide")
+            skin.apply(u.fill,cfg[k]==1 and "small" or "wide")
             u.icon=tile(u.fill)
             s.slot_pool[k]=u
         end
@@ -186,7 +186,7 @@ local function wrist_slots(cc,s,p)
         if o then used=used+1 end
         u.object,u.sec=o and o:id(),o and o:section()
         u.x,u.y,u.w,u.h=r.x,r.y,r.w,r.h
-        local locked=k=="forearm" and not wrist.object("bracer")
+        local locked=(k=="forearm" or k=="side") and not wrist.object("bracer")
         u.normal=theme.color(locked and "surface" or "rim")
         box(u.edge,r.x,r.y,r.w,r.h)
         u.edge:SetTextureColor(u.normal)
@@ -203,6 +203,10 @@ local function wrist_slots(cc,s,p)
         if k=="wrist" and o and u.sec:find("vektor",1,true) then text="Vektor" end
         local width=k=="wrist" and p.x+p.width-r.x or r.w
         local em=6*s.ratio*theme.text_factor()
+        if k=="side" then
+            width=math.max(width,4*em)
+            if text=="Glowstick" and #text*em>width then text="Glow" end
+        end
         if #text*em>width then text=text:sub(1,math.max(1,math.floor(width/em))) end
         box(u.bg,r.x,p.top+p.dy,width,15)
         u.bg:TextControl():SetFont(theme.caption_font())
@@ -219,7 +223,7 @@ local function wrist_slots(cc,s,p)
     header.title:TextControl():SetText("WRIST")
     header.title:TextControl():SetTextColor(theme.color("text"))
     box(header.count,p.width-42,0,39,17)
-    header.count:TextControl():SetText(used.." / 3")
+    header.count:TextControl():SetText(used.." / "..#p.order)
     header.count:TextControl():SetTextColor(theme.color("accent"))
 end
 
@@ -315,7 +319,7 @@ function accepts(cc,kind,obj)
     end
     if kind=="hip" then return inventory_tetris_hip.accepts(obj) end
     if kind=="rig" then return gear.is_rig(obj:section()) end
-    if device(kind) then return wrist.accepts(kind,obj) end
+    if device(kind) then return wrist.accepts(kind,obj,true) end
     return SYS_GetParam(2,obj:section(),"slot",-1)==12 and cc.owner:Cond_Equip(obj,"actor_bag")
 end
 
@@ -427,7 +431,7 @@ function mouse(cc,s,key,evt)
             local t=s.take
             cancel(s)
             local obj=worn(t.kind)
-            if t.item and (not obj or obj:id()~=t.id or obj:section()~=t.sec) then return true end
+            if t.id and (not obj or obj:id()~=t.id or obj:section()~=t.sec) then return true end
             local panel=cc.owner.CC.npc_bag
             if t.source and panel and panel:IsShown() and panel:IsCursorOverWindow()
                 and inside(GetCursorPosition(),rect(panel.scroll)) and not panel.sorter and not panel.deferred

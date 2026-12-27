@@ -480,8 +480,7 @@ def prepare_version(files, release):
         start, end = marker.span(1)
         files[main] = files[main][:start] + version.encode() + files[main][end:]
     if "README.md" in files:
-        readme = re.sub(rb"^# Inventory Tetris(?: v[^\r\n]+)?(?=\r?\n|$)", b"# Inventory Tetris v" + version.encode(), files["README.md"])
-        files["README.md"] = readme.replace(b"Inventory-Tetris-vX.Y.Z.zip", archive_name(version).encode())
+        files["README.md"] = files["README.md"].replace(b"Inventory-Tetris-vX.Y.Z.zip", archive_name(version).encode())
     return version
 
 
