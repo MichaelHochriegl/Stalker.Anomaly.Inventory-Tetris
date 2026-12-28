@@ -4,6 +4,7 @@ local store,tx=inventory_tetris_storage,inventory_tetris_transfer
 local boxes,bag=inventory_tetris_containers,inventory_tetris_inventory
 local access,gear=inventory_tetris_access,inventory_tetris_equipment
 local draft,checking,dispatching,places,bind
+local trade_sound
 local changed="Offer changed. Check the items again."
 
 function active() return draft~=nil end
@@ -12,14 +13,26 @@ function offered(id)
     return draft and draft.items[id]~=nil
 end
 
-function source(id)
-    local j=store.sale() or draft
-    return j and j.paths[id]~=nil
+-- A dispatched batch owns these IDs even after the UI closes. Drafts
+-- still need to pass native Cond_Move from inside the container window.
+local function holds(j,id)
+    return j.paths[id] or j.items[id]~=nil or j.terms.members[id]~=nil
+end
+
+function committed(id)
+    local sales=store.sales()
+    if sales then
+        for _,j in ipairs(sales) do if holds(j,id) then return true end end
+    end
+    return false
+end
+
+function locked(id)
+    return (draft and draft.paths[id]) or committed(id)
 end
 
 function reserved(id)
-    local j=store.sale()
-    return source(id) or offered(id) or j and j.items[id]~=nil
+    return offered(id) or locked(id)
 end
 
 local function paths(items)
@@ -114,11 +127,12 @@ end
 
 -- The stowed rig owns the contents of both mounted lanes. A changed
 -- pouch can invalidate a cell even when the owner and locker still match.
-local function mounts_match(path,selling)
+local function mounts_match(path,selling,cache)
     for _,link in ipairs(path) do
         if link.kind=="rig" then
             local r=store.record(link.id)
-            local refs=r and inventory_tetris_pouches.mounts(r.items)
+            local refs=r and ((cache and cache[r]) or inventory_tetris_pouches.mounts(r.items))
+            if cache and r then cache[r]=refs end
             if not refs or not link.mounts then return false end
             for _,side in ipairs({"left","right"}) do
                 local a,b=link.mounts[side],refs[side]
@@ -135,19 +149,19 @@ end
 local function verify(gui,items)
     local ruck,stable=bag.snapshot()
     if not stable or tx.busy() or not access.active() or inventory_tetris_distribution.pending() then return end
-    local owners,nodes={},{}
+    local owners,nodes,mounts={},{},{}
     for id,p in pairs(items) do
         local owner,list=db.actor,ruck
         if not allowed(id,p.sec) or gui.CC.actor_trade_bag.indx_id[id]
             or p.ref and not store.public_matches(p.ref) then return end
         if p.path then
-            if store.guarded_path(p.path,"sell") or not mounts_match(p.path,true) then return end
+            if store.guarded_path(p.path,"sell") or not mounts_match(p.path,true,mounts) then return end
             for i,link in ipairs(p.path) do
                 local prev=p.path[i-1]
                 local parent=prev and store.record(prev.id)
                 local entry=parent and parent.items[link.id]
                 if prev and (not entry or entry.mount or entry.sec~=link.sec) then return end
-                if gui.CC.actor_trade.indx_id[link.id] or store.releasing(link.id)
+                if committed(link.id) or gui.CC.actor_trade.indx_id[link.id] or store.releasing(link.id)
                     or access.consuming(link.id,link.sec) then return end
             end
             local node=boxes.mount_path(p.path,ruck,false,nil,nodes)
@@ -158,7 +172,7 @@ local function verify(gui,items)
                 or node.r.awaiting and node.r.awaiting[id] or node.r.arrivals and node.r.arrivals[id] then return end
             owner,list=node.box,node.items
         end
-        if not tx.delivered({[id]=p},list,owner) or not store.storable(list[id])
+        if not tx.delivered({[id]=p},list,owner) or (p.path and not store.storable(list[id]))
             or not rawequal(list[id],level.object_by_id(id)) then return end
         owners[id]=owner
     end
@@ -235,7 +249,7 @@ local function add(gui,w,d)
 end
 
 local function guarded(fn,...)
-    if checking or store.sale() then return false end
+    if checking or dispatching then return false end
     checking=true
     local ok,result=pcall(fn,...)
     checking=nil
@@ -283,9 +297,32 @@ local function quote(cc,items)
     return math.floor(total)
 end
 
+-- Native On_Item_Exchange calls On_Item_Update after transfer_item.
+-- A wrapper may report false *after* that call. In that case the
+-- request is still outstanding, just as it is after an exception.
+local function dispatch(gui,owner,npc,obj,p)
+    local update,forwarded=gui.On_Item_Update,false
+    gui.On_Item_Update=function(self,...)
+        forwarded=true
+        return update(self,...)
+    end
+    p.sent=true
+    local ok,result=pcall(gui.On_Item_Exchange,gui,owner,npc,obj)
+    gui.On_Item_Update=update
+    if not ok then return false end
+    if result==false and not forwarded then p.sent=nil end
+    return result~=false
+end
+
 local function commit(gui)
-    local d,npc=draft,partner(gui)
-    if not d or not npc or not matches(gui,d) or tx.busy() then return false end
+    local original,npc=draft,partner(gui)
+    local d=original
+    if not d and npc then
+        local trader=store.public_ref({id=npc:id(),sec=npc:section(),kind="trader"})
+        if not trader then return false end
+        d={trader=trader,offer=gui.CC.actor_trade,items={},paths={}}
+    end
+    if not d or not d.offer or not npc or not matches(gui,d) or tx.busy() then return false end
     local cc,items=d.offer,{}
     if cc.sorter or cc.deferred or gui.item_in_hold then return false end
     for id,p in pairs(d.items) do items[id]=p end
@@ -305,7 +342,7 @@ local function commit(gui)
     for id in pairs(items) do
         if not permit(gui,level.object_by_id(id)) then return false end
     end
-    if quote(cc,items)~=price or draft~=d or not partner(gui) or not matches(gui,d) then return false end
+    if quote(cc,items)~=price or draft~=original or not partner(gui) or not matches(gui,d) then return false end
     local owners=verify(gui,items)
     if not owners then return false end
     if npc:money()<price then
@@ -317,7 +354,8 @@ local function commit(gui)
     -- Record each request BEFORE dispatch. An exception is ambiguous,
     -- so observe that ID even if the host handler did not return.
     local j={items=items,paths=d.paths,trader=d.trader,price=price,phase="sending"}
-    store.set_sale(j)
+    j.terms=inventory_tetris_persistence.sale_terms(j)
+    store.add_sale(j)
     draft=nil
     dispatching=true
     local ok,sent=pcall(function()
@@ -326,8 +364,7 @@ local function commit(gui)
             local owner=owners[id]
             if not matches(gui,d) or not store.public_matches(p.ref) or not cc.indx_id[id]
                 or not tx.delivered({[id]=p},{[id]=obj},owner) then return false end
-            p.sent=true
-            if gui:On_Item_Exchange(owner,npc,obj)==false then return false end
+            if not dispatch(gui,owner,npc,obj,p) then return false end
         end
         return true
     end)
@@ -344,69 +381,155 @@ function sell(gui)
     if not guarded(commit,gui) then access.notice(changed); return false end
 end
 
+-- Only an explicit unlimited flag from character initialization allows
+-- an unchanged trader balance. Unknown and finite profiles need a debit.
+local unlimited_profiles={}
+local function unlimited_funds(npc)
+    local profile=npc.profile_name and npc:profile_name()
+    local flag=unlimited_profiles[profile]
+    local policy=flag==nil and "unknown" or flag and "unlimited" or "finite"
+    access.notice("Trade profile "..tostring(profile).." funds="..policy)
+    return flag==true
+end
+
+-- Use GAMMA's give_money operations only after full ownership receipts.
+-- X-Ray clamps a negative write for an infinite-money trader. There is
+-- then no outgoing delta for transfer_money to credit to the player.
+local function pay(j,npc)
+    local actor,price=db.actor,j.price
+    local m={actor=actor:money(),trader=npc:money()}
+    if m.trader<price or not npc:alive() then j.phase="returning"; return false end
+    local unlimited=unlimited_funds(npc)
+    j.phase,j.payment="paying",m
+    local ok,result=pcall(npc.give_money,npc,-price)
+    local balance=npc:money()
+    local accepted=balance==m.trader-price or (unlimited and balance==m.trader and ok and result~=false)
+    if accepted and actor:money()==m.actor then
+        pcall(actor.give_money,actor,price)
+    end
+    m.after_actor,m.after_trader=actor:money(),npc:money()
+    if accepted and m.after_actor==m.actor+price and m.after_trader==balance then return true end
+    printf("[Inventory Tetris] Sale payment unconfirmed, trader #%d, price %d, actor %d -> %d, trader %d -> %d",
+        j.trader.id,price,m.actor,m.after_actor,m.trader,m.after_trader)
+    if m.after_actor==m.actor then
+        if m.after_trader==m.trader-price then
+            -- Compensate a proven single debit once, in this call only.
+            m.refund=true
+            pcall(npc.give_money,npc,price)
+        end
+        if npc:money()==m.trader and actor:money()==m.actor then j.phase="returning" end
+    end
+    return false
+end
+
 local function settle(j)
     local npc,stock=inventory_tetris_external.public_inventory(j.trader)
     if not npc then return end
     local ruck,stable=bag.snapshot()
     if not stable then return end
-    local complete,nodes,dirty=true,{},false
+    local complete,nodes,dirty,mounts=true,{},false,{}
     if j.phase=="sending" or not npc:alive() or npc:money()<j.price then j.phase="returning" end
+    local returning=j.phase=="returning"
+    local home=returning and bag.receipts(ruck,j.items) or ruck
     for id,p in pairs(j.items) do
         if not store.public_matches(p.ref) then return end
-        local owner,list=db.actor,ruck
+        local owner,list=db.actor,home
         if p.path then
             local node=boxes.mount_path(p.path,ruck,true,true,nodes)
-            if not node or not mounts_match(p.path) then return end
+            if not node or not mounts_match(p.path,false,mounts) then return end
             owner,list=node.box,node.items
         end
         local batch={[id]=p}
         local parent=stock[id] and stock[id]:parent()
         local arrived=parent and parent:id()==npc:id() and tx.delivered(batch,stock,npc,list)
         local r=p.path and store.record(p.path[#p.path].id)
-        -- Account for individual deliveries even when another event
-        -- lags behind. Keep the saved hint for a possible return trip.
         if arrived and r and not p.received then
             store.expect(r,nil,id,p,j.trader)
             p.received,dirty=true,true
         end
-        if j.phase=="returning" then
-            if p.sent and not p.back then
+        if returning then
+            if (p.sent or arrived) and not p.back then
                 complete=false
                 if arrived then
                     if r then store.expect(nil,r,id,p.hint) end
-                    p.back=true
+                    p.sent,p.back=true,true
                     npc:transfer_item(stock[id],owner)
                 end
             elseif not tx.delivered(batch,list,owner,stock) then complete=false end
         elseif not arrived then complete=false end
     end
     if dirty or complete then store.refresh(true) end
-    if not complete then return end
-    local returning=j.phase=="returning"
+    if not complete or j.hold then return end
     for id,p in pairs(j.items) do
         if p.path then
             local hint=store.record(p.path[#p.path].id).items[id]
             if returning~=(hint~=nil) then return end
-        elseif returning and p.hint then
-            places()[id]=p.hint
+        elseif returning then
+            if p.hint and ruck[id] then places()[id]=p.hint end
+            if p.back then tx.hold_for_review() end
         end
     end
     if returning then
         bind()
     else
-        -- A failed money callback can have side effects. Leave an
-        -- ambiguous payment on hold instead of issuing a second credit.
-        if npc:money()<j.price then j.phase="returning"; return end
-        j.phase="paying"
-        if npc:give_money(-j.price)==false or db.actor:give_money(j.price)==false then return end
+        if not inventory_tetris_persistence.authorized(j) then j.hold="incomplete sale journal"; return end
+        if not pay(j,npc) then return end
     end
-    store.set_sale(nil)
-    refresh(ui_inventory.GUI)
+    store.finish_sale(j)
+    local gui=ui_inventory.GUI
+    refresh(gui)
+    if not returning and gui and gui.mode=="trade" and gui:IsShown() and gui.npc_id==j.trader.id
+        and gui.PlaySND and sound_object then
+        trade_sound=trade_sound or sound_object([[interface\inv_trade]])
+        gui:PlaySND(trade_sound)
+    end
+    return true
 end
 
-local next_poll,warning
-local function resume()
-    next_poll,warning=0,nil
+-- Poll state is transient and independent for each disjoint offer.
+local polls={}
+local function resume() polls={} end
+
+-- A parent change can wake an expensive inventory walk, never confirm
+-- delivery on its own. Back off when neither endpoint is changing.
+local function due(j,poll,now)
+    if now<poll.probe then return false end
+    poll.probe=now+100
+    local changed=false
+    for id in pairs(j.items) do
+        local se=alife_object(id)
+        local parent=se and se.parent_id or false
+        if poll.parents[id]~=parent then changed=true; poll.parents[id]=parent end
+    end
+    if changed then poll.interval=100 end
+    if not changed and now<poll.next_poll then return false end
+    poll.next_poll=now+poll.interval
+    poll.interval=math.min(2000,poll.interval*2)
+    return true
+end
+
+local function observe(j,now)
+    local poll=polls[j]
+    if not poll then
+        poll={next_poll=0,probe=0,interval=100,parents={},
+            warning=now+inventory_tetris_profiles.safety_config().transfer_timeout_ms}
+        polls[j]=poll
+    end
+    if j.phase=="paying" or j.hold then
+        if not poll.warned then
+            poll.warned=true
+            access.diagnostic("Trade on hold ("..(j.hold or "payment uncertain").."). Check your pre-trade save.")
+        end
+        return
+    end
+    if not due(j,poll,now) then return end
+    local phase=j.phase
+    if settle(j) then return end
+    if phase~=j.phase then poll.next_poll,poll.interval=0,100 end
+    if now>=poll.warning and not poll.warned then
+        poll.warned=true
+        access.diagnostic("Trade awaiting ownership confirmation. Keep your pre-trade save.")
+    end
 end
 
 local function update()
@@ -425,37 +548,48 @@ local function update()
             end
         end
     end
-    local j=store.sale()
-    if not j or dispatching then return end
-    if j.phase=="paying" then
-        if warning~=math.huge then
-            warning=math.huge
-            access.diagnostic("Trade payment uncertain. Check your pre-trade save.")
-        end
-        return
-    end
+    local sales=store.sales()
+    if not sales or dispatching or checking then return end
     local now=time_global()
-    if next_poll and now<next_poll then return end
-    next_poll=now+50
-    warning=warning or now+inventory_tetris_profiles.safety_config().transfer_timeout_ms
-    dispatching=true
-    local ok,err=pcall(settle,j)
-    dispatching=nil
-    if not ok then printf("[Inventory Tetris] Trade receipt unavailable (%s)",tostring(err)) end
-    if not store.sale() then resume()
-    elseif now>=warning then
-        warning=math.huge
-        access.diagnostic("Trade awaiting ownership confirmation. Keep your pre-trade save.")
+    -- Settle older offers first when funds are limited. Removing a
+    -- finished entry shifts the next journal into the same position.
+    local i=1
+    while sales[i] do
+        local j=sales[i]
+        dispatching=true
+        local ok,err=pcall(observe,j,now)
+        dispatching=nil
+        if not ok then
+            local poll=polls[j]
+            if poll and not poll.logged then
+                printf("[Inventory Tetris] Trade receipt unavailable (%s)",tostring(err))
+                poll.logged=true
+            end
+            if poll then poll.probe=now+2000 end
+        end
+        if sales[i]==j then i=i+1 else polls[j]=nil end
     end
 end
 
 function start(get,rebind)
     places,bind=get,rebind
-    tx.register("trade",{service={pending=function() return store.sale()~=nil end,update=update,resume=resume}})
+    if rawget(_G,"CSpecificCharacterInit") then
+        RegisterScriptCallback("on_specific_character_init",function(id,data)
+            local flag=data and data.money_infinitive
+            if id and flag~=nil then unlimited_profiles[id]=flag==true or flag==1 or flag=="1" end
+        end)
+    end
+    tx.register("trade",{service={pending=function() return dispatching==true end,update=update,resume=resume}})
     RegisterScriptCallback("load_state",function() draft,dispatching,checking=nil,nil,nil; resume() end)
     RegisterScriptCallback("server_entity_on_unregister",function(se)
+        local sales=store.sales()
+        if sales and se then
+            for _,j in ipairs(sales) do
+                if holds(j,se.id) or j.trader.id==se.id then j.hold="trade object removed" end
+            end
+        end
         local d=draft
-        if d and se and (d.trader.id==se.id or d.offer.indx_id[se.id] or source(se.id)) then d.invalid=true end
+        if d and se and (d.trader.id==se.id or d.offer.indx_id[se.id] or d.paths[se.id]) then d.invalid=true end
     end)
     local class=ui_inventory and ui_inventory.UIInventory
     if not class then return end
@@ -465,7 +599,7 @@ function start(get,rebind)
             local j=store.sale()
             local order=gui.CC and gui.CC.npc_trade
             if j and order then
-                for id in pairs(order.indx_id) do if j.items[id] then return false end end
+                for id in pairs(order.indx_id) do if committed(id) then return false end end
             end
             return buy(gui,...)
         end

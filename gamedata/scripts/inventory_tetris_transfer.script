@@ -47,6 +47,7 @@ end
 
 -- Keep individual incoming IDs out of automatic distribution.
 function collecting(id)
+    if inventory_tetris_trade.committed(id) then return true end
     if job and job.kind=="rig" and job.new and job.new.id==id and job.context and job.context.source then return true end
     return job and job.kind=="cargo" and job.context.loot and job.outgoing[id]
 end
@@ -165,6 +166,8 @@ end
 -- the live binding again, especially after loading a mid-transfer save.
 function mount(context)
     if busy() or not adapters.mount then return false end
+    for id in pairs(context.owners) do if inventory_tetris_trade.committed(id) then return false end end
+    for id in pairs(context.moves) do if inventory_tetris_trade.committed(id) then return false end end
     job={kind="mount",context=context,outgoing={},incoming={}}
     phase("prepare")
     return true
@@ -202,6 +205,9 @@ local function available(adapter,link,items)
 end
 
 local function begin(kind,old,new,items,context)
+    if (old and inventory_tetris_trade.committed(old:id())) or (new and inventory_tetris_trade.committed(new:id())) then
+        return false,"Container reserved for trade."
+    end
     local bag,stable=ruck()
     if not stable then return false,"Inventory is changing. Try again." end
     local adapter=adapters[kind]
@@ -212,6 +218,7 @@ local function begin(kind,old,new,items,context)
         return false,"Equipment moved. Reopen inventory."
     end
     for id in pairs(items) do
+        if inventory_tetris_trade.committed(id) then return false,"Item reserved for trade." end
         local child=storage.record(id)
         if bag[id] and not storage.storable(bag[id]) then return false,"Item cannot survive offline storage." end
         if access.consuming(id,items[id].sec) then return false,"Item in use." end
@@ -251,6 +258,12 @@ end
 -- the other hand, must empty the entire incoming locker before switching.
 function cargo(r,deposit,batch,context,source,original)
     if busy() or access.magazine_busy() or not next(batch) or not r.box or not context or not context.path then return false end
+    if storage.sale() then
+        for id in pairs(batch) do if inventory_tetris_trade.committed(id) then return false end end
+        for _,path in ipairs({context.path,context.from_path}) do
+            for _,link in ipairs(path) do if inventory_tetris_trade.committed(link.id) then return false end end
+        end
+    end
     if deposit and not source and not context.public and not context.loot then
         for id,p in pairs(batch) do if access.consuming(id,p.sec) then return false end end
     end
@@ -805,7 +818,7 @@ local function load(data)
     audit_due,magazine_loads,trees,waiting_on=nil,nil,nil,nil
     job,interrupted=storage.load(data,adapters)
     if job then job.wake=nil end
-    waiting_for_actor=job~=nil
+    waiting_for_actor=job~=nil or storage.sale()~=nil
     interrupted=interrupted or false
 end
 

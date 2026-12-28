@@ -1,5 +1,5 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.017"
+local VERSION="1.0.0-dev.020"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
@@ -503,7 +503,7 @@ local function begin(cc,s)
     local index=cc.hold.idx
     local item=s.board and s.board.by_index[index]
     local rig_click=shortcuts.action(cc.owner,s)=="rig"
-    if not item or s.dirty or blocked(cc.owner,rig_click) or inventory_tetris_trade.source(item.ids[1]) then return end
+    if not item or s.dirty or blocked(cc.owner,rig_click) or inventory_tetris_trade.locked(item.ids[1]) then return end
     for _,id in ipairs(item.ids) do inventory_tetris_pickups.forget(id) end
     local x,y,rig,gap=inventory_tetris_view.cursor(cc,s)
     if not x or gap or inventory_tetris_layout.location(item)~=rig then return end
@@ -561,7 +561,7 @@ local function target(cc,s,d)
         valid=valid and inventory_tetris_layout.fits(s.board,d.split,x,y,d.rotated,rig)
     elseif valid and not inventory_tetris_layout.fits(s.board,d.item,x,y,d.rotated,rig) then
         swap=inventory_tetris_layout.exchange_target(s.board,d.item,x,y,d.rotated,rig)
-        valid=swap~=nil and not inventory_tetris_trade.source(swap.ids[1]) and swap.ci~=nil and swap.ci.ID==swap.ids[1] and swap.ci.section==swap.sec
+        valid=swap~=nil and not inventory_tetris_trade.locked(swap.ids[1]) and swap.ci~=nil and swap.ci.ID==swap.ids[1] and swap.ci.section==swap.sec
     end
     if valid and rig=="hip" then
         valid,reason=inventory_tetris_hip.allows(d.item,moving.ids,x,y,

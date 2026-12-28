@@ -34,15 +34,30 @@ function save(data,job,hold)
     data.inventory_tetris_storage=copy(state)
     data.inventory_tetris_storage.job=copy(job)
     data.inventory_tetris_storage.hold=hold or nil
-    if state.sale then data.inventory_tetris_storage.version=6 end
-    if job and job.kind=="cargo" then
+    if state.sales then
+        data.inventory_tetris_storage.version=7
+        data.inventory_tetris_storage.sale_count=#state.sales
+    elseif job and job.kind=="cargo" then
         data.inventory_tetris_storage.version=job.context.public and 5 or job.context.from_path and 4 or 3
     end
 end
 
 -- Unlike a draft offer, a dispatched sale outlives the trade dialog.
-function sale() return state.sale end
-function set_sale(j) state.sale=j end
+function sale() return state.sales and state.sales[1] end
+function sales() return state.sales end
+function add_sale(j)
+    state.sales=state.sales or {}
+    table.insert(state.sales,j)
+end
+function finish_sale(j)
+    for i,entry in ipairs(state.sales) do
+        if entry==j then
+            table.remove(state.sales,i)
+            if not next(state.sales) then state.sales=nil end
+            return
+        end
+    end
+end
 
 function blocked() return reason end
 -- A suspended registry cannot authorize a transfer. Its known markers
@@ -834,6 +849,7 @@ end
 -- after a timeout so a delayed engine event still has a destination.
 function retire(r)
     if not (valid(r) and r.count==0 and state.records[r.id]==r and host(r)) then return end
+    if inventory_tetris_trade.committed(r.id) then return end
     if r.return_pending or (r.outbound and next(r.outbound)) then return end
     if r.arrivals and next(r.arrivals) then return end
     local box=inventory(r)

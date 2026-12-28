@@ -206,7 +206,8 @@ end
 local bulk,wrapped
 local function reserved(id)
     local obj=id and level.object_by_id(id)
-    return inventory_tetris_trade.source(id) or obj and inventory_tetris_access.consuming(id,obj:section())
+    return inventory_tetris_trade.locked(id)
+        or obj and inventory_tetris_access.consuming(id,obj:section())
 end
 local function projected(gui,bag,obj)
     local cc=gui.CC[bag]
@@ -329,6 +330,10 @@ local function protect_actions(class)
                         return false
                     end
                 end
+                -- GAMMA pays immediately, before the actor loses the
+                -- items. Use the same receipt barrier for ordinary NPC
+                -- sales so a refresh cannot sell a queued object twice.
+                if gui.mode=="trade" then return inventory_tetris_trade.sell(gui) end
             end
             return sell(gui,...)
         end

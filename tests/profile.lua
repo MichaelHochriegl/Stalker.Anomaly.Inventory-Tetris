@@ -38,6 +38,7 @@ local E={assert=assert,error=error,ipairs=ipairs,pairs=pairs,math=math,table=tab
     rax_icon_layers={register=noop},ui_inventory={UIInventory={}}}
 E._G=E
 E.CGameObject_NetSpawn=noop
+E.CSpecificCharacterInit=noop -- DXML supplies the character money policy.
 E.next=next
 E.is_not_empty=function(t) return next(t)~=nil end
 local drag_time=100

@@ -46,7 +46,7 @@ local function depth(path,id)
 end
 
 function locked(id)
-    if inventory_tetris_trade.source(id) then return true end
+    if inventory_tetris_trade.locked(id) then return true end
     for view in pairs(views) do
         if depth(view.path,id) then return true end
     end
@@ -321,7 +321,7 @@ function can_open(sec)
 end
 
 function open(id,sec,source,trade)
-    if not can_open(sec) then return end
+    if not can_open(sec) or inventory_tetris_trade.committed(id) then return end
     if tx.busy() or gear.equipped(id) or inventory_tetris_ground.protected(sec) then return end
     local items,stable=bag.snapshot()
     local link=identity(id,sec)
@@ -351,6 +351,7 @@ end
 
 function read(view,snapshot)
     if not views[view] then return false end
+    if inventory_tetris_trade.committed(view.path[1].id) then return false end
     if tx.busy() then return true end
     if not db.actor:alive() then return false end
     local now=time_global()
@@ -466,7 +467,7 @@ end
 function destinations(s,cfg,reclaim,ruck)
     local out,seen={},{}
     local function visit(id,sec,parent)
-        if seen[id] or inventory_tetris_ground.protected(sec) then return end
+        if seen[id] or inventory_tetris_trade.committed(id) or inventory_tetris_ground.protected(sec) then return end
         seen[id]=true
         local link=identity(id,sec)
         if not link then return end

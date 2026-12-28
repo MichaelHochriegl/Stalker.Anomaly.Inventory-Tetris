@@ -65,7 +65,7 @@ local function validate_record(r)
     end
 end
 
--- Versions 1..6 identify the original snapshot / active journal shape.
+-- Versions 1..7 identify the original snapshot / active journal shape.
 -- The independent revision advances even on saves with no active job.
 local upgrades={}
 upgrades[0]=function(s)
@@ -360,9 +360,38 @@ function valid_label(name,color)
         and number(color) and color<=8
 end
 
-local function sale(j,state)
+-- Keep the authorized batch independent of the mutable dispatch log.
+-- Never reconstruct an item or infer a new total from surviving entries.
+function sale_terms(j)
+    local t={price=j.price,trader=j.trader.id,stamp=j.trader.stamp,count=0,members={},roots={}}
+    for id,p in pairs(j.items) do
+        local origin=""
+        for _,link in ipairs(p.path or {}) do
+            t.roots[link.id]=link.key
+            origin=origin.."/"..link.id.."."..link.key.."."..link.box
+        end
+        t.count=t.count+1
+        t.members[id]=p.ref.stamp..":"..p.sec..origin
+    end
+    return t
+end
+
+local function equal_map(a,b)
+    for k,v in pairs(a) do if b[k]~=v then return false end end
+    for k in pairs(b) do if a[k]==nil then return false end end
+    return true
+end
+
+function authorized(j)
+    local t,live=j.terms,sale_terms(j)
+    return t.price==live.price and t.trader==live.trader and t.stamp==live.stamp
+        and t.count==live.count and t.count>0 and equal_map(t.members,live.members)
+        and equal_map(t.roots,live.roots)
+end
+
+local function sale(j,state,legacy)
     local phases={sending=true,waiting=true,returning=true,paying=true}
-    require_field(not state.job and phases[j.phase] and number(j.price) and j.price>0
+    require_field(phases[j.phase] and number(j.price) and j.price>0
         and object(j.trader.id) and number(j.trader.stamp) and j.trader.kind=="trader"
         and type(j.trader.sec)=="string","invalid pending sale")
     batch(j.items)
@@ -378,7 +407,12 @@ local function sale(j,state)
             local seen={}
             for _,link in ipairs(p.path) do
                 local r=state.records[link.id]
-                require_field(endpoint_valid(link) and not seen[link.id] and not link.source and r and not r.stationary
+                local lost=state.lost[link.key]
+                if lost and lost.id==link.id then
+                    r=lost
+                    j.hold="source removed"
+                end
+                require_field(endpoint_valid(link) and link.box and not seen[link.id] and not link.source and r and not r.stationary
                     and r.key==link.key and r.box==link.box and r.sec==link.sec and r.kind==link.kind
                     and not j.items[link.id],"invalid sale path")
                 if link.kind=="rig" then
@@ -393,13 +427,31 @@ local function sale(j,state)
             require_field(next(seen),"missing sale origin")
         end
     end
-    require_field(next(roots),"missing container sale")
+    if legacy then
+        require_field(next(roots) and not state.job,"invalid legacy sale")
+        -- v6 stored no independent quote. Only compensation is safe.
+        if j.phase~="paying" then j.phase="returning" end
+        j.terms=sale_terms(j)
+    end
+    local t=j.terms
+    require_field(type(t)=="table" and type(t.members)=="table" and type(t.roots)=="table","missing sale terms")
+    if not authorized(j) then j.hold="incomplete sale journal" end
+    for id in pairs(t.roots) do
+        require_field(object(id),"invalid reserved container")
+        roots[id]=true
+    end
+    for id in pairs(t.members) do require_field(object(id),"invalid reserved item") end
+    if j.payment then
+        require_field(number(j.payment.actor) and number(j.payment.trader)
+            and (j.phase=="paying" or j.phase=="returning"),"invalid payment record")
+    end
     j.paths=roots
 end
 
 function decode(s,adapters)
-    require_field(number(s.version) and s.version>=1 and s.version<=6,"unsupported storage version")
-    require_field((s.version==6)==(s.sale~=nil),"missing sale journal")
+    require_field(number(s.version) and s.version>=1 and s.version<=7,"unsupported storage version")
+    local legacy=s.version==6
+    require_field(legacy==(s.sale~=nil) and (s.version==7)==(s.sales~=nil),"missing sale journal")
     local rev=s.revision or 0
     require_field(number(rev) and rev<=REVISION,"unsupported storage revision")
     while rev<REVISION do
@@ -424,7 +476,26 @@ function decode(s,adapters)
         end
     end
     clean_labels(s)
-    if s.sale then sale(s.sale,s) end
+    if legacy then s.sales,s.sale={s.sale},nil end
+    if s.sales then
+        local claimed,count={},0
+        for i,j in pairs(s.sales) do
+            require_field(number(i) and i>0,"invalid sale index")
+            count=count+1
+            sale(j,s,legacy)
+            for _,ids in ipairs({j.items,j.paths,j.terms.members}) do
+                for id in pairs(ids) do
+                    if claimed[id] and claimed[id]~=j then
+                        claimed[id].hold,j.hold="overlapping offers","overlapping offers"
+                    end
+                    claimed[id]=j
+                end
+            end
+        end
+        require_field(count>0 and (legacy or count==s.sale_count),"incomplete sale journal list")
+        s.sale_count=nil
+        for i=1,count do require_field(s.sales[i],"missing sale index") end
+    end
     if s.job then journal(s.job,adapters,s) end
     return s
 end
