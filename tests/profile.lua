@@ -397,6 +397,7 @@ local access=addon("inventory_tetris_access")
 addon("inventory_tetris_wheel")
 addon("inventory_tetris_retrieval")
 addon("inventory_tetris_ejection")
+addon("inventory_tetris_refunds")
 addon("inventory_tetris_reload")
 E.itms_manager={actor_on_item_before_use=function(obj,flags) flags.passed=obj:id() end}
 addon("zzzz_inventory_tetris_medical").on_game_start()

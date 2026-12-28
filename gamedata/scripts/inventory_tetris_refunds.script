@@ -1,0 +1,269 @@
+-- Priler keys a swap by the exact table returned by count_ammo(weapon).
+-- It later refunds one total per section. Preserve the individual source
+-- cells without ever debiting a packet or initiating a refund ourselves.
+local gear,layout=inventory_tetris_equipment,inventory_tetris_layout
+local inventory=inventory_tetris_inventory
+local installed,pending
+local notice=inventory_tetris_access.notice
+
+local function available()
+    return not inventory_tetris_transfer.busy() and not inventory_tetris_release.pending()
+end
+
+local function capture(weapon,totals,places)
+    if not places or not available() then return end
+    local groups,selected={},{}
+    for id,p in pairs(places) do
+        if totals[p.sec] then selected[id]=p end
+        if totals[p.sec] and totals[p.sec]>0 and layout.location(p) and not groups[p.sec]
+            and inventory_tetris_profiles.loose_rounds(p.sec) then
+            groups[p.sec]={old={},born={},sum=0}
+        end
+    end
+    if not next(groups) then return end
+    local saved=layout.snapshot(selected)
+    local equipped=inventory.equipped_ids()
+    db.actor:inventory_for_each(function(obj)
+        local sec=obj:section()
+        local g=groups[sec]
+        if not g then return end
+        local id,n=obj:id(),obj:ammo_get_count()
+        local p=saved[id]
+        if g.old[id] or n<=0 or not inventory.loose(obj,equipped) or (p and (p.sec~=sec
+            or layout.location(p) and not inventory_tetris_access.source(obj))) then
+            groups[sec]=nil
+            return
+        end
+        g.old[id]={n=n,p=p,locked=inventory_tetris_storage.pinned(id)}
+        g.sum=g.sum+n
+    end)
+    for sec,g in pairs(groups) do if g.sum~=totals[sec] then groups[sec]=nil end end
+    if not next(groups) then return end
+    return {weapon=weapon:id(),sec=weapon:section(),totals=totals,groups=groups,
+        rig=gear.rig_id(),worn=gear.saved(),hip=gear.hip_key(),pack=inventory.slot(13),suit=inventory.slot(7)}
+end
+
+local function current(r)
+    local gun=level.object_by_id(r.weapon)
+    if not gun or gun:section()~=r.sec or not inventory.belongs(db.actor,gun) or not available()
+        or r.rig~=gear.rig_id() or r.hip~=gear.hip_key()
+        or r.pack~=inventory.slot(13) or r.suit~=inventory.slot(7) then return false end
+    local worn=gear.saved()
+    for _,side in ipairs({"left","right"}) do
+        local a,b=r.worn and r.worn.mounts[side],worn and worn.mounts[side]
+        if a or b then
+            if not (a and b and a.id==b.id and a.key==b.key and a.sec==b.sec and gear.mounted_object(side)) then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function same(a,b)
+    if not a or not b then return a==b end
+    return a.sec==b.sec and a.x==b.x and a.y==b.y and a.w==b.w and a.h==b.h
+        and layout.location(a)==layout.location(b) and a.hip==b.hip and (not a.rotated)==(not b.rotated)
+end
+
+-- Reject moved survivors, reused IDs and a new occupant of a vacated cell.
+-- A surviving packet that lost only part of its contents keeps its own ID.
+local function plan(sec,g,places,refund)
+    local cells,missing={},0
+    for id,old in pairs(g.old) do
+        local obj=level.object_by_id(id)
+        local n=0
+        if obj then
+            if old.gone or obj:section()~=sec or not inventory.loose(obj) or not same(old.p,places[id])
+                or old.locked~=inventory_tetris_storage.pinned(id) then return end
+            n=obj:ammo_get_count()
+            if n<0 or n>old.n then return end
+        elseif alife_object(id) then return end
+        if old.n>n then
+            local p=old.p
+            local key=p and table.concat({tostring(layout.location(p)),p.x,p.y},"/") or "unplaced"
+            local c=cells[key] or {p=p,n=0,locked=old.locked}
+            if c.locked~=old.locked or not same(c.p,p) then return end
+            cells[key]=c
+            c.n=c.n+old.n-n
+            missing=missing+old.n-n
+        end
+    end
+    if missing==0 or refund<0 then return end
+    for _,c in pairs(cells) do
+        local p=c.p
+        if p then
+            local w,h=layout.size(p,p.rotated)
+            for id,q in pairs(places) do
+                if not g.old[id] and layout.location(p)==layout.location(q) then
+                    local a,b=layout.size(q,q.rotated)
+                    if p.x<q.x+a and q.x<p.x+w and p.y<q.y+b and q.y<p.y+h then return end
+                end
+            end
+        end
+    end
+
+    -- Some engine unloads have already returned packets before Priler
+    -- recounts. Only consider fresh actor spawns observed during this swap.
+    local native={}
+    for id in pairs(g.born) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=sec or not inventory.loose(obj) or places[id] then return end
+        local n=obj:ammo_get_count()
+        if n<=0 then return end
+        native[#native+1]={id=id,n=n}
+        missing=missing-n
+    end
+    if missing~=refund then return end
+    table.sort(native,function(a,b) return a.n>b.n end)
+    for _,it in ipairs(native) do
+        local best
+        for _,c in pairs(cells) do
+            if c.n>=it.n and (not best or c.n<best.n) then best=c end
+        end
+        if not best then return end
+        best.n=best.n-it.n
+        it.cell=best
+    end
+    return cells,native
+end
+
+local function assign(places,id,sec,c)
+    local se=alife_object(id)
+    if not se or se.parent_id~=db.actor:id() or se:section_name()~=sec or places[id] then return end
+    if c.locked and not inventory_tetris_storage.pinned(id) then
+        inventory_tetris_storage.toggle_lock({ids={id},sec=sec})
+    end
+    local p=c.p
+    places[id]=p
+    if p then
+        local where=p.hip and "hip" or p.pocket and "pocket" or p.rig and "rig" or "backpack"
+        notice(string.format("Magazine swap placed %s #%d in %s at %d,%d",sec,id,where,p.x,p.y))
+    end
+end
+
+-- Use Priler's own second count. Unexpected pickups or changes to the
+-- totals table disqualify that section, even if another section is sound.
+local function reconcile(r,places,post)
+    if not places or not current(r) then return end
+    for sec,g in pairs(r.groups) do
+        if r.totals[sec]==g.sum and post[sec] then
+            local amount=g.sum-post[sec]
+            local cells,native=plan(sec,g,places,amount)
+            if cells then
+                for _,it in ipairs(native) do assign(places,it.id,sec,it.cell) end
+                if amount>0 then r.plans[sec]={cells=cells,amount=amount} end
+            elseif amount~=0 or next(g.born) then
+                notice(string.format("Magazine swap could not match %s (%d before, %d before refund)",sec,g.sum,post[sec]))
+            end
+        end
+    end
+end
+
+local function restore(m,prior,r,ok,...)
+    if pending==r then pending=nil end
+    m.alife_create_item=prior
+    if not ok then error((...),0) end
+    return ...
+end
+
+function install(m,get)
+    if installed or not (m and type(m.count_ammo)=="function" and type(m.refund_ammo)=="function"
+        and type(m.delay_load_weapon)=="function" and type(m.do_interrupt)=="function") then return end
+    installed=true
+    local count,refund,delay=m.count_ammo,m.refund_ammo,m.delay_load_weapon
+    local function clear() pending=nil end
+    local interrupt=m.do_interrupt
+    m.do_interrupt=function(...)
+        clear()
+        return interrupt(...)
+    end
+    RegisterScriptCallback("load_state",clear)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        local r=pending
+        if not r or not se then return end
+        if se.id==r.weapon or se.id==r.rig or se.id==r.pack or se.id==r.suit then return clear() end
+        for sec,g in pairs(r.groups) do
+            if g.old[se.id] then g.old[se.id].gone=true end
+            if g.born[se.id] then r.groups[sec]=nil end
+        end
+    end)
+    if rawget(_G,"CGameObject_NetSpawn") then
+        RegisterScriptCallback("game_object_on_net_spawn",function(obj)
+            local r=pending
+            local g=r and r.loading and obj and r.groups[obj:section()]
+            if not g then return end
+            local id=obj:id()
+            local se=alife_object(id)
+            if se and se.parent_id==db.actor:id() and not g.old[id] then g.born[id]=true end
+        end)
+    end
+    m.count_ammo=function(subject,...)
+        local totals=count(subject,...)
+        if subject and subject.id then
+            local ok,r=pcall(capture,subject,totals,get())
+            pending=ok and r or nil
+            if not ok then notice("Magazine swap snapshot skipped ("..tostring(r)..")") end
+        elseif pending and pending.plans and subject==pending.totals then
+            local ok,err=pcall(reconcile,pending,get(),totals)
+            if not ok then
+                clear()
+                notice("Magazine swap placement skipped ("..tostring(err)..")")
+            end
+        end
+        return totals
+    end
+    m.delay_load_weapon=function(id,mag,totals,...)
+        local r=pending
+        if not r or r.weapon~=id or r.totals~=totals then return delay(id,mag,totals,...) end
+        -- Only the final delay tick unloads the weapon. Ignore spawns
+        -- during the rest of the animation or after an interruption.
+        r.loading=true
+        local done=delay(id,mag,totals,...)
+        if not done then
+            r.loading=false
+            for _,g in pairs(r.groups) do if next(g.born) then g.born={} end end
+        end
+        return done
+    end
+    m.refund_ammo=function(totals,...)
+        local r=pending
+        if not r or r.totals~=totals then return refund(totals,...) end
+        local places=get()
+        local prior,create=rawget(m,"alife_create_item"),m.alife_create_item
+        if not r.loading or not places or type(create)~="function" then
+            clear()
+            return refund(totals,...)
+        end
+        r.loading=false
+        r.plans={}
+        -- Shadow only Priler's creator for this synchronous refund. Its
+        -- amount is authoritative. Divide that exact request by source
+        -- cell before GAMMA packs it into boxes and returns server IDs.
+        m.alife_create_item=function(sec,owner,t,...)
+            local p=r.plans[sec]
+            if not p or not rawequal(owner,db.actor) or type(t)~="table" or t.ammo~=p.amount
+                or next(t)~="ammo" or next(t,"ammo") or get()~=places or pending~=r then
+                return create(sec,owner,t,...)
+            end
+            r.plans[sec]=nil
+            local result={}
+            for _,c in pairs(p.cells) do
+                if c.n>0 then
+                    local items=create(sec,owner,{ammo=c.n},...)
+                    if type(items)=="table" then
+                        for _,se in ipairs(items) do
+                            result[#result+1]=se
+                            -- A placement failure must not stop Priler from
+                            -- refunding the remaining cells or other types.
+                            local ok,err=pcall(assign,places,se.id,sec,c)
+                            if not ok then notice("Magazine swap receipt skipped ("..tostring(err)..")") end
+                        end
+                    end
+                end
+            end
+            return result
+        end
+        return restore(m,prior,r,pcall(refund,totals,...))
+    end
+end

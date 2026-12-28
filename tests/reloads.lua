@@ -49,6 +49,9 @@ E.db={actor=actor}
 E.level={object_by_id=function(id) return objects[id] end}
 E.time_global=function() return clock end
 E.utils_item={in_actor_inv=function(obj) return obj:parent()==actor end}
+function actor:inventory_for_each(fn)
+    for _,o in pairs(objects) do fn(o) end
+end
 local function object(id,sec)
     local obj={id=function() return id end,section=function() return sec end,parent=function() return actor end}
     objects[id]=obj
@@ -62,10 +65,11 @@ function actor:drop_item(obj)
     obj.parent=noop
     send("actor_on_item_drop",obj)
 end
-E.inventory_tetris_wrist={worn=no}
+E.inventory_tetris_wrist={worn=no,mark=noop}
 E.inventory_tetris_transfer={busy=no,hold_drops=no}
 E.inventory_tetris_storage={guarded=no,mount_matches=yes}
 E.GetActorMenu=noop
+E.CGameObject_NetSpawn=noop
 E.IsWeapon=yes
 E.get_object_by_id=E.level.object_by_id
 E.alife_create_item=function(sec,parent)
@@ -97,6 +101,8 @@ m.is_carried_mag,m.toggle_carried_mag,m.get_carried_mags=mb.is_carried_mag,mb.to
 m.get_mag_loaded,m.set_mag_data,m.get_mag_data=mb.get_mag_loaded,mb.set_data,mb.get_data
 m.room_in_pouch=mb.room_in_pouch
 m.is_supported_weapon,m.is_magazine,m.is_compatible=yes,yes,yes
+-- Priler distinguishes a live weapon (engine userdata) from a totals table.
+m.type=function(obj) if gun and obj==gun then return "userdata" end return type(obj) end
 m.print_dbg,m.dump_data,m.prep_weapon,m.inventory_refresh=noop,noop,noop,noop
 m.stack={peek=function(t) return t[#t] end,pop=table.remove,push=table.insert}
 m.weapon_in_slot=yes
@@ -122,7 +128,7 @@ m.last_time=0
 native(m,magSource,[[begin_mag_load load_magazine fast_load_magazine is_loading_mag find_next_box]])
 m.load_timeout,m.ammo_maps={},{}
 native(m,magSource,[[find_magazine count_magazines get_dominant_round action_in_progress do_interrupt_reload retain_magazine
-    on_key_press actor_on_weapon_reload action_start_reload
+    on_key_press actor_on_weapon_reload action_start_reload count_ammo refund_ammo
     eject_magazine timer_eject_magazine load_weapon]])
 execute("local last_ejected,save_round=nil,0\n"..method(magSource,"delay_load_weapon"),m,"Priler delayed load")
 -- Observe the exact boundary before Priler clears the incoming magazine.
@@ -154,6 +160,7 @@ assert(default==true and menu.settings().require_mag_space==true)
 local gear=addon("equipment")
 local access=addon("access")
 local ejection=addon("ejection")
+addon("refunds")
 addon("reload")
 gear.start()
 access.start({},0)
@@ -664,11 +671,186 @@ E.utils_item.get_ammo=function() return {"fmj","ap"} end
 function actor:active_slot() return 2 end
 mb.is_supported_weapon=yes
 m.is_jammed_weapon=no
-m.count_ammo=function() return {} end
 m.get_ammo_map=function() return {fmj=1,ap=2} end
 native(m,magSource,"prep_weapon")
 m.is_compatible=function(_,item)
     return (type(item)=="string" and item or item:section())=="mag"
+end
+-- #29. Run the reload key, native timers and real count/refund logic. Only
+-- the engine's choice of loose packets and its server creation are simulated.
+do
+    local create,param=E.alife_create_item,E.SYS_GetParam
+    local spawned,servers,refunds,locks
+    local function packet(id,n,sec)
+        local o=object(id,sec or "fmj")
+        o.n=n
+        function o:ammo_get_count() return self.n end
+        servers[id]={id=id,parent_id=0,section_name=o.section}
+        return o
+    end
+    E.SYS_GetParam=function(t,sec,k,...)
+        if (sec=="fmj" or sec=="ap") and k=="class" then return "AMMO_S" end
+        return param(t,sec,k,...)
+    end
+    E.inventory_tetris_storage.pinned=function(id) return locks[id]==true end
+    E.inventory_tetris_storage.toggle_lock=function(it) locks[it.ids[1]]=true end
+    E.inventory_tetris_transfer.collecting=no
+    E.inventory_tetris_rigs={container=no}
+    E.inventory_tetris_loot={requested=no}
+    E.inventory_tetris_wrist.slot=no
+    addon("cases")
+    E.inventory_tetris_release={pending=no}
+    E.alife_object=function(id)
+        if servers[id] then return servers[id] end
+        if objects[id] then return {id=id,parent_id=0,section_name=objects[id].section} end
+    end
+    E.alife_create_item=function(sec,owner,t)
+        if not t then return create(sec,owner) end
+        assert(owner==actor and t.ammo>0)
+        refunds=refunds+t.ammo
+        local list={}
+        local n=t.ammo
+        repeat
+            spawned=spawned+1
+            packet(spawned,math.min(15,n),sec)
+            list[#list+1]=servers[spawned]
+            n=n-15
+        until n<=0
+        return list
+    end
+    local function start_swap(mixed,setup)
+        servers,spawned,refunds,locks={},100,0,{}
+        reset()
+        gun.switch_state=function(self,state) self.state=state end
+        gun.get_ammo_type=function() return 0 end
+        gun.set_ammo_type,gun.set_ammo_elapsed=noop,noop
+        gun.state=0
+        place(1,"mag",6,1,false,{"fmj","fmj"})
+        local function loose(id,n,x,rig,sec)
+            local o=packet(id,n,sec)
+            places[id]={sec=o:section(),x=x,y=1,w=1,h=1,rig=rig,manual=true}
+        end
+        loose(41,15,4,true)
+        if mixed then loose(42,15,3,false) end
+        loose(43,7,5,true,"ap")
+        if setup then setup(loose) end
+        m.on_key_press(19,12,false,{ret_value=true})
+        assert(timers.delay_weapon50 and not timers.delay_weapon50() and timers.timer_eject_50())
+    end
+    local function spend(id,n)
+        objects[id].n=objects[id].n-n
+        if objects[id].n==0 then servers[id]=nil;remove(id) end
+    end
+    local function complete(before_refund)
+        gun.state=0
+        assert(timers.delay_weapon50())
+        tick()
+        if before_refund then before_refund() end
+        assert(timers.refund and timers.refund())
+        assert(not rawget(m,"alife_create_item"),"Priler creator hook leaked")
+    end
+    for _,c in ipairs({{15,0,false},{5,0,true},{0,8,true},{7,6,true},{15,15,true},{0,0,true}}) do
+        start_swap(c[3])
+        spend(41,c[1])
+        if c[3] then spend(42,c[2]) end
+        complete()
+        assert(refunds==c[1]+c[2] and places[88].rig and places[43].x==5)
+        local rig,pack=0,0
+        local groups={rig={},pack={}}
+        for id,o in pairs(objects) do
+            if o:section()=="fmj" then
+                local p=places[id]
+                assert(p and p.manual and p.x==(p.rig and 4 or 3),"#29 lost loose ammo placement")
+                local ids=p.rig and groups.rig or groups.pack
+                if ids[1] then assert(access.stackable(id,ids[1],"fmj")) end
+                ids[#ids+1]=id
+                if p.rig then rig=rig+o.n else pack=pack+o.n end
+            end
+        end
+        assert(rig==15 and pack==(c[3] and 15 or 0),"#29 reserve rounds changed grids")
+        if c[3] then assert(not access.stackable(groups.rig[1],groups.pack[1],"fmj")) end
+        local entries={}
+        for _,ids in pairs(groups) do
+            if ids[1] then entries[#entries+1]={index=ids[1],ids=ids,sec="fmj",w=1,h=1} end
+        end
+        local layout=E.inventory_tetris_layout
+        local board=layout.plan(entries,18,6,layout.snapshot(places),3,false,0,(select(4,gear.current())))
+        assert(board.rig.cells[1][4].index==groups.rig[1])
+        if c[3] then assert(board.cells[1][3].index==groups.pack[1]) end
+    end
+    print("PASS #29 Priler reload, whole and partial returns, same ammo in rig and backpack, mixed shortfall")
+    start_swap(true,function(loose)
+        loose(44,5,4,true)
+        locks[41],locks[44]=true,true
+    end)
+    spend(41,15);spend(44,5);spend(43,3)
+    complete()
+    assert(refunds==23 and objects[42].n==15 and objects[43].n==4)
+    for id=101,103 do
+        if objects[id]:section()=="fmj" then assert(places[id].x==4 and locks[id])
+        else assert(places[id].x==5 and not locks[id]) end
+    end
+    -- GAMMA returns server receipts before the clients need to be online.
+    -- Keep two separate rig cells and the 30-round reserve distinct.
+    start_swap(true,function(loose)
+        loose(44,15,3,false)
+        loose(45,5,7,true)
+    end)
+    spend(41,15);spend(42,4);spend(45,5)
+    local spawn,late=E.alife_create_item,{}
+    complete(function()
+        E.alife_create_item=function(...)
+            local list=spawn(...)
+            for _,se in ipairs(list) do late[se.id],objects[se.id]=objects[se.id],nil end
+            return list
+        end
+    end)
+    E.alife_create_item=spawn
+    local totals={[3]=objects[42].n+objects[44].n,[4]=0,[7]=0}
+    assert(refunds==24 and spawned==103)
+    for id,o in pairs(late) do
+        objects[id]=o
+        local p=places[id]
+        totals[p.x]=totals[p.x]+o.n
+        assert(access.in_rig(o)==(p.x~=3))
+    end
+    assert(totals[3]==30 and totals[4]==15 and totals[7]==5)
+    -- A native unload may replace some or all of a packet before Priler counts.
+    for _,n in ipairs({10,15}) do
+        start_swap(true)
+        spend(41,15)
+        complete(function() send("game_object_on_net_spawn",packet(96,n)) end)
+        assert(refunds==15-n and places[96].rig and places[96].x==4 and objects[42].n==15)
+        if n<15 then assert(places[101].rig and places[101].x==4) end
+    end
+    -- Unknown pickups, reassignment, occupied cells and ID reuse cannot
+    -- give a new packet a field location. Leave Priler's total alone.
+    for _,why in ipairs({"pickup","occupied","recycled","moved","load","interrupt","changed rig","owner"}) do
+        start_swap(true)
+        spend(41,15)
+        complete(function()
+            if why=="pickup" then packet(98,3)
+            elseif why=="occupied" then place(98,"aid",4,1)
+            elseif why=="recycled" then packet(41,3)
+            elseif why=="moved" then places[42].x=7
+            elseif why=="load" then send("load_state",{})
+            elseif why=="interrupt" then m.do_interrupt()
+            elseif why=="changed rig" then gear.load(nil)
+            elseif why=="owner" then servers[42].parent_id=500 end
+        end)
+        assert(refunds==((why=="pickup" or why=="recycled") and 12 or 15),why)
+        assert(not places[101] and not (places[98] and places[98].sec=="fmj"),why)
+    end
+    start_swap(true)
+    spend(41,7)
+    local native_create=E.alife_create_item
+    local ok,err=pcall(complete,function()
+        E.alife_create_item=function() error("simulated creation failure") end
+    end)
+    assert(not ok and tostring(err):find("simulated creation failure") and not rawget(m,"alife_create_item"))
+    E.alife_create_item=native_create
+    print("PASS #29 native returns, multiple boxes and types, locks, stale sources, unrelated pickups and error cleanup")
+    E.alife_create_item,E.SYS_GetParam,E.alife_object=create,param,nil
 end
 local function load_empty()
     gun.switch_state=function(self,state) self.state=state end

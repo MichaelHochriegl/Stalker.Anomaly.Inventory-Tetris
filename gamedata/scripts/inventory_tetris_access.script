@@ -753,6 +753,9 @@ function start(items,height)
         install_serving_guard()
         install_manual_guard()
         inventory_tetris_reload.install()
+        inventory_tetris_refunds.install(rawget(_G,"magazines"),function()
+            if settings.enabled and columns and not suspended then return locations end
+        end)
     end)
     RegisterScriptCallback("on_before_key_press",inventory_tetris_reload.key)
 end
