@@ -34,10 +34,15 @@ function save(data,job,hold)
     data.inventory_tetris_storage=copy(state)
     data.inventory_tetris_storage.job=copy(job)
     data.inventory_tetris_storage.hold=hold or nil
+    if state.sale then data.inventory_tetris_storage.version=6 end
     if job and job.kind=="cargo" then
         data.inventory_tetris_storage.version=job.context.public and 5 or job.context.from_path and 4 or 3
     end
 end
+
+-- Unlike a draft offer, a dispatched sale outlives the trade dialog.
+function sale() return state.sale end
+function set_sale(j) state.sale=j end
 
 function blocked() return reason end
 -- A suspended registry cannot authorize a transfer. Its known markers

@@ -33,7 +33,7 @@ local function accepts(link,sec)
     return link.kind=="rig" or inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id)).accepts(sec)
 end
 
-function opened() return next(views)~=nil end
+function opened() return next(views)~=nil or inventory_tetris_trade.active() end
 
 function find(id)
     for view in pairs(views) do
@@ -46,6 +46,7 @@ local function depth(path,id)
 end
 
 function locked(id)
+    if inventory_tetris_trade.source(id) then return true end
     for view in pairs(views) do
         if depth(view.path,id) then return true end
     end
@@ -152,7 +153,7 @@ function external(board,it)
     return {sec=it.sec,ids=it.ids,mag=it.mag,container=it.container,w=w,h=h}
 end
 
-local function board_for(node,link,grid)
+local function board_for(node,link,grid,trade)
     local profile=grid or profile(link)
     local policy=link.kind=="case" and inventory_tetris_profiles.storage_policy(link.sec,store.record(link.id))
     local entries,stacks,ids={},{},{}
@@ -161,7 +162,7 @@ local function board_for(node,link,grid)
         local p=node.r and node.r.items[id]
         -- Keep the physical shell in the manifest and in mass accounting.
         -- Its lane represents it in the stowed rig, never a loose grid icon.
-        if not (link.kind=="rig" and p and p.mount and profile.mounts and profile.mounts[p.mount]
+        if not (trade and inventory_tetris_trade.offered(id)) and not (link.kind=="rig" and p and p.mount and profile.mounts and profile.mounts[p.mount]
             and store.mount_matches(id,p.sec,p.mount_key)) then ids[#ids+1]=id end
     end
     table.sort(ids)
@@ -302,14 +303,14 @@ local function invalidate(ctx)
     end
 end
 
-local function register(path)
+local function register(path,trade)
     local count=0
     for _ in pairs(views) do count=count+1 end
     if count>=inventory_tetris_profiles.windows_config().max_open then
         access.notice("Close a container window first.")
         return
     end
-    local view={path=path,root_depth=#path}
+    local view={path=path,root_depth=#path,trade=trade}
     views[view]=true
     reset(view)
     return view
@@ -319,7 +320,7 @@ function can_open(sec)
     return not inventory_tetris_profiles.pouch(sec) or inventory_tetris_profiles.expansion_config().allow_unequipped_open
 end
 
-function open(id,sec,source)
+function open(id,sec,source,trade)
     if not can_open(sec) then return end
     if tx.busy() or gear.equipped(id) or inventory_tetris_ground.protected(sec) then return end
     local items,stable=bag.snapshot()
@@ -329,7 +330,7 @@ function open(id,sec,source)
         link.source=source
         if not remote.root(link) then return end
     elseif not items[id] or items[id]:section()~=sec then return end
-    return find(id) or register({link})
+    return find(id) or register({link},trade)
 end
 
 -- A consumable can change without changing owner, section or ID. Never
@@ -371,23 +372,25 @@ function read(view,snapshot)
     end
     local link=view.path[#view.path]
     if not same_board(view,node) then
-        view.board=board_for(node,link)
+        view.board=board_for(node,link,nil,view.trade)
         view.members=members(node.items)
-        -- Wait for a verified, writable open. Never consolidate during a
-        -- preview or replay it after the player deliberately splits a stack.
-        local r,policy=node.r,view.board.policy
-        if r and policy and policy.auto and not r.ammo_grouped and remote.rearrange(view.path) then
-            if cases.combine_ammo(view.board,r.items) then view.board=board_for(node,link) end
-            r.ammo_grouped=true
-        end
-        -- Earlier saves can contain texture-sized placement hints. Only
-        -- correct verified, placed members when reading a real container.
-        -- A hover preview must never write to its destination.
-        for _,it in ipairs(view.board.items) do
-            for _,id in ipairs(it.ids) do
-                local p=node.r and node.r.items[id]
-                if p and not it.excess and p.w and p.sec==it.sec and (p.w~=it.w or p.h~=it.h) then
-                    p.w,p.h,p.x,p.y,p.rotated=it.w,it.h,it.x,it.y,it.rotated
+        if not view.trade then
+            -- Wait for a verified, writable open. Never consolidate during a
+            -- preview or replay it after the player deliberately splits a stack.
+            local r,policy=node.r,view.board.policy
+            if r and policy and policy.auto and not r.ammo_grouped and remote.rearrange(view.path) then
+                if cases.combine_ammo(view.board,r.items) then view.board=board_for(node,link) end
+                r.ammo_grouped=true
+            end
+            -- Earlier saves can contain texture-sized placement hints. Only
+            -- correct verified, placed members when reading a real container.
+            -- A hover preview must never write to its destination.
+            for _,it in ipairs(view.board.items) do
+                for _,id in ipairs(it.ids) do
+                    local p=node.r and node.r.items[id]
+                    if p and not it.excess and p.w and p.sec==it.sec and (p.w~=it.w or p.h~=it.h) then
+                        p.w,p.h,p.x,p.y,p.rotated=it.w,it.h,it.x,it.y,it.rotated
+                    end
                 end
             end
         end
@@ -524,7 +527,7 @@ function enter(view,it,separate)
     local existing=find(id)
     if existing then return existing end
     path[#path+1]=link
-    if separate then return register(path) end
+    if separate then return register(path,view.trade) end
     reset(view)
     return view
 end
@@ -1133,6 +1136,22 @@ function choose(cc,s,from,it,pick,target,commit,scan)
     local d={item=it,quick=true,origin=from,rotated=it.rotated,chosen=pick,choice=target,scan=scan,
         shift=from and cfg.use_shift_withdrawal,single=not from and cfg.player_quantity=="one"}
     return deposit(cc,s,d,nil,target.window,commit,target.window and cfg or inventory_tetris_profiles.deposits_config())
+end
+
+function trade_origin(view,it)
+    if not view.trade or not verified(view,it,true) then return end
+    local path=copy_path(view.path)
+    for i,link in ipairs(path) do
+        if link.kind=="rig" then
+            local r=store.record(link.id)
+            link.mounts=inventory_tetris_pouches.mounts(r.items)
+            if not link.mounts then return end
+            local child=path[i+1]
+            local at=child and r.items[child.id] or it
+            link.side=layout.in_mount(profile(link,link.mounts),at)
+        end
+    end
+    return path
 end
 
 function verified(view,it,preview)

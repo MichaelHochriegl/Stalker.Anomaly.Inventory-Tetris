@@ -54,6 +54,7 @@ end
 -- Closing a window may relinquish a shared locker, but an unfinished
 -- cargo exchange still owns both paths until finalization.
 function using(id)
+    if inventory_tetris_trade.reserved(id) then return true end
     if job and job.kind=="mount" then return job.context.owners[id]~=nil or job.context.moves[id]~=nil end
     if job and job.kind=="cargo" then
         if job.context.public and (job.outgoing[id] or job.incoming[id]) then return true end
@@ -72,6 +73,8 @@ end
 
 function status()
     if storage.blocked() then return "storage suspended ("..storage.blocked()..")" end
+    local sale=storage.sale()
+    if sale then return string.format("trade #%d %s, %d RU",sale.trader.id,sale.phase,sale.price) end
     if not job then return pending() and "release opening" or "idle" end
     local j=job
     local function endpoint(link)
@@ -366,6 +369,7 @@ end
 -- Use and transfer reservations work both ways. A manual use can fire
 -- after preflight but before the actor receives the ownership callback.
 function moving_item(id)
+    if inventory_tetris_trade.reserved(id) then return true end
     if job then
         if job.outgoing[id] or job.incoming[id] or using(id) then return true end
         if job.kind=="release" and job.old then

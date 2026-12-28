@@ -65,7 +65,7 @@ local function validate_record(r)
     end
 end
 
--- Versions 1..5 identify the original snapshot / active journal shape.
+-- Versions 1..6 identify the original snapshot / active journal shape.
 -- The independent revision advances even on saves with no active job.
 local upgrades={}
 upgrades[0]=function(s)
@@ -360,8 +360,46 @@ function valid_label(name,color)
         and number(color) and color<=8
 end
 
+local function sale(j,state)
+    local phases={sending=true,waiting=true,returning=true,paying=true}
+    require_field(not state.job and phases[j.phase] and number(j.price) and j.price>0
+        and object(j.trader.id) and number(j.trader.stamp) and j.trader.kind=="trader"
+        and type(j.trader.sec)=="string","invalid pending sale")
+    batch(j.items)
+    local roots={}
+    for id,p in pairs(j.items) do
+        require_field(p.ref.id==id and p.ref.sec==p.sec and p.ref.kind=="sale" and number(p.ref.stamp)
+            and (p.received==nil or p.received==true and p.sent and p.path)
+            and (p.sent==true or p.sent==nil and (j.phase=="sending" or j.phase=="returning"))
+            and (p.back==nil or p.back==true and p.sent and j.phase=="returning"),"invalid sale request")
+        require_field(not p.hint or (p.hint.sec==p.sec and not p.hint.mount),"invalid sale placement")
+        if p.path then
+            require_field(p.hint and not p.hint.mount,"missing sale placement")
+            local seen={}
+            for _,link in ipairs(p.path) do
+                local r=state.records[link.id]
+                require_field(endpoint_valid(link) and not seen[link.id] and not link.source and r and not r.stationary
+                    and r.key==link.key and r.box==link.box and r.sec==link.sec and r.kind==link.kind
+                    and not j.items[link.id],"invalid sale path")
+                if link.kind=="rig" then
+                    require_field(type(link.mounts)=="table","missing sale mounts")
+                    for side,ref in pairs(link.mounts) do
+                        require_field((side=="left" or side=="right") and object(ref.id) and number(ref.key)
+                            and type(ref.sec)=="string" and not j.items[ref.id],"invalid sale mount")
+                    end
+                end
+                seen[link.id],roots[link.id]=true,true
+            end
+            require_field(next(seen),"missing sale origin")
+        end
+    end
+    require_field(next(roots),"missing container sale")
+    j.paths=roots
+end
+
 function decode(s,adapters)
-    require_field(number(s.version) and s.version>=1 and s.version<=5,"unsupported storage version")
+    require_field(number(s.version) and s.version>=1 and s.version<=6,"unsupported storage version")
+    require_field((s.version==6)==(s.sale~=nil),"missing sale journal")
     local rev=s.revision or 0
     require_field(number(rev) and rev<=REVISION,"unsupported storage revision")
     while rev<REVISION do
@@ -386,6 +424,7 @@ function decode(s,adapters)
         end
     end
     clean_labels(s)
+    if s.sale then sale(s.sale,s) end
     if s.job then journal(s.job,adapters,s) end
     return s
 end

@@ -277,7 +277,7 @@ execute(method(inv,"UIInventory:Picker_Ownership"),I,"picker source")
 execute(method(inv,"UIInventory:On_CC_Mouse2"),I,"inventory right click")
 execute(method(inv,"UIInventory:InitProperties"),I,"properties")
 execute(method(inv,"UIInventory:OnKeyboard"),I,"keyboard")
-for _,name in ipairs({"LMode_PutAll","TMode_Sell","Action_Move","Action_Move_All","On_CC_Mouse1_DB","Cond_Childs","Action_Drop","Action_Drop_All","Cond_Move","Cond_Quest","LMode_ResetInventories","LMode_RefreshInventories"}) do
+for _,name in ipairs({"LMode_PutAll","TMode_Sell","TMode_Buy","TMode_RefreshInventories","TMode_UpdatePrice","Action_Move","Action_Move_All","On_CC_Mouse1_DB","Cond_Childs","Action_Drop","Action_Drop_All","Cond_Move","Cond_Quest","LMode_ResetInventories","LMode_RefreshInventories"}) do
     execute(method(inv,"UIInventory:"..name),I,name)
 end
 U.K_M1,U.K_M2,U.E_PRESS,U.E_RELEASE=1,2,1,2
@@ -408,6 +408,7 @@ addon("inventory_tetris_diagnostics")
 addon("inventory_tetris_cases")
 addon("inventory_tetris_cartons")
 addon("inventory_tetris_containers")
+addon("inventory_tetris_trade")
 addon("inventory_tetris_distribution")
 addon("inventory_tetris_pickups")
 addon("inventory_tetris_window")
@@ -3433,7 +3434,9 @@ local function backpack_tests()
             elseif automatic=="labels" then
                 exercise("tests/labels.lua")
             elseif automatic=="stacking" then
-                exercise("tests/stacking.lua",{bag=bag,config=config})
+                exercise("tests/stacking.lua",{bag=bag,config=config,show=show,I=I,point=function(cc,x,y)
+                    active_bag,mouse_x,mouse_y=cc,x,y
+                end})
             elseif automatic=="hips" or automatic=="field_cycle" then
                 exercise("tests/hips.lua")
             elseif automatic=="pouches" then

@@ -206,7 +206,7 @@ end
 local bulk,wrapped
 local function reserved(id)
     local obj=id and level.object_by_id(id)
-    return obj and inventory_tetris_access.consuming(id,obj:section())
+    return inventory_tetris_trade.source(id) or obj and inventory_tetris_access.consuming(id,obj:section())
 end
 local function projected(gui,bag,obj)
     local cc=gui.CC[bag]
@@ -275,7 +275,7 @@ local function protect_actions(class)
                 local id=type(value)=="number" and value or value and value:id()
                 local cc=gui.CC and gui.CC[bag]
                 local ci=name=="Action_Drop_All" and cc and cc.GetCell_ID and cc:GetCell_ID(id)
-                if inventory_tetris_equipment.reserved(id) or reserved(id) then return false end
+                if inventory_tetris_equipment.reserved(id) or reserved(id) or inventory_tetris_trade.reserved(id) then return false end
                 if inventory_tetris_storage.guarded(id,"drop") or guarded_cell(ci,"drop") or guarded_cell(ci,"bulk") then
                     inventory_tetris_access.notice("Unlock the item or its contents before dropping.")
                     return false
@@ -314,9 +314,12 @@ local function protect_actions(class)
     if sell then
         class.TMode_Sell=function(gui,...)
             local offer=gui.CC and gui.CC.actor_trade
+            if inventory_tetris_trade.handles_sale() then return inventory_tetris_trade.sell(gui) end
             if offer and inventory_tetris_access.active() then
                 for id in pairs(offer.indx_id or {}) do
-                    if reserved(id) then return false end
+                    local obj=level.object_by_id(id)
+                    if reserved(id) or not loose(obj) or inventory_tetris_equipment.rig_id()==id
+                        or inventory_tetris_storage.count(id)>0 then return false end
                     if inventory_tetris_equipment.reserved(id) then
                         inventory_tetris_access.notice("Remove the mounted pouch from the offer first.")
                         return false
@@ -340,6 +343,10 @@ local function protect_actions(class)
     local move=class.Action_Move
     if not move then return end
     class.Action_Move=function(gui,value,bag,...)
+        if gui.mode=="trade" and bag=="actor_trade" then
+            local id=type(value)=="number" and value or value and value:id()
+            if inventory_tetris_trade.offered(id) then return inventory_tetris_trade.remove(gui,id) end
+        end
         if locked_loot(gui,value,bag) or protected_move(gui,value,bag) then return false end
         if bag=="npc_bag" and gui.mode=="loot" then inventory_tetris_pickups.moving(gui,value) end
         if inventory_tetris_access.active() and (bag=="actor_bag" or bag=="actor_trade_bag" or bag=="actor_equ") then

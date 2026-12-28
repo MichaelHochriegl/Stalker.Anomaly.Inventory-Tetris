@@ -1,0 +1,313 @@
+-- Runs after stacking.lua has built two real loaded cases and a 48-round
+-- stack. Use installed trade callbacks and cells with queued ALife events.
+return function(t)
+    local E,g,o,actor,world=t.E,t.gui,t.objs,t.actor,t.world
+    local store,tr=t.store,t.trade
+    t.open()
+    local s=t.a.inventory_tetris_state
+    local function put(parent,id,x,y,turn)
+        local v=t.popup(o[parent])
+        local ok,why=t.storage.transfer(t.a,s,v,assert(t.lookup(id),id),true,x,y,turn or false,false)
+        assert(ok,why)
+        t.settle()
+        E.inventory_tetris_window.close(s)
+    end
+    put(829,826,1,1,true)
+    put(812,804,1,1)
+    put(801,812,1,1)
+    put(803,801,1,1)
+    put(803,829,6,1)
+    -- Fill all unoccupied player cells, without ever staging sale
+    -- objects in any of them. Fresh medkits each need one footprint.
+    world:spawn(t.obj(11999,"it_pouch_small",.2))
+    local spare=-2 -- The new pouch will occupy two cells on the next projection.
+    for _,grid in ipairs({s.board,s.board.rig,s.board.pockets}) do spare=spare+grid.capacity-grid.used end
+    for i=1,spare do world:spawn(t.obj(12000+i,"medkit",.1)) end
+    t.hide()
+    local before=t.mass()
+    local npc=t.body
+    local old,mode,alive,check=g.CC,g.Item_On_Mode,npc.alive,g.CheckItem
+    local sound=E.itms_manager.play_item_sound
+    local funds,cash,refuse=1000,2000,nil
+    actor.give_money=function(_,n) funds=funds+n end
+    npc.money=function() return cash end
+    npc.give_money=function(_,n) cash=cash+n end
+    npc.alive=function() return true end
+    E.itms_manager.play_item_sound=function() end
+    local text=t.upstream("Obriens_GAMMA_Overhaul_v1.6.2_FOMOD","scripts/utils_ui.script")
+    local U=setmetatable({UICellContainer={},get_item_trade_status=function(obj) return obj:id()==refuse and 1 or 4 end,
+        get_item_cost=function(obj) return obj:id()==827 and 30 or 100 end,dup_table=function(x) return x end},{__index=E})
+    for _,name in ipairs({"IsTradable","GetCellCost","TransferItem","RemoveItem"}) do
+        t.execute(t.method(text,"UICellContainer:"..name),U,name)
+    end
+    local inv=t.upstream("G.A.M.M.A. Accurate Defense Values","scripts/ui_inventory.script")
+    local I=setmetatable({UIInventory={}},{__index=E})
+    for _,name in ipairs({"CheckItem","Picker_Ownership","Picker_OwnerCell"}) do
+        t.execute(t.method(inv,"UIInventory:"..name),I,name)
+    end
+    g.CheckItem=I.UIInventory.CheckItem
+    tr.I.in_actor_inv=function(obj) return obj:parent()==actor end
+    tr.I.in_npc_inv=function(owner,obj) return obj:parent()==owner end
+    g.CC,g.mode,g.npc_id,g.npc_is_box={},"trade",npc:id(),false
+    g.bag_id.actor_trade_bag,g.bag_id.actor_trade=3,4
+    function g:Item_On_Mode(m,b) return m=="move" and (b=="actor_trade_bag" or b=="actor_trade") end
+    local function panel(name)
+        local c=tr.bag(name,360,450)
+        c.stack_all,c.priler_stacking,c.trade_profile=true,true,{mode=1}
+        for k,f in pairs(U.UICellContainer) do c[k]=f end
+        c:Reinit({})
+        return c
+    end
+    local player,offer=panel("actor_trade_bag"),panel("actor_trade")
+    panel("npc_trade_bag")
+    panel("npc_trade")
+    local price,warning
+    g.player_trade_price={SetText=function(_,str) price=str end}
+    g.player_trade_sell={Enable=function() end}
+    g.message_box={InitMessageBox=function() end,SetText=function(_,str) warning=str end,ShowDialog=function() end}
+    local function update()
+        g.update_info=nil
+        player:Update()
+    end
+    local function open()
+        g.mode,g.npc_id,g.item_in_hold="trade",npc:id(),nil
+        player:Reinit(g:ParseInventory(actor))
+        for i=1,200 do if not player.sorter then break end; player:Update() end
+        tr.show()
+        update()
+        s=player.inventory_tetris_state
+        assert(s.live and s.board and s.partial and not s.incomplete)
+    end
+    local function root(id)
+        g:InitProperties(o[id],"actor_trade_bag")
+        t.menu.clicked=assert(t.menu.entries.st_it_open,id)
+        t.U.UICellProperties.OnListItemDbClicked(t.menu)
+        update()
+        assert(s.window.view.path[1].id==id)
+    end
+    local function aim(id)
+        local w=assert(s.window)
+        for _,it in ipairs(w.board.items) do
+            for _,member in ipairs(it.ids) do
+                if member==id then
+                    tr.point(player,w.x+w.left+(it.x-.5)*w.dx,w.y+w.top+(it.y-.5)*w.dy)
+                    update()
+                    return it
+                end
+            end
+        end
+        error("missing "..id)
+    end
+    local function enter(id,shortcut)
+        aim(id)
+        local k=shortcut and s.controls.key_open or 2
+        t.key(k,true); t.key(k,false)
+        update()
+        local path=s.window.view.path
+        assert(path[#path].id==id,id)
+    end
+    local function drag(id,blocked,shift)
+        aim(id)
+        if shift then t.key(9,true) end
+        t.key(1,true)
+        local w=s.window
+        assert(w.drag and w.drag.trade)
+        tr.point(offer,1,1)
+        update()
+        assert(w.last_hint==(blocked=="locked" and "Cannot offer" or "Offer for sale"),w.last_hint)
+        t.key(1,false)
+        if shift then t.key(9,false) end
+        update()
+        assert(not offer.indx_id[id]==not not blocked,id)
+    end
+    local function placement()
+        for id=826,828 do
+            local r=store.record(829)
+            local p=r.items[id]
+            assert(p.x==1 and p.y==1 and p.rotated and o[id]:parent()==world.boxes[r.box])
+        end
+        assert(not next(world.queue) and funds==1000 and math.abs(t.mass()-before)<.0001)
+    end
+    local function deep()
+        root(803)
+        enter(801,true)
+        enter(812)
+    end
+    open()
+    assert(s.board.used==s.board.capacity,"expected full player pack")
+    root(11999)
+    E.inventory_tetris_window.close(s)
+    assert(not g:IT_CanOpen(o[802],"actor_trade_bag"))
+    assert(not g:Action_Move(o[802],"actor_trade_bag"))
+    root(803)
+    drag(801,"locked")
+    E.inventory_tetris_window.close(s)
+    deep()
+    local fd=E.liz_fdda_redone_consumables
+    E.liz_fdda_redone_consumables={check_ready=function(cell) return cell.ID==804 end}
+    drag(804,"locked")
+    E.liz_fdda_redone_consumables=fd
+    drag(804)
+    assert(price=="100 RU")
+    local parse=g.ParseInventory
+    g.ParseInventory=function() error("simulated inventory refresh failure") end
+    local broken=g.ParseInventory
+    assert(not pcall(g.TMode_RefreshInventories,g) and g.ParseInventory==broken)
+    g.ParseInventory=parse
+    g:TMode_RefreshInventories()
+    assert(offer.indx_id[804] and not player.indx_id[804])
+    E.inventory_tetris_window.close(s)
+    assert(not g:Action_Move(o[803],"actor_trade_bag") and not g:Action_Drop(o[803],"actor_trade_bag"))
+    assert(g:Action_Move(804,"actor_trade"))
+    assert(not offer.indx_id[804] and not player.indx_id[804] and price=="0 RU")
+    update()
+    root(803)
+    enter(829)
+    drag(826)
+    assert(price=="230 RU" and offer.indx_id[828])
+    local picker=g.Picker_Ownership
+    g.Picker_Ownership,g.Picker_OwnerCell=I.UIInventory.Picker_Ownership,I.UIInventory.Picker_OwnerCell
+    g.CC.picker={parent={bag="actor_trade",idx=offer.indx_id[827]},GetObj=function() return o[827] end}
+    g:On_CC_Mouse1_DB("picker",1)
+    g.CC.picker,g.Picker_Ownership,g.Picker_OwnerCell=nil,picker,nil
+    update()
+    assert(price=="200 RU" and #aim(827).ids==1)
+    placement()
+    t.hide()
+    placement()
+    assert(not next(offer.indx_id) and not t.tx.busy())
+    print("PASS #31 native menu, nested shortcut, offer preview, refresh, picker member removal and close preserve rotated ammunition")
+    open()
+    deep()
+    t.veto(804); drag(804,true); t.veto(nil)
+    refuse=804;drag(804,true);refuse=nil
+    local get,cond=player.GetCell_ID,g.Cond_Move
+    g.Cond_Move=function() error("simulated veto failure") end
+    drag(804,true)
+    assert(player.GetCell_ID==get)
+    g.Cond_Move=cond
+    local param=E.SYS_GetParam
+    E.SYS_GetParam=function(a,sec,k,d)
+        if sec=="medkit" and k=="quest_item" then return true end
+        return param(a,sec,k,d)
+    end
+    drag(804,"locked")
+    E.SYS_GetParam=param
+    assert(store.toggle_lock({ids={804},sec="medkit"}))
+    drag(804,"locked")
+    assert(store.toggle_lock({ids={804},sec="medkit"})==false)
+    drag(804)
+    local rig=store.record(812)
+    local fake={sec="it_pouch_small",mount="left",mount_key=store.mark_mount(11999)}
+    rig.items[11999]=fake
+    g:TMode_Sell()
+    rig.items[11999]=nil
+    assert(not t.tx.busy() and not next(world.queue))
+    local se=world.server[812]
+    local parent=se.parent_id
+    se.parent_id=actor:id()
+    g:TMode_Sell()
+    se.parent_id=parent
+    t.veto(804);g:TMode_Sell();t.veto(nil)
+    refuse=804;g:TMode_Sell();refuse=nil
+    cash=10;g:TMode_Sell()
+    assert(warning=="not_enough_money_partner")
+    cash=2000
+    placement()
+    g.npc_id=t.stash:id()
+    g:TMode_Sell()
+    t.frame()
+    assert(not next(offer.indx_id))
+    t.hide()
+    placement()
+    print("PASS #31 changed source and partner, lock, third-party veto, trader refusal and insufficient funds")
+    open()
+    root(803)
+    enter(829)
+    drag(826)
+    g:TMode_Sell()
+    assert(#world.queue==3)
+    t.hide()
+    local first=world:deliver()
+    t.frame(250)
+    assert(math.abs(t.mass()+first:weight()-before)<.0001 and funds==1000)
+    cash=0
+    world:flush()
+    t.frame(250)
+    assert(#world.queue==3 and funds==1000)
+    t.reload()
+    t.frame(60000)
+    assert(#world.queue==3 and funds==1000)
+    world:flush()
+    t.frame(250)
+    placement()
+    assert(not t.tx.busy())
+    cash=2000
+    print("PASS #31 full grid, equipped, reserved and loaded guards, funds lost during dispatch, interrupted stack return")
+    open()
+    deep()
+    drag(804)
+    E.inventory_tetris_window.close(s)
+    root(803)
+    enter(829)
+    drag(826,nil,true)
+    assert(not offer.indx_id[827] and not offer.indx_id[828])
+    E.inventory_tetris_window.close(s)
+    root(818)
+    drag(813)
+    assert(g:Cond_Move(o[805],"actor_trade_bag",nil,"actor_trade"))
+    g:Action_Move(o[805],"actor_trade_bag")
+    g:TMode_UpdatePrice(g.player_trade_price,g.player_trade_sell,"actor_trade")
+    assert(price=="400 RU",price)
+    g:TMode_Sell()
+    assert(t.tx.busy() and #world.queue==4 and funds==1000)
+    g:TMode_Sell()
+    assert(#world.queue==4)
+    g.CC.npc_trade:AddItem(o[804])
+    assert(g:TMode_Buy()==false and #world.queue==4)
+    g.CC.npc_trade:Reinit({})
+    t.hide()
+    world:deliver(2)
+    t.frame(60000)
+    assert(#world.queue==3 and funds==1000 and t.tx.busy())
+    local save=t.reload()
+    assert(save.inventory_tetris_storage.version==6 and #world.queue==3)
+    local bad=save.inventory_tetris_storage
+    bad.sale.items[804].path[2].key=0
+    assert(not pcall(E.inventory_tetris_persistence.decode,bad,{}))
+    world:flush()
+    local actual=world.server[805]
+    actual.parent_id=actor:id()
+    t.frame(250)
+    assert(t.tx.busy() and funds==1000 and not next(world.queue))
+    actual.parent_id=npc:id()
+    t.frame(200)
+    assert(not t.tx.busy() and funds==1400 and cash==1600)
+    t.reload();t.frame(500)
+    local sold=0
+    for _,id in ipairs({805,813,804,826}) do
+        assert(npc.children[id]==o[id])
+        sold=sold+o[id]:weight()
+    end
+    assert(funds==1400 and math.abs(t.mass()+sold-before)<.0001)
+    assert(o[804]:condition()==1 and o[826]:ammo_get_count()==15 and #t.mb.get_data(813).loaded==3)
+    assert(store.count(829)==2 and store.count(812)==0 and store.count(818)==1)
+    print("PASS #31 mixed deep cargo, selected packet, magazine and native item, delayed receipts, reload, mass and one payment")
+    open()
+    root(803)
+    enter(829)
+    drag(827)
+    assert(offer.indx_id[828] and price=="130 RU")
+    g:TMode_Sell()
+    t.hide()
+    world:flush()
+    t.frame(250)
+    assert(not t.tx.busy() and funds==1530 and cash==1470 and store.count(829)==0)
+    for id=827,828 do assert(npc.children[id]==o[id]);sold=sold+o[id]:weight() end
+    assert(math.abs(t.mass()+sold-before)<.0001)
+    print("PASS #31 complete rotated stack sale and exact money, item counts and weight")
+    actor.give_money,npc.money,npc.give_money=nil,nil,nil
+    npc.alive,g.CC,g.mode,g.Item_On_Mode,g.CheckItem=alive,old,"inventory",mode,check
+    E.itms_manager.play_item_sound=sound
+    g.message_box,g.player_trade_price,g.player_trade_sell,g.update_info=nil,nil,nil,nil
+end
