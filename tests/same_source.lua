@@ -26,6 +26,9 @@ return function(t)
         assert(w.drag and w.drag.item==it)
         if blank then
             t.cursor(true,20,20)
+            if w.drag.stash and ok~=false then
+                assert(w.drag.unpack and w.drag.unpack.ok and w.mark:IsShown())
+            end
         else
             t.cursor(false,w.x+16,w.y+w.height-12)
             if ok~=false then assert(w.return_zone:IsShown() and w.mark:IsShown()) end
@@ -151,6 +154,57 @@ return function(t)
         assert(delivered:parent()==from and not tx.busy() and not next(world.queue))
     end
     local stash=t.stash
+    t.loot(stash)
+    unpack_item(t.popup(bag),812,true)
+    t.frame()
+    interrupted(locker(803),stash,stash)
+    assert(t.placed(812,803) and t.placed(813,812))
+
+    -- Move directly from a rig inside a carried pack to the loose stash.
+    local function carried()
+        t.loot(stash)
+        t.popup(bag)
+        t.enter(1,1,801)
+        return t.enter(1,1,802)
+    end
+    local inner=carried()
+    local external=E.inventory_tetris_profiles.external_config()
+    external.allow_stash_deposits=false
+    unpack_item(inner,807,true,false)
+    external.allow_stash_deposits=true
+    t.veto(807);unpack_item(inner,807,true,false);t.veto(nil)
+    local param=E.SYS_GetParam
+    local limit=100
+    E.SYS_GetParam=function(k,sec,name,def)
+        if sec=="stash" and name=="capacity" then return limit end
+        return param(k,sec,name,def)
+    end
+    unpack_item(inner,807,true)
+    limit=.1
+    t.frame(300)
+    E.SYS_GetParam=param
+    assert(not tx.busy() and not next(world.queue) and t.placed(807,802))
+    inner=carried()
+    unpack_item(inner,807,true)
+    t.hide();t.frame(300)
+    assert(not tx.busy() and not next(world.queue) and t.placed(807,802))
+    inner=carried()
+    unpack_item(inner,807,true)
+    t.frame()
+    interrupted(locker(802),stash,stash)
+    inner=carried()
+    unpack_item(inner,807,true)
+    t.frame()
+    assert(#world.queue==1 and world.queue[1].from==locker(802) and world.queue[1].to==stash)
+    settle()
+    assert(bag:parent()==actor and tool:parent()==stash and not t.lookup(807))
+    assert(math.abs(t.mass()+tool:weight()-t.initial)<.0001)
+    t.drag(807);t.point(3,2);t.key(1,false)
+    assert(world:deliver()==tool)
+    t.refresh()
+    settle();t.hide();t.reload();t.intact()
+    assert(t.placed(807,802) and math.abs(t.mass()-t.initial)<.0001)
+    print("PASS carried nested rig to loose stash, veto, capacity recheck, cancellation, rollback and original item return")
     t.send(bag,actor,stash)
     -- A loaded container is one item throughout, even when reloading
     -- between the successful physical handover and the placement commit.

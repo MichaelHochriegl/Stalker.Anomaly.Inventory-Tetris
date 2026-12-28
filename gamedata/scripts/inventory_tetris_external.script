@@ -35,19 +35,35 @@ end
 
 -- Never derive access from a saved item position, a pooled cell index,
 -- or the section of a different instance of the same backpack.
-local function visible(gui,src,id,sec)
+local function panel(gui,src)
     if not enabled(src) or not gui or not gui:IsShown() or not db.actor:alive()
         or (gui.possible_kind and not gui.possible_kind.s_all)
         or inventory_tetris_inventory.initializing(gui) or (game.only_movekeys_allowed and game.only_movekeys_allowed()) then return end
     local kind,npc,key=classify(gui,src.id)
     if not npc or kind~=src.kind or key~=src.key or npc:section()~=src.sec then return end
     local cc=gui.CC.npc_bag
+    if cc and cc:IsShown() and not cc.sorter and not cc.deferred then return cc end
+end
+
+local function visible(gui,src,id,sec)
+    local cc=panel(gui,src)
     local ci=cc and cc.cell[cc.indx_id[id]]
-    if not ci or not cc:IsShown() or not ci:IsShown() or ci.ID~=id or ci.section~=sec
-        or cc.sorter or cc.deferred then return end
+    if not ci or not ci:IsShown() or ci.ID~=id or ci.section~=sec then return end
     local search=config().respect_loot_search and rawget(_G,"zzzz_loot_searching")
     if search and (not search.is_item_hidden or search.is_item_hidden(src.id,id)) then return end
     return true
+end
+
+-- A carried container has no public root. Bind the open stash on press,
+-- then check the same partner again at release and before dispatch.
+function stash_target(gui)
+    local kind,npc=classify(gui,gui.npc_id)
+    if kind=="stash" then return {id=npc:id(),kind=kind,sec=npc:section()} end
+end
+
+function stash_open(dst)
+    local cc=dst.kind=="stash" and panel(ui_inventory.GUI,dst)
+    return cc and not cc.ignore_scroll
 end
 
 -- An issued exchange must be able to finish or compensate after a menu
@@ -194,12 +210,15 @@ function check(from,to,ids,items,preview)
     return check_items(dst,ids,items,cap,preview)
 end
 
--- The public weight is unchanged in both directions. Individual case
--- limits and enclosing cases are checked separately by the planner.
-function local_check(path,deposit,ids,items)
-    local ok,reason=local_allowed(path,deposit)
-    if not ok then return false,reason end
+-- Only cargo arriving from carried storage increases the public weight.
+function local_check(path,deposit,ids,items,stash)
     local src=path[1].source
+    if stash then
+        if deposit or src or not stash_open(stash) then return false,unavailable end
+    else
+        local ok,reason=local_allowed(path,deposit)
+        if not ok then return false,reason end
+    end
     local gui=ui_inventory.GUI
     local cc=gui and gui.CC.npc_bag
     local search=rawget(_G,"zzzz_loot_searching")
@@ -219,6 +238,7 @@ function local_check(path,deposit,ids,items)
             return false,"Magazine unavailable."
         end
     end
+    if stash then return check(path,{{source=stash}},ids,items) end
     return check_items(src,ids,items)
 end
 

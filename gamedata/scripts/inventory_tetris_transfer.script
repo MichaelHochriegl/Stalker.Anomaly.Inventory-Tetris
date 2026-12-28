@@ -34,7 +34,7 @@ function loot_closed()
     if job and job.kind=="mount" and not job.started and job.context.source then job.cancelled=true end
     if job and job.kind=="cargo" and not job.started then
         local ctx=job.context
-        if ctx.path[1].source or (ctx.from_path and ctx.from_path[1].source) then
+        if ctx.public or ctx.path[1].source or (ctx.from_path and ctx.from_path[1].source) then
             job.cancelled=true
             next_poll=0
         end
@@ -112,7 +112,8 @@ function status()
     end
     local ctx=j.kind=="cargo" and j.context
     if ctx and ctx.public then
-        info=info..string.format(" same_source=%s #%d",j.old and "pack" or "unpack",ctx.public.id)
+        local action=ctx.stash and "stash deposit" or j.old and "same_source=pack" or "same_source=unpack"
+        info=info..string.format(" %s #%d",action,ctx.public.id)
     end
     if ctx then
         for _,path in ipairs({ctx.path,ctx.from_path}) do
@@ -253,7 +254,8 @@ function cargo(r,deposit,batch,context,source,original)
     if inventory_tetris_distribution.pending() and not (context.loot and context.loot.route) then return false end
     local leaf=context.path[#context.path]
     if context.public then
-        local origin=context.path[1].source
+        local origin=context.stash or context.path[1].source
+        if context.stash and (deposit or context.path[1].source or origin.kind~="stash") then return false end
         if source or context.loot or not origin or origin.id~=context.public.id or origin.kind~=context.public.kind
             or origin.sec~=context.public.sec or origin.key~=context.public.key or next(context.player) then return false end
     end
@@ -858,6 +860,7 @@ function start()
             if link and (link.id==id or link.box==id) then j.invalid=true return end
         end
         if j.kind=="cargo" then
+            if j.context.public and j.context.public.id==id then j.invalid=true return end
             for _,path in ipairs({j.context.path,j.context.from_path}) do
                 for _,link in ipairs(path) do
                     if link.id==id or link.box==id or (link.source and link.source.id==id) then j.invalid=true return end
