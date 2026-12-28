@@ -722,11 +722,13 @@ end
 
 -- The native panel handles its own scrolling, grouping and item sizes.
 -- Never infer a slot from an index or treat a header as loose space.
-local function panel_hit(gui)
+local function panel_hit(gui,preview)
     local panel=gui.CC.npc_bag
     if not panel or not panel:IsShown() or not panel:IsCursorOverWindow() or not panel.GetCell_Focused
         or panel.sorter or panel.deferred or panel.ignore_scroll then return end
-    local ci=panel:GetCell_Focused(true)
+    local ci
+    -- Avoid scanning a large stash every frame. Release always hit-tests.
+    if preview and panel.hover then ci=panel.cell[panel.hover.idx] else ci=panel:GetCell_Focused(true) end
     if ci then return ci end
     local groups=panel.inv_sections
     for _,h in ipairs(groups and groups.pool or {}) do
@@ -959,14 +961,14 @@ local function mark_cells(w,x,y,width,height,ok,pending,merge)
 end
 
 local destinations={stash="Return to stash",corpse="Return to body",release="Return to release stash"}
-local function unpack_target(cc,s,w,d,p)
-    if w~=s.window or w.drag~=d or not w.view.path[1].source then return end
+local function unpack_target(cc,s,w,d,p,preview)
+    if w~=s.window or w.drag~=d or not (d.stash or w.view.path[1].source) then return end
     local front=hit(s,p)
     if front then
-        if front==w and theme.same_source_config().show_return_target and p.y>=w.y+w.height-26 then
+        if not d.stash and front==w and theme.same_source_config().show_return_target and p.y>=w.y+w.height-26 then
             return "footer"
         end
-    elseif panel_hit(cc.owner)==false then
+    elseif panel_hit(cc.owner,preview and d.stash)==false then
         return "panel"
     end
 end
@@ -1072,7 +1074,7 @@ local function status(cc,s,w,p,inside,d)
     if d and not w.list and w.board then
         local src=w.view.path[1].source
         local cfg=theme.same_source_config()
-        local dest=unpack_target(cc,s,w,d,p)
+        local dest=unpack_target(cc,s,w,d,p,true)
         if dest then
             local cached=d.unpack
             if not cached or cached.board~=w.board or time_global()>=cached.expiry then
@@ -1082,7 +1084,8 @@ local function status(cc,s,w,p,inside,d)
             end
             local ok,reason=cached.ok,cached.reason
             shown=true
-            status=ok and destinations[src.kind] or cfg.show_rejection_reason and reason or "Unavailable"
+            status=ok and (d.stash and "Store in stash" or destinations[src.kind])
+                or cfg.show_rejection_reason and reason or "Unavailable"
             if cfg.highlight_destinations then
                 rect(w.mark,1,w.height-26,w.width-2,25)
                 w.mark:SetTextureColor(ok and GetARGB(105,98,195,131) or GetARGB(125,222,72,49))
@@ -1417,6 +1420,9 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
             if not ids then access.notice(reason); return true end
             w.drag={item=it,rotated=it.rotated,one=one,shift=shift,pick=pick,
                 chosen=#ids==1 and ids[1] or nil,detail=row and description(row) or w.details[it]}
+            if gui.mode=="loot" and not w.view.path[1].source then
+                w.drag.stash=inventory_tetris_external.stash_target(gui)
+            end
             if w.files then
                 w.drag.physical=containers.external(w.board,it)
                 layout.grab(w.drag)

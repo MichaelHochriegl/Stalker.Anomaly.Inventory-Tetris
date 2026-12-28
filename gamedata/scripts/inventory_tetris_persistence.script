@@ -323,8 +323,13 @@ local function journal(j,adapters,state)
         end
         for id in pairs(j.outgoing) do require_field(j.incoming[id],"missing reverse ID") end
     end
+    if ctx.stash then
+        require_field(ctx.public and j.new and not j.old and not ctx.path[1].source
+            and ctx.stash.kind=="stash" and object(ctx.stash.id) and type(ctx.stash.sec)=="string"
+            and number(ctx.public.stamp),"invalid stash deposit")
+    end
     if ctx.public then
-        local origin=ctx.path[1].source
+        local origin=ctx.stash or ctx.path[1].source
         require_field(origin and origin.id==ctx.public.id and origin.sec==ctx.public.sec
             and origin.key==ctx.public.key and origin.kind==ctx.public.kind and not ctx.loot
             and not next(ctx.player),"public source mismatch")

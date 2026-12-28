@@ -752,14 +752,16 @@ local function queue(s,node,board,deposit,batch,ctx,source,original)
     -- Both local gestures ask for permission from the loot side. An
     -- actor-to-stash check would charge the contents a second time.
     local from=(ctx.public or not deposit) and ctx.path or ctx.from_path
-    local ok,why=remote.permit(from,deposit and not ctx.public and ctx.path,batch)
+    local to=ctx.stash and {{source=ctx.stash}} or deposit and not ctx.public and ctx.path
+    local ok,why=remote.permit(from,to,batch)
     if not ok then return false,why end
     -- A permission callback may close the menu or change partners.
     for _,path in ipairs({ctx.path,ctx.from_path}) do
         if path[1].source and not remote.root(path[1]) then return false,"Loot source changed." end
     end
     if ctx.public then
-        ctx.public=store.public_ref(ctx.path[1].source)
+        if ctx.stash and not remote.stash_open(ctx.stash) then return false,"Stash changed." end
+        ctx.public=store.public_ref(ctx.stash or ctx.path[1].source)
         if not ctx.public then return false,"Loot source unavailable." end
     end
     if node.r and deposit then
@@ -1283,8 +1285,8 @@ function transfer(cc,s,view,it,deposit,x,y,turned,where,one,pick,preview)
     return queue(s,node,view.board,deposit,batch,ctx)
 end
 
--- Unpack to the original loose list. There is no player placement or
--- equipment action associated with this withdrawal.
+-- Unpack to the original loose list or from carried storage to a stash.
+-- Neither requires an intermediate player placement.
 function unpack_loot(cc,s,w,d,commit)
     if not live(w) or w.drag~=d or access.magazine_busy() then return false,changed end
     local node,items=current(w.view)
@@ -1294,13 +1296,13 @@ function unpack_loot(cc,s,w,d,commit)
     local ids,reason=outgoing(b,it,false,d.shift,d.chosen)
     if not ids then return false,reason end
     local path=w.view.path
-    local ok,why=remote.local_check(path,false,ids,node.items)
+    local ok,why=remote.local_check(path,false,ids,node.items,d.stash)
     if not ok then return false,why end
     local child=store.record(ids[1])
     if child and (#ids>1 or not inventory_tetris_packs.allowed_child(child)) then return false,"Check nested storage." end
     if not commit then return true end
     local ctx=context(s,path,node,items)
-    ctx.public=true
+    ctx.public,ctx.stash=true,d.stash
     ctx.binding={key=child and child.key,box=child and child.box}
     if b.policy and #ids>1 then ctx.stack_key=it.stack_key end
     persist(node,b)
@@ -1327,11 +1329,11 @@ local function validate(j,items,node,src,loose)
         assert(resolve(ctx.path,items,false,{changing=true}),"outer container changed")
     end
     assert(bag.equipment_matches(ctx) and bag.same(ctx.actor,items),"inventory changed")
-    if ctx.path[1].source or (ctx.from_path and ctx.from_path[1].source) then
+    if ctx.public or ctx.path[1].source or (ctx.from_path and ctx.from_path[1].source) then
         local ids={}
         for id in pairs(j.old and j.outgoing or j.incoming) do ids[#ids+1]=id end
         if ctx.public then
-            assert(remote.local_check(ctx.path,j.old~=nil,ids,j.old and cargo or node.items))
+            assert(remote.local_check(ctx.path,j.old~=nil,ids,j.old and cargo or node.items,ctx.stash))
             for _,id in ipairs(ids) do
                 local child=store.record(id)
                 assert(not items[id] and (child and child.key)==ctx.binding.key
