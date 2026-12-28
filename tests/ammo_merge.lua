@@ -14,7 +14,9 @@ return function(t)
     E.amgt_config,E.amgt_store=cfg,{separate={}}
     E.amgt_grid={module=function(name) return E["inventory_tetris_"..name] end}
     E.item_weapon={ammo_aggregation=function() end}
-    local installed,script=pcall(t.upstream,"Ammunition-Management-v0.1.0-alpha.4","scripts/amgt_loose.script")
+    local mod=os.getenv("IT_TEST_AMMO")
+    local installed,script=pcall(t.upstream,mod or "Ammunition-Management-v0.1.0-alpha.4","scripts/amgt_loose.script")
+    if mod then assert(installed,script) end
     if installed and not E.amgt_loose then
         local env=setmetatable({},{__index=E})
         t.execute(script,env,"AMGT loose packets")
@@ -234,7 +236,7 @@ return function(t)
     settle()
     assert(#it(left).ids==1 and #it(right).ids==2)
     t.hide()
-    if installed then dofile("tests/cartons.lua")(t,cfg,sec) end
+    if installed then dofile("tests/cartons.lua")(t,cfg,sec,mod) end
     C.FindSimilar,C.Reset,cases.stack_target=find,reset,target
     E.amgt_config,E.amgt_store,E.item_weapon,E.amgt_grid=prev,store,weapon,grid
     E.IsAmmo,E.IsItem,E.utils_item=native,kind,utils

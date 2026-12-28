@@ -1,6 +1,6 @@
 -- Real AMGT ownership, eligibility and transactional write paths, driven by
 -- player mouse gestures. Only native objects, ALife and the config are fake.
-return function(t,cfg,sec)
+return function(t,cfg,sec,mod)
     local E,a=t.E,t.a
     local gui=a.owner
     local shell="amgt_b_9x19_ap"
@@ -15,7 +15,7 @@ return function(t,cfg,sec)
     local function addon(name)
         local m=setmetatable({},{__index=E})
         E[name]=m
-        t.execute(t.upstream("Ammunition-Management-v0.1.0-alpha.4","scripts/"..name..".script"),m,name)
+        t.execute(t.upstream(mod or "Ammunition-Management-v0.1.0-alpha.4","scripts/"..name..".script"),m,name)
         return m
     end
     local store=addon("amgt_store")
