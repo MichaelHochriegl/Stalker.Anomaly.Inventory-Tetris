@@ -269,7 +269,7 @@ local function locked(obj)
     if type(obj)=="number" then id=obj
     elseif (type(obj)=="userdata" or type(obj)=="table") and type(obj.id)=="function" then id=obj:id() end
     if not id then return false end
-    if inventory_tetris_containers.locked(id) or storage.count(id)>0 then return true end
+    if inventory_tetris_containers.locked(id) or inventory_tetris_trade.offered(id) or storage.count(id)>0 then return true end
     if not access.active() then return false end
     local pack=db.actor and db.actor:item_in_slot(13)
     return gear.equipped(id) or inventory_tetris_wrist.worn(id) or (pack and pack.id and pack:id()==id)

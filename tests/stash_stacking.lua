@@ -82,7 +82,7 @@ return function(t)
     -- Select a lower-condition child using the installed picker.
     local old_picker,ownership,check=gui.CC.picker,gui.Picker_Ownership,gui.CheckItem
     local I=setmetatable({UIInventory={}}, {__index=E})
-    for _,name in ipairs({"Picker_Ownership","Picker_OwnerCell","CheckItem","TMode_Buy"}) do
+    for _,name in ipairs({"Picker_Ownership","Picker_OwnerCell","CheckItem","TMode_Buy","TMode_Sell"}) do
         install(inv,"UIInventory",name,I)
     end
     gui.CheckItem,gui.Picker_Ownership,gui.Picker_OwnerCell=I.UIInventory.CheckItem,I.UIInventory.Picker_Ownership,I.UIInventory.Picker_OwnerCell
@@ -209,7 +209,9 @@ return function(t)
     assert(t.store.toggle_lock(lock))
     assert(gui:TMode_Sell()==false and #world.queue==0 and funds==821)
     assert(t.store.toggle_lock(lock)==false)
-    gui:TMode_Sell()
+    -- Native baseline against a simulated stash. The real NPC wrapper
+    -- (including ordinary sales) runs in trade.lua.
+    I.UIInventory.TMode_Sell(gui)
     assert(funds==1000 and #world.queue==3)
     world:flush()
     for id=815,817 do

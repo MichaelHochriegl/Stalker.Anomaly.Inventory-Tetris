@@ -99,8 +99,9 @@ function public_inventory(src)
     if not inventory_tetris_storage.public_matches(src) then return end
     local owner=level.object_by_id(src.id)
     if not owner or owner:section()~=src.sec or owner:id()==db.actor:id() then return end
-    if src.kind=="corpse" then
-        if IsInvbox(owner) or not owner.alive or owner:alive() or not owner.iterate_inventory then return end
+    if src.kind=="corpse" or src.kind=="trader" then
+        if IsInvbox(owner) or not owner.alive or not owner.iterate_inventory
+            or (src.kind=="corpse" and owner:alive()) then return end
         local items={}
         owner:iterate_inventory(function(_,o) items[o:id()]=o end,owner)
         return owner,items

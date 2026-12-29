@@ -1,5 +1,5 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.016"
+local VERSION="1.0.0-dev.021"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
@@ -503,7 +503,7 @@ local function begin(cc,s)
     local index=cc.hold.idx
     local item=s.board and s.board.by_index[index]
     local rig_click=shortcuts.action(cc.owner,s)=="rig"
-    if not item or s.dirty or blocked(cc.owner,rig_click) then return end
+    if not item or s.dirty or blocked(cc.owner,rig_click) or inventory_tetris_trade.locked(item.ids[1]) then return end
     for _,id in ipairs(item.ids) do inventory_tetris_pickups.forget(id) end
     local x,y,rig,gap=inventory_tetris_view.cursor(cc,s)
     if not x or gap or inventory_tetris_layout.location(item)~=rig then return end
@@ -561,7 +561,7 @@ local function target(cc,s,d)
         valid=valid and inventory_tetris_layout.fits(s.board,d.split,x,y,d.rotated,rig)
     elseif valid and not inventory_tetris_layout.fits(s.board,d.item,x,y,d.rotated,rig) then
         swap=inventory_tetris_layout.exchange_target(s.board,d.item,x,y,d.rotated,rig)
-        valid=swap~=nil and swap.ci~=nil and swap.ci.ID==swap.ids[1] and swap.ci.section==swap.sec
+        valid=swap~=nil and not inventory_tetris_trade.locked(swap.ids[1]) and swap.ci~=nil and swap.ci.ID==swap.ids[1] and swap.ci.section==swap.sec
     end
     if valid and rig=="hip" then
         valid,reason=inventory_tetris_hip.allows(d.item,moving.ids,x,y,
@@ -1343,7 +1343,7 @@ local function keys()
             (event==ui_events.WINDOW_KEY_PRESSED or event==ui_events.WINDOW_KEY_RELEASED) then
             local pressed=s.menu_press
             s.menu_press=nil
-            if s.board and not s.take and not s.filtered and not self.item_in_hold and cc:IsShown() then
+            if s.board and not s.take and (not s.filtered or self.mode=="trade") and not self.item_in_hold and cc:IsShown() then
                 local ci=inventory_tetris_view.hit(cc,s)
                 local it=ci and s.board.by_index[ci.indx]
                 if it and it.container then
@@ -1409,6 +1409,7 @@ end
 local function hide(name)
     if name~="UIInventory" then return end
     inventory_tetris_profiles.end_display()
+    inventory_tetris_trade.close()
     inventory_tetris_transfer.loot_closed()
     inventory_tetris_distribution.cancel()
     local closed,why=pcall(inventory_tetris_sections.hide)
@@ -1476,6 +1477,7 @@ function on_game_start()
     browser.start()
     local installed,why=pcall(inventory_tetris_tooltip.install_native)
     if not installed then log("Native hover extension unavailable (%s)",tostring(why)) end
+    inventory_tetris_trade.start(get_places,bind)
     inventory_tetris_transfer.start()
     inventory_tetris_crafting.start()
     inventory_tetris_service.start()
@@ -1494,6 +1496,7 @@ function on_game_start()
         end
         local d=s and (s.drag or s.loot or (s.window and s.window.drag))
         if not d or not se then return end
+        if d.trade and (d.trade.id==se.id or d.trade.items[se.id]) then d.stale=true end
         if d.stash and d.stash.id==se.id then d.stale=true end
         if s.loot then
             if d.source==se.id then d.stale=true end

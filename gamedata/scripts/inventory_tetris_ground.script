@@ -7,6 +7,7 @@ end
 
 local function allowed(gui,obj,sec)
     if not obj or obj:section()~=sec or protected(sec) or inventory_tetris_storage.guarded(obj:id(),"overflow") then return false end
+    if inventory_tetris_trade.committed(obj:id()) then return false end
     if inventory_tetris_storage.hold_overflow(obj:id()) or inventory_tetris_access.consuming(obj:id(),sec) then return false end
     return inventory_tetris_inventory.loose(obj) and gui:Cond_NotQuest(obj,"actor_bag")==true
 end

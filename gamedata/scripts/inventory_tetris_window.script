@@ -3,6 +3,7 @@
 local containers,layout=inventory_tetris_containers,inventory_tetris_layout
 local view,access=inventory_tetris_view,inventory_tetris_access
 local cases=inventory_tetris_cases
+local trade=inventory_tetris_trade
 local theme=inventory_tetris_profiles
 local routing=inventory_tetris_distribution
 local skin=inventory_tetris_skin
@@ -475,7 +476,7 @@ local function paint(w,s)
     local owner=inventory_tetris_external.title(path)
     if owner then title=owner.." / "..title end
     if #s.windows>1 then title=string.format("%02d   %s",w.number,title) end
-    w.can_mark=b and not path[1].source and not w.list and routing.eligible(leaf.sec)
+    w.can_mark=not w.view.trade and b and not path[1].source and not w.list and routing.eligible(leaf.sec)
     if w.can_mark then
         local mode=inventory_tetris_storage.route(leaf.id,leaf.sec) or "manual"
         label(w,w.width-119,7,32,"["..mode:sub(1,1):upper().."]",amber)
@@ -491,7 +492,7 @@ local function paint(w,s)
     rect(w.ui.foot,1,bottom-1,w.width-2,25)
     local kg_width=math.max(64,112*w.ratio)
     local cfg=theme.sort_config()
-    w.sort_w=b and b.count>0 and not w.list and cfg.show_buttons and containers.sortable(w.view,cfg)
+    w.sort_w=not w.view.trade and b and b.count>0 and not w.list and cfg.show_buttons and containers.sortable(w.view,cfg)
         and 50*w.ratio or nil
     local offset=w.sort_w or 0
     w.hint_width=w.width-kg_width-14-offset
@@ -882,6 +883,8 @@ local function reveal(w)
 end
 
 local function dismiss(s,w)
+    if s.trade_click and s.trade_click.window==w then s.trade_click=nil end
+    if s.trade_hover and s.trade_hover.window==w then s.trade_hover=nil end
     if s.capture and s.capture.window==w then
         s.cancelled_key=s.capture.key
         s.capture=nil
@@ -918,6 +921,7 @@ function close(s)
     containers.leave(s.drag)
     containers.close()
     s.window,s.windows,s.capture=nil,nil,nil
+    s.trade_click,s.trade_hover=nil,nil
     if s.container_ui then s.container_ui.ghost:Show(false) end
     view.clear_preview(s)
 end
@@ -1032,6 +1036,26 @@ local function status(cc,s,w,p,inside,d)
     if it and it.excess then hint="Remove item to refit" end
     w.mark:Show(false)
     if w.ui.merge_badge then view.merge_badge(w.ui.merge_badge) end
+    if w.view.trade then
+        w.return_zone:Show(false)
+        if w.drag then
+            ghost(cc,s,w,w.drag,p)
+            hint="Drag to your sale offer"
+            if not hit(s,p) and trade.target(cc.owner) then
+                local drag=w.drag
+                if not drag.check_at or time_global()>=drag.check_at then
+                    drag.accepted=trade.preview(cc.owner,drag)
+                    drag.check_at=time_global()+120
+                end
+                hint=drag.accepted and "Offer for sale" or "Cannot offer"
+                rect(w.mark,1,w.height-26,w.width-2,25)
+                w.mark:SetTextureColor(drag.accepted and GetARGB(105,98,195,131) or GetARGB(125,222,72,49))
+                w.mark:Show(true)
+            end
+        elseif not it and not w.list then hint="Double-click or Shift-hover" end
+        set_hint(w,hint)
+        return it
+    end
     local mount=inside and mount_at(w,p)
     if mount or (d and d.mount) then
         w.return_zone:Show(false)
@@ -1140,9 +1164,49 @@ local function status(cc,s,w,p,inside,d)
     set_hint(w,#hint>limit and hint:sub(1,limit-3).."..." or hint)
 end
 
+local double_click_ms=400 -- GAMMA UICellContainer:On_Mouse1
+
+local function shortcut_ready(cc,s,w)
+    local gui=cc.owner
+    local offer,picker=gui.CC.actor_trade,gui.CC.picker
+    return gui.mode=="trade" and w.view.trade==gui.npc_id and w.board and w.board==w.view.board
+        and not (w.list or s.dirty or s.staged or s.syncing or s.incomplete or cc.sorter or cc.deferred
+            or cc.hold.idx or gui.item_in_hold or s.drag or s.take or s.loot or s.capture
+            or s.command_dialog or s.command_request or s.label_editor or s.label_request or s.help_dialog
+            or inventory_tetris_transfer.busy() or routing.pending())
+        and offer and offer:IsShown() and not offer.sorter and not offer.deferred
+        and not (gui.item_props and gui.item_props:IsShown())
+        and not (picker and picker:IsShown() and picker:IsCursorOverWindow())
+end
+
+-- Use the window and stack anchor across repaints. A stationary pointer
+-- must never re-offer a refused stack or take the next item in a file.
+local function trade_hover(cc,s,w,p,it)
+    local h=s.trade_hover
+    if not h then h={} s.trade_hover=h end
+    if s.trade_click and (s.trade_click.item~=it or time_global()-s.trade_click.time>=double_click_ms) then
+        s.trade_click=nil
+    end
+    local drag=s.window.drag
+    if drag and drag.trade and it~=drag.item then drag.moved=true end
+    local entered=it and h.x and (p.x~=h.x or p.y~=h.y)
+        and (h.window~=w or h.col~=it.x or h.row~=it.y)
+    h.x,h.y,h.window,h.col,h.row=p.x,p.y,w,it and it.x,it and it.y
+    -- Pressing Shift after pointing still permits a single-member case drag.
+    if not entered or drag or s.window.moving or s.window.list
+        or inventory_tetris_shortcuts.mask(cc.owner,s)~=1 or not shortcut_ready(cc,s,w)
+        or mount_at(w,p) or containers.locked(it.ids[1]) then return end
+    s.trade_click=nil
+    local ids=w.pick_item==it and w.pick and {w.pick} or it.ids
+    trade.offer(cc.owner,w,{item=it,trade=trade.capture(cc.owner,w,it,ids)})
+end
+
 function update(cc,s,abort_drag)
     if not s.window then return end
-    if cc.owner.mode~="inventory" and cc.owner.mode~="loot" then close(s) return end
+    local gui=cc.owner
+    if gui.mode=="trade" then
+        if s.window.view.trade~=gui.npc_id then close(s) return end
+    elseif s.window.view.trade or (gui.mode~="inventory" and gui.mode~="loot") then close(s) return end
     local snapshot={}
     local moving=s.window.drag
     local hovered=(s.drag or s.loot or s.take or moving) and hit(s,GetCursorPosition())
@@ -1168,6 +1232,7 @@ function update(cc,s,abort_drag)
     local p=GetCursorPosition()
     if active.moving then position(active,p.x-active.moving.x,p.y-active.moving.y) end
     local front=hit(s,p)
+    local hovered_item
     local d=active.drag or s.drag or (s.take and s.take.mount and s.take)
     if active.drag then view.clear_preview(s) end
     active.ui.ghost:Show(false)
@@ -1191,8 +1256,10 @@ function update(cc,s,abort_drag)
             end
         end
         local selected=w==front or (not front and w==active and active.drag)
-        status(cc,s,w,p,w==front,selected and d or nil)
+        local it=status(cc,s,w,p,w==front,selected and d or nil)
+        if w==front then hovered_item=it end
     end
+    if gui.mode=="trade" then trade_hover(cc,s,front,p,hovered_item) end
 end
 
 local function mount_drop(cc,s,d)
@@ -1224,6 +1291,10 @@ end
 
 local function drop(cc,s,w,d)
     if d.stale or not w.board or w.board~=w.view.board or w.list then containers.leave(d) return end
+    if w.view.trade or cc.owner.mode=="trade" then
+        if w.drag==d and d.trade and not over(s) and trade.target(cc.owner) then trade.offer(cc.owner,w,d) end
+        return
+    end
     if mount_drop(cc,s,d) then return end
     if unpack_target(cc,s,w,d,GetCursorPosition()) then
         local ok,why=containers.unpack_loot(cc,s,w,d,true)
@@ -1272,6 +1343,31 @@ function select_member(s,w,it)
     end
 end
 
+-- Only two clicks on the same live stack count. A drag to the offer
+-- still follows drop(). Keep the selected member through the first click.
+local function trade_click(cc,s,w,d)
+    local p=GetCursorPosition()
+    if not d.trade or d.stale or d.moved or not shortcut_ready(cc,s,w) or select(3,cell(w,p))~=d.item
+        or math.abs(p.x-d.press_x)>5 or math.abs(p.y-d.press_y)>5 then return end
+    local mask=inventory_tetris_shortcuts.mask(cc.owner,s)
+    local now=time_global()
+    if mask~=d.mask or (mask~=0 and mask~=2) or now-d.pressed>=double_click_ms then return end
+    local prev=d.previous
+    if not prev or prev.window~=w or prev.item~=d.item or prev.pick~=d.pick
+        or prev.mask~=mask or now-prev.time>=double_click_ms then
+        s.trade_click={window=w,item=d.item,pick=d.pick,mask=mask,time=now}
+        return true
+    end
+    if mask==2 and not d.pick then
+        -- Ranked cases may have captured only one member for a plain drag.
+        if d.chosen and #d.item.ids>1 then d.trade=trade.capture(cc.owner,w,d.item,d.item.ids) end
+    else
+        local id=d.chosen or d.item.ids[1]
+        d.trade.items={[id]=d.trade.items[id]}
+    end
+    trade.offer(cc.owner,w,d)
+end
+
 function key(cc,s,key,event,cancel,end_hold,abort_drag)
     local w=s.window
     if not w then return end
@@ -1279,6 +1375,8 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
     if gui.item_props and gui.item_props:IsShown() then return end
     local down=event==ui_events.WINDOW_KEY_PRESSED
     local up=event==ui_events.WINDOW_KEY_RELEASED
+    local previous=s.trade_click
+    if down then s.trade_click=nil end
     -- In loot mode the native Shift+Take/Put branch can consume the
     -- modifier release. A later plain drag must still take the full stack.
     if key==DIK_keys.DIK_LSHIFT and up then gui.holding_shift=false end
@@ -1331,10 +1429,12 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
     end
     if left and up and w.drag then
         reveal(w)
-        drop(cc,s,under or w,w.drag)
+        local keep_pick
+        if under==w and w.view.trade then keep_pick=trade_click(cc,s,w,w.drag)
+        else drop(cc,s,under or w,w.drag) end
         containers.leave(w.drag)
         w.drag=nil
-        if w.pick then
+        if w.pick and not keep_pick then
             w.pick,w.pick_item=nil,nil
             paint(w,s)
         end
@@ -1383,6 +1483,7 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
     end
     local m=mount_at(w,p)
     if m and m.id then
+        if w.view.trade then return true end
         local spec={view=w.view,side=m.side,id=m.id}
         if left and down then
             w.drag={mount=spec,item=m.item,rotated=false}
@@ -1420,7 +1521,11 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
             if not ids then access.notice(reason); return true end
             w.drag={item=it,rotated=it.rotated,one=one,shift=shift,pick=pick,
                 chosen=#ids==1 and ids[1] or nil,detail=row and description(row) or w.details[it]}
-            if gui.mode=="loot" and not w.view.path[1].source then
+            if w.view.trade then
+                w.drag.trade=trade.capture(gui,w,it,ids)
+                w.drag.press_x,w.drag.press_y,w.drag.pressed=p.x,p.y,time_global()
+                w.drag.previous,w.drag.mask=previous,inventory_tetris_shortcuts.mask(gui,s)
+            elseif gui.mode=="loot" and not w.view.path[1].source then
                 w.drag.stash=inventory_tetris_external.stash_target(gui)
             end
             if w.files then
@@ -1454,7 +1559,7 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
             enter_item(cc,s,w,it)
         elseif w.details[it] then
             select_member(s,w,it)
-        elseif s.controls.window_actions then
+        elseif not w.view.trade and s.controls.window_actions then
             inventory_tetris_actions.window_item(cc,s,w,it)
         end
     end
@@ -1462,10 +1567,11 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
 end
 
 local function eligible(gui,obj,source)
-    if (gui.mode~="loot" and gui.mode~="inventory") or not obj then return false end
-    local cc=gui.CC.actor_bag
+    local trading=gui.mode=="trade"
+    if not obj or not (trading or gui.mode=="loot" or gui.mode=="inventory") then return false end
+    local cc=trading and gui.CC.actor_trade_bag or gui.CC.actor_bag
     local s=cc and cc.inventory_tetris_state
-    if not s or not s.live or s.filtered or s.dirty or s.syncing or not s.board or inventory_tetris_transfer.busy()
+    if not s or not s.live or (s.filtered and not trading) or s.dirty or s.syncing or not s.board or inventory_tetris_transfer.busy()
         or s.staged or routing.pending() or inventory_tetris_inventory.initializing(gui)
         or (game and game.only_movekeys_allowed and game.only_movekeys_allowed())
         or not containers.kind(obj:section()) or inventory_tetris_ground.protected(obj:section()) then return false end
@@ -1474,10 +1580,10 @@ local function eligible(gui,obj,source)
         local origin=inventory_tetris_external.source(gui,obj)
         return origin~=nil,origin
     end
-    if source~="actor_bag" then return false end
+    if source~=cc.ID or (trading and (not gui.npc_id or gui.CC.actor_trade.indx_id[obj:id()])) then return false end
     local it=s.board.by_index[cc.indx_id[obj:id()]]
     return it and it.ids[1]==obj:id() and it.sec==obj:section() and inventory_tetris_inventory.loose(obj)
-        and (not s.incomplete or inventory_tetris_inventory.interactive(s,it,nil,true))
+        and ((not trading and not s.incomplete) or inventory_tetris_inventory.interactive(s,it,nil,true))
 end
 
 local modes={"automatic","preferred","manual"}
@@ -1609,7 +1715,7 @@ local function clicked_container(cc,s,it,id,sec)
     if not gui:IsShown() or gui.item_in_hold or not cc:IsShown() or not s.live or not s.board
         or s.board.by_index[it.index]~=it or not rawequal(view.hit(cc,s),it.ci) then return end
     local obj=level.object_by_id(id)
-    if obj and obj:section()==sec and gui:IT_CanOpen(obj,"actor_bag") then return obj end
+    if obj and obj:section()==sec and gui:IT_CanOpen(obj,cc.ID) then return obj end
 end
 
 -- The native bag resolves right-click on release. Let it run first so
@@ -1620,7 +1726,7 @@ function container_click(cc,s,it,keyboard,...)
     local gui,menu=cc.owner,cc.owner.item_props
     if not menu or menu:IsShown() or not menu.Reset or s.drag or s.loot or s.dirty
         or cc.disable_callback.On_CC_Mouse2 or over(s) or inventory_tetris_slots.target(cc,s)
-        or (gui.mode~="inventory" and gui.mode~="loot") then
+        or (gui.mode~="inventory" and gui.mode~="loot" and gui.mode~="trade") then
         return keyboard(gui,...)
     end
     local id,sec=it.ids[1],it.sec
@@ -1641,7 +1747,7 @@ function container_click(cc,s,it,keyboard,...)
         -- The stock keyboard handler returns true before it dispatches
         -- to any bags. Ask the host for the complete menu once.
         if s.options.logging then printf("[Inventory Tetris] Retrying container properties %s #%d",sec,id) end
-        local built,err=pcall(gui.InitProperties,gui,obj,"actor_bag")
+        local built,err=pcall(gui.InitProperties,gui,obj,cc.ID)
         if not built then printf("[Inventory Tetris] Container properties failed (%s)",tostring(err)) end
         if menu:IsShown() then return true end
         obj=clicked_container(cc,s,it,id,sec)
@@ -1649,20 +1755,20 @@ function container_click(cc,s,it,keyboard,...)
     end
     local actions,names,params={},{},{}
     if containers.can_open(sec) then
-        actions[1],names[1],params[1]="IT_Open","st_it_open",{id,"actor_bag","IT_Open"}
+        actions[1],names[1],params[1]="IT_Open","st_it_open",{id,cc.ID,"IT_Open"}
     end
-    if gui:IT_CanSend(obj,"actor_bag") then
-        gui:IT_SendName(id,"actor_bag")
-        actions[#actions+1],names[#names+1],params[#params+1]="IT_Send","st_it_send",{id,"actor_bag","IT_Send"}
+    if gui:IT_CanSend(obj,cc.ID) then
+        gui:IT_SendName(id,cc.ID)
+        actions[#actions+1],names[#names+1],params[#params+1]="IT_Send","st_it_send",{id,cc.ID,"IT_Send"}
     end
-    if gui:IT_CanLabel(obj,"actor_bag") then
-        actions[#actions+1],names[#names+1],params[#params+1]="IT_Label","st_it_label",{id,"actor_bag","IT_Label"}
+    if gui:IT_CanLabel(obj,cc.ID) then
+        actions[#actions+1],names[#names+1],params[#params+1]="IT_Label","st_it_label",{id,cc.ID,"IT_Label"}
     end
     for _,mode in ipairs(modes) do
-        if gui:IT_CanMark(obj,"actor_bag",nil,mode) then
+        if gui:IT_CanMark(obj,cc.ID,nil,mode) then
             actions[#actions+1]="IT_Mark"
             names[#names+1]="st_it_"..mode
-            params[#params+1]={id,"actor_bag","IT_Mark",mode}
+            params[#params+1]={id,cc.ID,"IT_Mark",mode}
         end
     end
     if #actions==0 then return true end
@@ -1702,8 +1808,8 @@ function attach(gui)
             routing.assign(self.CC.actor_bag.inventory_tetris_state,id,obj:section(),mode)
         end
     end
-    gui.properties.it_open={index=last+1,name="st_it_open",mode={inventory=true,loot=true},
-        cont={actor_bag=true,npc_bag=true},precondition1={"IT_CanOpen"},action={"IT_Open"}}
+    gui.properties.it_open={index=last+1,name="st_it_open",mode={inventory=true,loot=true,trade=true},
+        cont={actor_bag=true,npc_bag=true,actor_trade_bag=true},precondition1={"IT_CanOpen"},action={"IT_Open"}}
     gui.properties.it_send={index=last+3+#modes,name="st_it_send",mode={inventory=true,loot=true},
         cont={actor_bag=true,npc_bag=true},precondition1={"IT_CanSend"},
         name_func={"IT_SendName"},action={"IT_Send"}}
@@ -1717,12 +1823,13 @@ function attach(gui)
         local obj=level.object_by_id(id)
         local can_open,origin=eligible(self,obj,source)
         if not can_open then return end
-        local s=self.CC.actor_bag.inventory_tetris_state
-        local v=containers.open(id,obj:section(),origin)
+        local cc=self.mode=="trade" and self.CC.actor_trade_bag or self.CC.actor_bag
+        local s=cc.inventory_tetris_state
+        local v=containers.open(id,obj:section(),origin,self.mode=="trade" and self.npc_id)
         if not v then return end
         local ok,err=pcall(function()
-            display(self.CC.actor_bag,s,v)
-            update(self.CC.actor_bag,s)
+            display(cc,s,v)
+            update(cc,s)
         end)
         if not ok then
             containers.close()

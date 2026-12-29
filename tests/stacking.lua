@@ -256,6 +256,7 @@ return function(t)
     for id,n in pairs({[826]=15,[827]=3,[828]=30}) do
         assert(objs[id]:ammo_get_count()==n and objs[id]:condition()==(id==827 and .985 or 1))
     end
+    dofile("tests/trade.lua")(t)
     E.IsAmmo=is_ammo
     ui.priler_stacking=nil
     E.SYS_GetParam,E.IsItem,E.utils_item.has_upgrades=get,kind,upgraded

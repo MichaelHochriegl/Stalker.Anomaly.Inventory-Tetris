@@ -13,12 +13,13 @@ end
 
 local function idle(cc,s)
     local g=cc.owner
-    return s and s.live and s.board and not (s.filtered or s.partial or s.dirty or s.staged or s.syncing
+    local trade=g.mode=="trade" and cc.ID=="actor_trade_bag" and not s.incomplete
+    return s and s.live and s.board and not ((not trade and (s.filtered or s.partial)) or s.dirty or s.staged or s.syncing
         or s.take or s.drag or s.capture or s.quick_press or s.sort_press or s.loot or s.label_editor or s.help_dialog
         or s.label_request or cc.sorter or cc.deferred or g.item_in_hold or g.update_info or g.tg_info
         or (s.window and (s.window.drag or s.window.moving or s.window.list))
         or (game.only_movekeys_allowed and game.only_movekeys_allowed()))
-        and (g.mode=="inventory" or g.mode=="loot") and g:IsShown() and db.actor:alive()
+        and (trade or g.mode=="inventory" or g.mode=="loot") and g:IsShown() and db.actor:alive()
         and not store.blocked() and not inventory_tetris_transfer.busy() and not route.pending()
         and not bag.initializing(g)
 end
@@ -194,6 +195,7 @@ local function main_rows(cc,s,t)
     end
     local owned=not t.public
     if t.container and (t.it or t.loot) and boxes.can_open(t.sec) then add("open","Open container") end
+    if t.mode=="trade" then return rows end
     if owned and t.container and cfg.field().labels_enabled then
         add("label","Edit container label",f.key_label==0 and cfg.field().label_shortcut and "Alt+RMB" or nil)
     end
@@ -327,7 +329,7 @@ local function run(cc,s,t,r)
     elseif cmd=="player" then return player(cc,s,t,r.target,true)
     elseif cmd=="open" then
         if t.window then return win.enter_item(cc,s,t.window,t.it) end
-        cc.owner:IT_Open(t.id,t.loot and "npc_bag" or "actor_bag")
+        cc.owner:IT_Open(t.id,t.loot and "npc_bag" or cc.ID)
         return boxes.find(t.id)~=nil
     elseif cmd=="label" then
         s.label_request={id=t.id,sec=t.sec,view=t.view,slot=t.slot}
@@ -480,7 +482,9 @@ local function invoke(cc,s,action)
         return true
     end
     if action=="previous" or action=="next" then return win.cycle(s,action=="next" and 1 or -1) end
+    if cc.owner.mode=="trade" and action~="open" and action~="actions" then return end
     local t=hover(cc,s)
+    if cc.owner.mode=="trade" and not (t and t.it and t.container) then return end
     if action=="sort" and (not t or not t.container) then
         local w,can=win.sort_target(s,false)
         if w and can then inventory_tetris.sort_action(cc,s,w);return true end

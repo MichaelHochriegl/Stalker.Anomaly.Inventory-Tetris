@@ -22,6 +22,7 @@ local function index()
     end
     local keys,boxes={},{}
     local function include(r)
+        if inventory_tetris_trade.committed(r.id) then blocked[r]=true end
         claim(keys,r.key,r)
         claim(boxes,r.box,r)
         used[r.id],used[r.box]=true,true
@@ -128,7 +129,8 @@ local function find_match()
             for id,obj in pairs(bag) do
                 local se=alife_object(id)
                 if obj:section()==r.sec and se and se.parent_id==db.actor:id() and se:section_name()==r.sec
-                    and not idx.used[id] and not inventory_tetris_equipment.equipped(id) and not store.pinned(id)
+                    and not idx.used[id] and not inventory_tetris_trade.committed(id)
+                    and not inventory_tetris_equipment.equipped(id) and not store.pinned(id)
                     and not inventory_tetris_ground.protected(r.sec) and inventory_tetris_inventory.loose(obj) then
                     if match then return nil,"Multiple matches." end
                     match={key=r.key,box=r.box,id=id,sec=r.sec,ids=tree.ids}
