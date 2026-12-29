@@ -58,6 +58,20 @@ Click **?** beside **Tactical Rig** to see your active shortcuts.
 
 To organize loot as you go, drag items straight onto a closed case or right-click the case and choose **Mark for automatic loot**. Compatible pickups go into the case when there’s room.
 
+## Sell from a container
+
+While trading, right-click a carried container or press **Enter** to open it. You can open another container inside it. Drag an item to your sale offer or use these shortcuts in the container window.
+
+| Control | Adds to your offer |
+| --- | --- |
+| Double-click | One item |
+| Ctrl + double-click | The whole stack |
+| Hold Shift and move the pointer over items | Each stack you enter |
+
+To Shift-drag one packet from a case, point at the stack **before** pressing Shift.
+
+Double-click an item in the offer to remove it. Closing trade before pressing **Sell** cancels the offer. Once you press **Sell**, the exchange can finish after the window closes.
+
 ## Settings and help
 
 Under **MCM → Inventory Tetris**, use **Field kit** for grid size, **Field access** for quick use and reloads, or **Key bindings** for shortcuts.

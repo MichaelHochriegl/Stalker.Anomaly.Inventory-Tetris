@@ -123,6 +123,12 @@ local function install()
     ish.Move_Items_Fast=function(bag,index,...)
         local gui=ui_inventory.GUI
         if gui and gui.mode=="loot" and store.private(gui.npc_id) then return end
+        -- A floating sale window can cover any of GAMMA's four trade panels.
+        if gui and gui.mode=="trade" then
+            local player=gui.CC.actor_trade_bag
+            local s=player and player.inventory_tetris_state
+            if s and s.live and inventory_tetris_window.over(s) then return end
+        end
         local cc=gui and gui.CC and gui.CC[bag]
         if cc and inventory_tetris_access.active() and inventory_tetris_inventory.guarded_cell(cc.cell[index],"quick") then
             if ish.Base_On_Hover then return ish.Base_On_Hover(cc,index) end

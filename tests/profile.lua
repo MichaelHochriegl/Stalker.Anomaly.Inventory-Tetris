@@ -44,6 +44,7 @@ E.is_not_empty=function(t) return next(t)~=nil end
 local drag_time=100
 E.get_time=function() return drag_time end
 E.DIK_keys={DIK_ESCAPE=12,DIK_BACK=14,DIK_R=19,MOUSE_1=1,MOUSE_2=2,DIK_K=3,DIK_J=4,DIK_F=5,DIK_LCONTROL=8,DIK_LSHIFT=9}
+E.DIK_keys.DIK_RSHIFT=10
 E.ui_events={WINDOW_KEY_PRESSED=1,WINDOW_KEY_RELEASED=2}
 E.DIK_keys.DIK_D=32
 E.DIK_keys.DIK_LMENU,E.DIK_keys.DIK_RMENU=56,184
