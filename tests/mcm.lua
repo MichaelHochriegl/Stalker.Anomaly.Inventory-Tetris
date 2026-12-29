@@ -59,7 +59,7 @@ local function inspect(menu,coords)
                 end
             end
         end
-        assert(count==({coords and 17 or 15,13,5,6,8,6,9,10,2})[i],p.id.." "..count)
+        assert(count==({coords and 17 or 15,13,5,7,8,6,9,10,2})[i],p.id.." "..count)
     end
     assert(buttons==5)
     return options
@@ -67,6 +67,7 @@ end
 local blank={}
 local E,menu=setup(blank)
 local stock=inspect(menu,false)
+assert(stock.auto_sort_loot.def==true and stock.auto_sort_loot.type=="check")
 assert(stock.stash_stacking.def==true and stock.stash_stacking.type=="check")
 assert(not next(blank) and stock.key_send.def==-1 and stock.require_mag_space.def)
 assert(stock.max_open.def==4 and stock.delay_ms.def==400 and stock.window_scale.def==100)
@@ -78,7 +79,7 @@ local crafting={"nested_carried","nested_workbench","nested_nearby","nested_tool
 for _,id in ipairs(crafting) do assert(stock[id].def==true,id) end
 local custom={
     backpacks={crafting={nested_carried="false",nested_nearby="false",prefer_partial_materials="false"}},
-    interaction={preferences={lines="false",strict_loose="true",logging="true"},
+    interaction={preferences={auto_sort_loot="false",lines="false",strict_loose="true",logging="true"},
         stacking={stash_stacking="false"},
         windows={max_open="2",remember_positions="false",close_focused_on_escape="false"},
         smart_sort={auto_rotate="false",show_buttons="false"},
@@ -105,7 +106,7 @@ assert(opts.slot_cells.def==2 and opts.window_x.def==88 and opts.overlay_thresho
 assert(opts.key_open.def==87 and opts.key_send.def==-1 and opts.shortcut_hints.def==false)
 assert(opts.max_open.def==2 and opts.delay_ms.def==357 and opts.close_focused_on_escape.def==false)
 for _,id in ipairs({"quick_slots","backpack_retrieval","from_ground","fast_transfer","remember_positions",
-    "show_buttons","auto_rotate","container_previews","label_names","lines"}) do assert(opts[id].def==false,id) end
+    "show_buttons","auto_rotate","auto_sort_loot","container_previews","label_names","lines"}) do assert(opts[id].def==false,id) end
 assert(opts.strict_loose.def and opts.logging.def)
 assert(values["inventory_tetris/keys/key_open"]==-1 and values["inventory_tetris/menus/shortcut_button"]==false)
 assert(values["inventory_tetris/kit/storage_width"]==357 and values["inventory_tetris/kit/slot_cells"]==nil)
@@ -127,11 +128,13 @@ P.init()
 env.ui_mcm=nil
 local bare=env.inventory_tetris_mcm.settings()
 assert(not bare.lines and bare.logging and bare.strict_loose and not bare.quick_slots)
-assert(not bare.from_ground and not bare.fast_transfer and bare.stash_stacking==false)
+assert(bare.auto_sort_loot==false and not bare.from_ground and not bare.fast_transfer and bare.stash_stacking==false)
 local mock={get=function(path) return values[path] end}
 env.ui_mcm=mock
 values["inventory_tetris/loot/stash_stacking"]=true
 assert(env.inventory_tetris_mcm.settings().stash_stacking and not opts.stash_stacking.def)
+values["inventory_tetris/loot/auto_sort_loot"]=true
+assert(env.inventory_tetris_mcm.settings().auto_sort_loot)
 env.ui_mcm=nil
 values["inventory_tetris/windows/max_open"]=1
 values["inventory_tetris/windows/container_previews"]=true
@@ -169,7 +172,7 @@ values["inventory_tetris/windows/delay_ms"]=2501
 P.begin_display(mock)
 assert(P.windows_config().max_open==2 and P.tooltip_config().delay_ms==357)
 P.end_display()
-print("PASS nine MCM pages, 74 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
+print("PASS nine MCM pages, 75 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
 if not arg[1] then return end
 
 -- Run the installed indexer, value cache, Defaults, Reset, Discard and
@@ -247,7 +250,7 @@ end
 assert(m.key_by_path["inventory_tetris/keys/key_open"]==87 and values["inventory_tetris/key_open"]==-1)
 env.ui_mcm=m
 local cfg=env.inventory_tetris_mcm.settings()
-assert(cfg.strict_loose and cfg.logging and cfg.medicine and not cfg.lines and cfg.stash_stacking==false)
+assert(cfg.strict_loose and cfg.logging and cfg.medicine and not cfg.lines and cfg.stash_stacking==false and cfg.auto_sort_loot==false)
 local keys=env.inventory_tetris_controls.snapshot(m)
 assert(keys.key_open==87 and keys.key_send==0 and not keys.shortcut_hints)
 P.begin_display(m)

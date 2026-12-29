@@ -126,6 +126,8 @@
     <string id="ui_mcm_inventory_tetris_fast_transfer_desc"><text>With filing on, items taken by holding Shift over loot can go into marked cases. Turn off to keep those items loose. Shift still takes the loot.</text></string>
     <string id="ui_mcm_inventory_tetris_show_buttons"><text>Show sort buttons</text></string>
     <string id="ui_mcm_inventory_tetris_show_buttons_desc"><text>Shows a sort button on grids you can tidy. Hiding the buttons leaves your sorting shortcuts available.</text></string>
+    <string id="ui_mcm_inventory_tetris_auto_sort_loot"><text>Auto-sort backpack when looting</text></string>
+    <string id="ui_mcm_inventory_tetris_auto_sort_loot_desc"><text>Rearrange your backpack if loot won't fit. Turn off to take only what fits your current layout. Other loot stays where you found it, including mutant parts. You can still sort by hand. Reopen inventory to apply.</text></string>
     <string id="ui_mcm_inventory_tetris_auto_rotate"><text>Rotate items while sorting</text></string>
     <string id="ui_mcm_inventory_tetris_auto_rotate_desc"><text>Lets sorting turn items sideways to make them fit. Turn off to keep their current direction. You can still rotate items by hand.</text></string>
     <string id="ui_mcm_inventory_tetris_medicine"><text>Ready medicine only</text></string>

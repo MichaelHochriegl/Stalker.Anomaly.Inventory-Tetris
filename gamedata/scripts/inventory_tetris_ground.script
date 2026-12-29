@@ -15,7 +15,7 @@ end
 function prepare(cc,board,partial)
     local taking_pack=cc.owner.mode=="loot" and inventory_tetris_release.managed(cc.owner.npc_id)~=nil
     local p={items={},drop={},marked={},rig=board.rig.rows,bag=board.rows,actor=db.actor,board=board,
-        reclaim=taking_pack,hold=inventory_tetris_transfer.hold_drops() or taking_pack}
+        reclaim=taking_pack,hold=board.hold_loot or inventory_tetris_transfer.hold_drops() or taking_pack}
     local hip=inventory_tetris_equipment.hip_saved()
     if hip and inventory_tetris_equipment.hip() then p.items[hip.id]=hip.sec end
     local rig=inventory_tetris_equipment.rig()

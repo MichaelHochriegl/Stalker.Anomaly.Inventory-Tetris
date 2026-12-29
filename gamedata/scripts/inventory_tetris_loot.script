@@ -2,9 +2,11 @@
 -- coordinate request has no effect until the same ID arrives in the ruck.
 local layout=inventory_tetris_layout
 local requests={}
+local incoming={}
 local waiting
 function clear()
     requests={}
+    incoming={}
     waiting=nil
 end
 
@@ -71,6 +73,112 @@ function from_cell(ci,ids)
     return {sec=sec,ids=ids or {ci.ID},w=w,h=h,source_w=ci.area.w,source_h=ci.area.h,rig=false,
         container=inventory_tetris_containers.kind(sec)~=nil,mag=SYS_GetParam(1,sec,"is_mag",false)}
 end
+
+-- Count packets already dispatched to this stack, even when their
+-- actor cells have not appeared yet. Use the same round limit as a drag.
+local function can_join(it,target,pending)
+    local cases=inventory_tetris_cases
+    if not cases.ammo_limit(it.sec) then return true end
+    local ids={}
+    for _,id in ipairs(target.ids) do ids[#ids+1]=id end
+    for id,p in pairs(pending) do
+        if p.merge==target.ids[1] then ids[#ids+1]=id end
+    end
+    return cases.top_up(it,{ids=ids})~=nil
+end
+
+local function stack_for(cc,s,obj,it,pending)
+    local sec=it.sec
+    local similar=cc:FindSimilar(obj,sec)
+    local target=similar and s.board.by_index[cc.indx_id[similar.ID]]
+    if target and rawequal(target.ci,similar) and not layout.location(target)
+        and not target.excess and can_join(it,target,pending) then return similar.ID end
+    -- A newly dispatched stack has no actor cell for FindSimilar yet.
+    -- Only predict the character's explicit exceptions and loose rounds.
+    if cc.disable_stack or not inventory_tetris_profiles.stack_candidate(sec) then return end
+    local split=rawget(_G,"amgt_store")
+    split=split and split.separate or {}
+    if split[obj:id()]==sec or (cc.ValidateSimilar and not cc:ValidateSimilar(obj,sec)) then return end
+    for id,p in pairs(pending) do
+        if p.sec==sec and p.x and not p.explicit and split[id]~=sec
+            and inventory_tetris_access.stackable(obj:id(),id,sec) and can_join(it,p,pending) then
+            local other=level.object_by_id(id)
+            if other and other:section()==sec and (not cc.ValidateSimilar or cc:ValidateSimilar(other,sec)) then
+                return id
+            end
+        end
+    end
+end
+
+-- Native Take All and Fast Transfer can dispatch several objects before
+-- the first actor cell appears. Plan against their footprints too. These
+-- hints never send moves or give a loose pickup manual placement priority.
+local function room(cc,s,grid,pending,obj,ci)
+    local id=obj:id()
+    local it=from_cell(ci,{id})
+    local explicit=requested(id)
+    if explicit then
+        if explicit.item.sec~=it.sec or not inventory_tetris_inventory.same_area(ci,explicit.item) then return end
+        if explicit.where or explicit.merge then return {explicit=true} end
+        it.x,it.y,it.rotated=explicit.x,explicit.y,explicit.rotated
+        if not layout.fits(grid,it,it.x,it.y,it.rotated,false) then return end
+        it.explicit=true
+        layout.reserve(grid,it,it.x,it.y,it.rotated)
+    else
+        it.merge=stack_for(cc,s,obj,it,pending)
+        if not it.merge and not layout.reserve_vacancy(grid,it) then return end
+    end
+    return it
+end
+
+-- A group is a dry run for Ctrl pickup. Native dispatch still checks each
+-- ID after permission callbacks. Journaled destinations already have their
+-- own fit checks. Quick Release must be emptied to get the pack back.
+function allow_pickup(gui,value,group)
+    local cc=gui.CC and gui.CC.actor_bag
+    local s=cc and cc.inventory_tetris_state
+    if not (s and s.live) or s.options.auto_sort_loot~=false
+        or inventory_tetris_release.managed(gui.npc_id) then return true end
+    local id=type(value)=="number" and value or value and value:id()
+    if not id then return false end
+    if inventory_tetris_transfer.collecting(id) then return true end
+    local inv=inventory_tetris_inventory
+    if not s.board or s.partial or s.staged or s.syncing or s.dirty or cc.sorter or cc.deferred
+        or inv.initializing(gui) or inventory_tetris_transfer.busy() or not inv.equipment_matches(s) then return false end
+    local visible=inventory_tetris_distribution.visible
+    local obj,ci=visible(gui,id)
+    if not obj or (type(value)~="number" and not rawequal(obj,value)) then return false end
+    if group==true then
+        if ci.ID~=id then return false end
+        group={id}
+        for child in pairs(ci.childs or {}) do group[#group+1]=child end
+    end
+    local grid,pending=layout.scratch(s.board),{}
+    for other,p in pairs(incoming) do
+        pending[other]=p
+        if p.x then
+            if not layout.fits(grid,p,p.x,p.y,p.rotated,false) then return false end
+            layout.reserve(grid,p,p.x,p.y,p.rotated)
+        end
+    end
+    for _,member in ipairs(group or {id}) do
+        local item,cell=visible(gui,member,ci.section)
+        if pending[member] or not item or not rawequal(cell,ci) then return false end
+        local p=room(cc,s,grid,pending,item,ci)
+        if not p then return false end
+        pending[member]=p
+    end
+    -- A full bag can reject a large Take All without walking the ruck
+    -- for every rejected ID. Changes during a burst invalidate s above.
+    if not next(incoming) and not inv.current(s,inv.snapshot()) then return false end
+    if not group then
+        incoming[id]=pending[id]
+        return true,id
+    end
+    return true
+end
+
+function unreserve(id) incoming[id]=nil end
 
 function reset(s)
     inventory_tetris_window.public_mark(nil,s,nil)
@@ -666,6 +774,14 @@ function attach(gui)
 end
 
 function receive(item,places)
+    for _,member in ipairs(item.ids) do
+        local pos=incoming[member]
+        incoming[member]=nil
+        if pos and pos.x and not pos.explicit
+            and pos.sec==item.sec and pos.w==item.w and pos.h==item.h then
+            item.loot_pos=pos
+        end
+    end
     local id=item.ids[1]
     local p=requested(id)
     if not p then return end

@@ -150,6 +150,39 @@ function vacancy(b,item,rotated,rig)
     return scan(destination(b,rig),item,rotated)
 end
 
+-- Share the occupied rectangles between case and loose loot planning.
+function scratch(b)
+    local g={cells={},cols=b.cols,rows=b.rows,map=b.map,capacity=b.capacity,used=b.used}
+    for y,row in pairs(b.cells) do
+        g.cells[y]={}
+        for x,it in pairs(row) do g.cells[y][x]=it end
+    end
+    return g
+end
+
+function reserve(g,it,x,y,turned)
+    local width,height=size(it,turned)
+    for j=y,y+height-1 do
+        local row=g.cells[j] or {}
+        for i=x,x+width-1 do row[i]=true end
+        g.cells[j]=row
+    end
+    g.used=g.used+width*height
+end
+
+-- Automatic pickups can turn the incoming item in an existing gap.
+function reserve_vacancy(grid,it)
+    it.rotated=false
+    it.x,it.y=vacancy(grid,it,false,false)
+    if not it.x and it.w~=it.h then
+        it.x,it.y=vacancy(grid,it,true,false)
+        it.rotated=true
+    end
+    if not it.x then return false end
+    reserve(grid,it,it.x,it.y,it.rotated)
+    return true
+end
+
 local function fill(b,grid,item)
     local turn=item.rotated
     local x,y=scan(grid,item,turn,grid.starts)
@@ -228,9 +261,17 @@ function plan(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storag
     for _,item in ipairs(pocket_wait) do
         if not fill(b,b.pockets,item) then loose[#loose+1]=item end
     end
+    -- Apply native pickup hints only after reserving the existing layout.
+    -- Delivery order can differ from dispatch order within a Take All.
+    for _,item in ipairs(loose) do
+        local p=item.loot_pos
+        if p and not repack and free(b,item,p.x,p.y,p.rotated) then
+            put(b,b,item,p.x,p.y,p.rotated)
+        end
+    end
     -- A failed fit has no stored coordinates or quick-use privileges.
     for _,item in ipairs(loose) do
-        if not fill(b,b,item) then
+        if not item.x and not fill(b,b,item) then
             item.hip,item.rig,item.pocket,item.excess=nil,false,false,true
             b.excess[#b.excess+1]=item
         end
@@ -285,9 +326,22 @@ end
 
 -- Try one deterministic pack pass before proposing drops. Work on
 -- copies so that a worse result cannot invalidate the first layout.
-function arrange(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storage,hip,key)
+function arrange(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storage,hip,key,keep_loot)
     local board=plan(entries,cols,bag_rows,saved,rig_rows,repack,pockets,profile,storage,hip,key)
     if #board.excess==0 or bag_rows==0 then return board end
+    -- An animation or third-party transfer can finish after the fit check.
+    -- Keep valid placements if a new object is the only reason to retry.
+    -- Retain the normal recovery pass for displaced gear and manual repacks.
+    if keep_loot and not repack and next(saved) then
+        local displaced=false
+        for _,it in ipairs(board.excess) do
+            if previous(it,saved) then displaced=true break end
+        end
+        if not displaced then
+            board.hold_loot=true
+            return board
+        end
+    end
     local retry={}
     for i,it in ipairs(entries) do
         retry[i]={index=it.index,ids=it.ids,ci=it.ci,sec=it.sec,w=it.w,h=it.h,

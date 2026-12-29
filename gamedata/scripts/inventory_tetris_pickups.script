@@ -4,6 +4,7 @@
 local config=inventory_tetris_profiles.distribution_config
 local boxes,store=inventory_tetris_containers,inventory_tetris_storage
 local route,tx=inventory_tetris_distribution,inventory_tetris_transfer
+local layout,inventory=inventory_tetris_layout,inventory_tetris_inventory
 local hover,tracked={},{}
 local quiet_until=0
 
@@ -62,13 +63,186 @@ local function ground(obj)
     if se and se.parent_id==65535 and se:section_name()==obj:section() then observe(obj,"ground",65535) end
 end
 
-local function before_pickup(obj)
+-- Rebuild the occupied rectangles without opening the inventory or using
+-- pooled cells. Include loose objects picked up since the last All view.
+local function field_grid(saved)
+    if tx.busy() or not db.actor then return end
+    local gear=inventory_tetris_equipment
+    local items,stable=inventory.snapshot(saved)
+    if not stable then return end
+    local entries,stacks={},{}
+    for id,obj in pairs(items) do
+        if not gear.equipped(id) then
+            local sec,p=obj:section(),saved[id]
+            local key=p and p.sec==sec and p.x and p.y and table.concat({sec,tostring(layout.location(p)),p.x,p.y},"/")
+            local it=key and stacks[key]
+            if it and inventory_tetris_access.stackable(id,it.ids[1],sec) then
+                it.ids[#it.ids+1]=id
+            else
+                local w,h=inventory.footprint(sec)
+                it={index=id,ids={id},sec=sec,w=w,h=h,container=boxes.kind(sec)~=nil,
+                    mag=SYS_GetParam(1,sec,"is_mag",false)}
+                entries[#entries+1]=it
+                if key then stacks[key]=it end
+            end
+        end
+    end
+    local rig,bag,pockets,profile,storage=gear.current()
+    local _,key,hip=gear.hip()
+    return layout.plan(entries,storage.cols,bag,saved,rig,false,pockets,profile,storage,hip,key)
+end
+
+local function fits_field(grid,sec,obj)
+    if not grid then return false end
+    if obj and inventory_tetris_profiles.stack_candidate(sec) then
+        for _,it in ipairs(grid.items) do
+            if it.sec==sec and not it.excess and not layout.location(it)
+                and inventory_tetris_access.stackable(obj:id(),it.ids[1],sec)
+                and inventory_tetris_cases.top_up({sec=sec,ids={obj:id()}},it) then
+                it.ids[#it.ids+1]=obj:id()
+                return true
+            end
+        end
+    end
+    local w,h=inventory.footprint(sec)
+    local it={sec=sec,w=w,h=h}
+    if not layout.reserve_vacancy(grid,it) then return false end
+    if obj then
+        it.ids={obj:id()}
+        grid.items[#grid.items+1]=it
+    end
+    return true
+end
+
+-- Dot Marks clears the container marker after its direct Take All. Refuse
+-- the whole gesture if any member would need the pack rearranged.
+function allow_bulk(source,children)
+    local saved=inventory_tetris_access.loot_positions()
+    if not saved then return true end
+    local grid=field_grid(saved)
+    for id in pairs(children) do
+        local obj,se=level.object_by_id(id),alife_object(id)
+        local owner=obj and obj:parent()
+        if not owner or owner:id()~=source or not se or se.parent_id~=source or se:section_name()~=obj:section()
+            or inventory_tetris_loot.hidden(source,id) or not fits_field(grid,obj:section(),obj) then return false end
+    end
+    return true
+end
+
+local function fits_ground(grid,obj)
+    local se=alife_object(obj:id())
+    return se and se.parent_id==65535 and se:section_name()==obj:section()
+        and fits_field(grid,obj:section(),obj)
+end
+
+local function allowed_ground(obj)
+    local saved=inventory_tetris_access.loot_positions()
+    return not saved or not obj or obj:parent() or fits_ground(field_grid(saved),obj)
+end
+
+local function before_pickup(obj,flags)
+    local dots=rawget(_G,"ui_hud_dotmarks")
+    local target=dots and dots.get_current_target_obj and dots.get_current_target_obj()
+    if flags and flags.ret_value and not allowed_ground(target or obj) then
+        flags.ret_value=false
+        return
+    end
     if not config().from_ground or not enabled("from_ground") then return end
     ground(obj)
     -- Dot Marks can redirect FDDA to a different object under the cursor.
     -- Its veto flag is also used to defer an animated pickup.
+    if target then ground(target) end
+end
+
+-- GAMMA creates the parts and wears the knife inside Loot. Give its
+-- selected-items path only the cells that fit. Leave the actual loot table,
+-- creation, condition rolls, saved remainder and corpse state to GAMMA.
+local function harvest(base,gui,all,...)
+    local saved=inventory_tetris_access.loot_positions()
+    if not saved or not gui.loot or not gui.CC or not gui.CC.cell then return base(gui,all,...) end
+    local mutant=level.object_by_id(gui.id)
+    if not mutant then return base(gui,all,...) end
+    if (gui.obj and not rawequal(mutant,gui.obj)) or mutant:section()~=gui.section then return end
+    local grid=field_grid(saved)
+    if not grid then return end
+    local counts,selection={},{}
+    local complete=true
+    for _,ci in pairs(gui.CC.cell) do
+        local sec=ci.section
+        local row=sec and gui.loot[sec]
+        if ci.flags and (all or ci.flags.selected) and row then
+            counts[sec]=(counts[sec] or 0)+1
+            if counts[sec]>row.count then return end
+            if fits_field(grid,sec) then selection[ci]=true else complete=false end
+        elseif ci.flags and ci.flags.selected and not row then
+            return
+        end
+    end
+    if not next(selection) then return end
+    if all then
+        for sec,row in pairs(gui.loot) do
+            if counts[sec]~=row.count then return end
+        end
+    end
+    if complete then return base(gui,all,...) end
+    local restore={}
+    for _,ci in pairs(gui.CC.cell) do
+        if ci.flags then
+            restore[#restore+1]={flags=ci.flags,selected=ci.flags.selected}
+            ci.flags.selected=selection[ci]
+        end
+    end
+    local ok,result=pcall(base,gui,false,...)
+    for _,old in ipairs(restore) do old.flags.selected=old.selected end
+    if not ok then error(result) end
+    return result
+end
+
+local skinning,markers,animation
+local function install_field()
+    local ui=rawget(_G,"ui_mutant_loot")
+    local class=ui and ui.UIMutantLoot
+    if class and class.Loot and class~=skinning then
+        skinning=class
+        local base=class.Loot
+        class.Loot=function(...) return harvest(base,...) end
+    end
+    -- Dot Marks can call take_item directly or pass the redirected item
+    -- to FDDA before the engine's other permission callbacks run.
     local dots=rawget(_G,"ui_hud_dotmarks")
-    if dots and dots.get_current_target_obj then ground(dots.get_current_target_obj()) end
+    if dots and dots.item_pickup_intercept and dots.get_current_target_obj and dots~=markers then
+        markers=dots
+        local intercept=dots.item_pickup_intercept
+        dots.item_pickup_intercept=function(obj,flags,...)
+            if inventory_tetris_access.loot_positions() and not allowed_ground(dots.get_current_target_obj() or obj) then
+                flags.ret_value=false
+                return
+            end
+            return intercept(obj,flags,...)
+        end
+    end
+    -- FDDA's optional multi-pickup adds nearby IDs without sending
+    -- another before_pickup callback. Keep its original target first.
+    local pickup=rawget(_G,"liz_fdda_redone_item_pickup")
+    if pickup and pickup.get_pickup_items and pickup~=animation then
+        animation=pickup
+        local gather=pickup.get_pickup_items
+        pickup.get_pickup_items=function(ids,...)
+            local result=gather(ids,...)
+            local saved=inventory_tetris_access.loot_positions()
+            if not saved then return result end
+            local grid,seen,n=field_grid(saved),{},0
+            for _,id in ipairs(ids) do
+                local obj=not seen[id] and level.object_by_id(id)
+                if obj and not obj:parent() and fits_ground(grid,obj) then
+                    n=n+1
+                    ids[n],seen[id]=id,true
+                end
+            end
+            for i=#ids,n+1,-1 do ids[i]=nil end
+            return result
+        end
+    end
 end
 
 -- Capture the exact native stack before GAMMA schedules its batches.
@@ -203,10 +377,17 @@ end
 
 function start()
     install()
+    install_field()
     RegisterScriptCallback("actor_on_first_update",install)
-    RegisterScriptCallback("actor_on_item_before_pickup",function(obj) observe_safely(before_pickup,obj) end)
+    RegisterScriptCallback("actor_on_first_update",install_field)
+    RegisterScriptCallback("actor_on_item_before_pickup",function(obj,flags) observe_safely(before_pickup,obj,flags) end)
     RegisterScriptCallback("actor_on_item_take",taken)
-    local function moved_out(obj) if obj then forget(obj:id()) end end
+    local function moved_out(obj)
+        if obj then
+            forget(obj:id())
+            inventory_tetris_loot.unreserve(obj:id())
+        end
+    end
     RegisterScriptCallback("actor_on_item_drop",moved_out)
     RegisterScriptCallback("actor_item_to_slot",moved_out)
     RegisterScriptCallback("actor_item_to_belt",moved_out)

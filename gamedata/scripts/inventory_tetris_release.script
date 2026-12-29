@@ -508,6 +508,9 @@ local function bulk_ready(dots,id,r)
         local nested=r and storage.record(child)
         if r and (inventory_tetris_containers.locked(child) or (nested and not storage.intact(nested))) then return false end
     end
+    if not r and not inventory_tetris_pickups.allow_bulk(id,children) then
+        return false,"Open the inventory to take the items that fit."
+    end
     return true
 end
 
@@ -552,7 +555,7 @@ local function install()
         dots.take_all_from_box=function(id,...)
             if storage.private(id) or storage.suspended_release(id) then return true end
             local r=id and managed(id)
-            if r or (id and access.active() and storage.protecting("bulk")) then
+            if r or (id and access.active() and (storage.protecting("bulk") or access.loot_positions())) then
                 local ok,reason=bulk_ready(dots,id,r)
                 if not ok then
                     access.notice(reason or "Storage is changing. Check the inventory before pickup.")

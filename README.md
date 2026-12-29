@@ -58,6 +58,14 @@ Click **?** beside **Tactical Rig** to see your active shortcuts.
 
 To organize loot as you go, drag items straight onto a closed case or right-click the case and choose **Mark for automatic loot**. Compatible pickups go into the case when there’s room.
 
+## Keep your backpack layout while looting
+
+By default, the backpack can rearrange unlocked items to make room. To keep your layout, turn off **MCM → Inventory Tetris → Loot & sorting → Auto-sort backpack when looting** and reopen inventory.
+
+Loose items that need a repack stay on the ground, in the stash or on the body. **Take All** in the loot window takes what fits. **Ctrl + double-click** needs room for the whole stack. When skinning a mutant, parts that don’t fit stay on the carcass and cost no knife wear.
+
+New items can still turn to fit a gap or join a compatible stack. You can sort manually with **Alt + Backspace** or drag loot to a free rig cell or case. Quick Release recovery still works when your pack is off.
+
 ## Sell from a container
 
 While trading, right-click a carried container or press **Enter** to open it. You can open another container inside it. Drag an item to your sale offer or use these shortcuts in the container window.

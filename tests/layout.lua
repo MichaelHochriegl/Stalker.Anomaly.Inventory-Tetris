@@ -207,6 +207,10 @@ local blocks={entry(1,1,1),entry(2,1,1),entry(3,2,2)}
 local split={[1]={x=2,y=1,w=1,h=1,sec="item1",manual=true},
              [2]={x=2,y=2,w=1,h=1,sec="item2",manual=true}}
 assert(#L.plan(blocks,3,2,split,0).excess==1)
+local held=L.arrange(blocks,3,2,split,0,false,nil,nil,nil,nil,nil,true)
+assert(held.hold_loot and #held.excess==1 and held.excess[1].index==3)
+assert(held.cells[1][2]==blocks[1] and held.cells[2][2]==blocks[2])
+assert(#L.arrange(blocks,3,2,split,0,true,nil,nil,nil,nil,nil,true).excess==0)
 b=L.arrange(blocks,3,2,split,0)
 assert(#b.excess==0 and b.used==6)
 verify(b)
