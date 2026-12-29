@@ -188,12 +188,13 @@ local function authorize(gui,q,it)
 end
 
 local function dispatch(gui,q,it,routed)
+    if not routed and #it.ids>1 and not inventory_tetris_loot.allow_pickup(gui,it.ids[1],it.ids) then return false end
     for _,id in ipairs(it.ids) do
         if queue~=q or not partner(gui,q) or (routed and not tx.collecting(id)) then return false end
         local obj=visible(gui,id,it.sec)
         if not obj then return false end
         inventory_tetris_loot.forget(id)
-        gui:Action_Move(obj,"npc_bag")
+        if gui:Action_Move(obj,"npc_bag")==false then return false end
     end
     return true
 end

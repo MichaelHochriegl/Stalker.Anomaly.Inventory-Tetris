@@ -258,25 +258,6 @@ function merge(policy,b,it,x,y,turned,n)
     end
 end
 
-local function scratch(b)
-    local g={cells={},cols=b.cols,rows=b.rows,map=b.map,capacity=b.capacity,used=b.used}
-    for y,row in pairs(b.cells) do
-        g.cells[y]={}
-        for x,it in pairs(row) do g.cells[y][x]=it end
-    end
-    return g
-end
-
-local function reserve(g,it,x,y,turned)
-    local width,height=layout.size(it,turned)
-    for j=y,y+height-1 do
-        local row=g.cells[j] or {}
-        for i=x,x+width-1 do row[i]=true end
-        g.cells[j]=row
-    end
-    g.used=g.used+width*height
-end
-
 -- Worn and stored pouches must agree on every physical object, including
 -- partial ammo packs and binder magazines with a missing LTX flag.
 function cargo_weight(policy,obj,id,sec)
@@ -356,7 +337,7 @@ function plan(policy,b,request,kg,items)
         while next_id<=#g.ids do
             local col,row,rot=x,y,turned
             if not free then
-                temp=temp or scratch(b)
+                temp=temp or layout.scratch(b)
                 col,row=layout.vacancy(temp,request,rot,false)
                 if not col and request.auto_rotate~=false and request.w~=request.h then
                     rot=not rot
@@ -367,8 +348,8 @@ function plan(policy,b,request,kg,items)
             free=false
             assign(col,row,rot,g.key and policy.stack_limit or 1)
             if next_id<=#g.ids or g~=groups[#groups] then
-                temp=temp or scratch(b)
-                reserve(temp,request,col,row,rot)
+                temp=temp or layout.scratch(b)
+                layout.reserve(temp,request,col,row,rot)
             end
         end
     end

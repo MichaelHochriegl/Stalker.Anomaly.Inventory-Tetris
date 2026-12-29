@@ -3259,6 +3259,8 @@ local function backpack_tests()
                 local item=obj(813+i,sec,i<=5 and case_params[sec].inv_weight or .16)
                 if not (automatic=="hips" and arg[4]=="backpacks" and i<=4) then ruck[#ruck+1]=item end
             end
+        elseif automatic=="loot_fit" then
+            ruck={m1,m2,m3,tool,aid,food,pair[1],pair[2],clip,obj(814,"part"),obj(815,"part")}
         elseif automatic=="stacking" then
             for i,sec in ipairs({"it_case_parts","part","part","part","it_case_magazine","mag",
                 "matches","matches","box_matches","box_matches","box_matches","box_matches",
@@ -3435,6 +3437,8 @@ local function backpack_tests()
                 exercise("tests/actions.lua")
             elseif automatic=="labels" then
                 exercise("tests/labels.lua")
+            elseif automatic=="loot_fit" then
+                exercise("tests/loot_fit.lua",{config=config})
             elseif automatic=="stacking" then
                 exercise("tests/stacking.lua",{bag=bag,config=config,show=show,I=I,point=function(cc,x,y)
                     active_bag,mouse_x,mouse_y=cc,x,y
@@ -5624,6 +5628,7 @@ local function backpack_tests()
         loot_tests(popup,"balance")
         loot_tests(popup,"actions")
         loot_tests(popup,"labels")
+        loot_tests(popup,"loot_fit")
         loot_tests(popup,"stacking")
         loot_tests(popup,"hips")
         loot_tests(popup,"field_cycle")

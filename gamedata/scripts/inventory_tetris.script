@@ -1,5 +1,5 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.021"
+local VERSION="1.0.0-dev.022"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
@@ -402,7 +402,9 @@ local function rebuild(cc,s,repack)
     local entries,parked=collect(cc,s)
     if not entries then return end
     local _,key,policy=inventory_tetris_equipment.hip()
-    local board=inventory_tetris_layout.arrange(entries,cols,bag,places,rig,repack,pockets,profile,storage,policy,key)
+    local keep_loot=s.options.auto_sort_loot==false and (cc.owner.mode=="inventory"
+        or cc.owner.mode=="loot" and not inventory_tetris_release.managed(cc.owner.npc_id))
+    local board=inventory_tetris_layout.arrange(entries,cols,bag,places,rig,repack,pockets,profile,storage,policy,key,keep_loot)
     if #board.excess>0 then
         inventory_tetris_layout.project_drops(board)
         s.review=inventory_tetris_ground.prepare(cc,board,s.partial)
@@ -1486,7 +1488,10 @@ function on_game_start()
     local loot_ok,loot_error=pcall(inventory_tetris_rig_loot.start)
     if not loot_ok then log("Optional equipment loot unavailable (%s)",tostring(loot_error)) end
     RegisterScriptCallback("server_entity_on_unregister",function(se)
-        if se then inventory_tetris_loot.cancel_wait(se.id) end
+        if se then
+            inventory_tetris_loot.cancel_wait(se.id)
+            inventory_tetris_loot.unreserve(se.id)
+        end
         local cc=player(ui_inventory and ui_inventory.GUI)
         local s=cc and cc.inventory_tetris_state
         if s and se then inventory_tetris_actions.expire(s,se.id) end

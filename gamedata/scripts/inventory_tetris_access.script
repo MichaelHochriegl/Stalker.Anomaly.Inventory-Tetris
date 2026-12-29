@@ -21,6 +21,11 @@ function active()
     return settings.enabled
 end
 
+-- Field pickups and skinning have no open inventory session.
+function loot_positions()
+    if settings.enabled and not suspended and settings.auto_sort_loot==false then return locations end
+end
+
 -- A suspended layout still owns managed shortcuts. The policy blocks
 -- them until a fresh layout is bound, preventing native section fallback.
 function quick_slots()

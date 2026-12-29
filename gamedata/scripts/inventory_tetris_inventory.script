@@ -306,6 +306,7 @@ local function protect_actions(class)
                 or (cc and cc.GetCell_ID and guarded_cell(cc:GetCell_ID(id),"bulk"))) then return false end
             if bag=="npc_bag" and gui.mode=="loot" and inventory_tetris_access.native_stash(gui)
                 and not inventory_tetris_loot.allow_stash_stack(gui,id) then return false end
+            if bag=="npc_bag" and gui.mode=="loot" and not inventory_tetris_loot.allow_pickup(gui,value,true) then return false end
             return bulk_action(gui,all,value,bag,...)
         end
     end
@@ -347,13 +348,22 @@ local function protect_actions(class)
     end
     local move=class.Action_Move
     if not move then return end
+    local function pickup_result(id,...)
+        if (...)==false then inventory_tetris_loot.unreserve(id) end
+        return ...
+    end
     class.Action_Move=function(gui,value,bag,...)
         if gui.mode=="trade" and bag=="actor_trade" then
             local id=type(value)=="number" and value or value and value:id()
             if inventory_tetris_trade.offered(id) then return inventory_tetris_trade.remove(gui,id) end
         end
         if locked_loot(gui,value,bag) or protected_move(gui,value,bag) then return false end
-        if bag=="npc_bag" and gui.mode=="loot" then inventory_tetris_pickups.moving(gui,value) end
+        if bag=="npc_bag" and gui.mode=="loot" then
+            local allowed,held=inventory_tetris_loot.allow_pickup(gui,value)
+            if not allowed then return false end
+            inventory_tetris_pickups.moving(gui,value)
+            if held then return pickup_result(held,move(gui,value,bag,...)) end
+        end
         if inventory_tetris_access.active() and (bag=="actor_bag" or bag=="actor_trade_bag" or bag=="actor_equ") then
             local obj=value
             if type(value)=="number" then obj=level.object_by_id(value) end

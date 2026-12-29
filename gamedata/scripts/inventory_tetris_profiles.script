@@ -622,6 +622,7 @@ function preference_defaults()
     option("delay_ms","interaction","container_tooltips","delay_ms",400,0,2500)
     option("show_buttons","interaction","smart_sort","show_buttons",true)
     option("auto_rotate","interaction","smart_sort","auto_rotate",true)
+    option("auto_sort_loot","interaction","preferences","auto_sort_loot",true).source=true
     for _,key in ipairs(craft_options) do option(key,"backpacks","crafting",key,true) end
     preferences=defs
     return defs
