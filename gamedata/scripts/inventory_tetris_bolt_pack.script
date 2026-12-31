@@ -1,0 +1,285 @@
+-- An explicit crafting operation, never an alternative locker. Only a
+-- repacked GAMMA booster carries a recipe. Ordinary packs keep their roll.
+local pack,key="bolts_pack","inventory_tetris_throwables"
+local manager=itms_manager
+local use=manager and manager.actor_on_item_use
+local before=manager and manager.actor_on_item_before_use
+local job,ready
+local queue={}
+local function mix(tag)
+    if type(tag)~="string" then return end
+    local x,y=tag:match("^v1:(%d+):(%d+)$")
+    x,y=tonumber(x),tonumber(y)
+    if x and y and x+y>=20 and x+y<=30 then return {bolt=x,bolt_bullet=y} end
+end
+
+local function tagged(id)
+    return se_load_var(id,nil,key)
+end
+
+local function present(j)
+    local se=alife_object(j.id)
+    return se and se:section_name()==pack and tagged(j.id)==j.tag
+end
+
+function reserved(id)
+    if not job then return false end
+    if job.id==id or job.inputs and job.inputs[id] or job.outputs and job.outputs[id] then return true end
+    for _,other in ipairs(queue) do if other.id==id then return true end end
+    return false
+end
+
+local function count_limit()
+    local ini=manager.ini_manager
+    return ini and ini:r_float_ex("settings","bolt_max_num") or 99
+end
+
+local function usable(obj,counts)
+    if not counts or job or not ready or not db.actor:alive() or inventory_tetris_transfer.busy()
+        or inventory_tetris_transfer.moving_item(obj:id()) or inventory_tetris_storage.pinned(obj:id())
+        or not inventory_tetris_inventory.loose(obj) then return false end
+    local n=counts.bolt+counts.bolt_bullet
+    db.actor:iterate_ruck(function(_,item)
+        if inventory_tetris_bolts.throwable(item:section()) then n=n+1 end
+    end,nil)
+    return n<=count_limit()
+end
+
+-- Run through the late before-use guard, ahead of the FDDA/tool
+-- callbacks that can otherwise reset an earlier veto.
+function blocked(obj)
+    if reserved(obj:id()) then return true end
+    if obj:section()~=pack then return false end
+    local tag=tagged(obj:id())
+    if tag~=nil and not usable(obj,mix(tag)) then
+        inventory_tetris_access.notice("Cannot open this pack. Check locks and loose throwable limit.")
+        return true
+    end
+    return false
+end
+
+if before and use then
+    manager.actor_on_item_use=function(obj,...)
+        if obj and obj:section()==pack then
+            local id=obj:id()
+            if reserved(id) then return end
+            local tag=tagged(id)
+            if tag~=nil then
+                local counts=mix(tag)
+                if not counts then
+                    inventory_tetris_access.diagnostic("Throwable pack unavailable. Check your previous save.")
+                    return
+                end
+                -- Two independent uses can already be in the engine's
+                -- event queue before the first callback starts.
+                local entry={id=id,tag=tag,counts=counts,outputs={},received={},since=time_global()}
+                if job then queue[#queue+1]=entry else job=entry end
+                return
+            end
+        end
+        return use(obj,...)
+    end
+end
+
+local function available(id,obj,sec)
+    return obj and obj:section()==sec and obj.destroy_object and IsBolt(obj) and not alife_object(id)
+        and not inventory_tetris_transfer.moving_item(id) and not inventory_tetris_storage.pinned(id)
+        and not inventory_tetris_access.consuming(id,sec) and not inventory_tetris_loot.requested(id)
+        and not inventory_tetris_ground.protected(sec)
+end
+
+local function inspect(gui,obj,source)
+    if not ready or job or not obj or source~="actor_bag" or gui.mode~="inventory"
+        or not inventory_tetris_bolts.throwable(obj:section()) or not inventory_tetris_access.active()
+        or not gui:IsShown() or not db.actor:alive() or inventory_tetris_transfer.busy()
+        or inventory_tetris_distribution.pending() or inventory_tetris_pickups.received()
+        or not inventory_tetris_bolts.supported() or not IsBolt or not alife_create_item then return end
+    local cc=gui.CC.actor_bag
+    local s=cc and cc.inventory_tetris_state
+    if not s or not s.live or s.partial or s.review or s.dirty or s.staged or s.syncing or s.drag
+        or not s.board or not s.board.bolts or cc.sorter or cc.deferred then return end
+    local bag=inventory_tetris_inventory
+    local list,stable=bag.snapshot()
+    local first,sec=obj:id(),obj:section()
+    if not rawequal(list[first],obj) or not bag.current(s,list,stable) or not available(first,obj,sec) then return end
+    local w,h=bag.footprint(pack)
+    local layout=inventory_tetris_layout
+    if not layout.reserve_vacancy(layout.scratch(s.board),{sec=pack,w=w or 1,h=h or 1}) then return end
+    local ids={}
+    for _,it in ipairs(s.board.bolts.items) do
+        for _,id in ipairs(it.ids) do
+            if available(id,list[id],it.sec) then ids[#ids+1]=id end
+        end
+    end
+    local size=inventory_tetris_profiles.throwables_per_pack()
+    if #ids<size then return end
+    table.sort(ids,function(a,b)
+        if a==first or b==first then return a==first and b~=first end
+        if list[a]:section()~=list[b]:section() then return list[a]:section()==sec end
+        return a<b
+    end)
+    if ids[1]~=first then return end
+    local inputs,n={},0
+    for i=1,size do
+        local id=ids[i]
+        inputs[id]=list[id]
+        if list[id]:section()=="bolt" then n=n+1 end
+    end
+    return {board=s.board,first=first,inputs=inputs,tag="v1:"..n..":"..(size-n)}
+end
+
+local function confirm(gui,id,source)
+    local s=gui.CC.actor_bag.inventory_tetris_state
+    local plan=s and s.bolt_plan
+    if not plan then return end
+    s.bolt_plan=nil
+    local now=inspect(gui,level.object_by_id(id),source)
+    if not now or now.board~=plan.board or plan.first~=id or plan.tag~=now.tag then return end
+    for k,item in pairs(plan.inputs) do if not rawequal(item,now.inputs[k]) then return end end
+    -- Establish and verify the persistent output before spending anything.
+    -- No client can use the pack or the inputs until all receipts agree.
+    job=plan
+    plan.board,plan.since,plan.preparing=nil,time_global(),true
+    local ok,se=pcall(alife_create_item,pack,db.actor)
+    if not ok or not se then
+        job=nil
+        inventory_tetris_access.diagnostic("Cannot create throwable pack. Check your inventory.")
+        return
+    end
+    plan.id=se.id
+    local marked=pcall(se_save_var,se.id,nil,key,plan.tag)
+    local valid=marked and present(plan) and se.parent_id==db.actor:id()
+    for k,item in pairs(plan.inputs) do
+        if not rawequal(level.object_by_id(k),item) or not inventory_tetris_inventory.loose(item)
+            or not available(k,item,item:section()) then valid=false break end
+    end
+    if not valid then
+        plan.abort=true
+        alife_release(se)
+        return
+    end
+    plan.preparing=nil
+    for k,item in pairs(plan.inputs) do
+        if rawequal(level.object_by_id(k),item) and inventory_tetris_inventory.loose(item) then
+            pcall(item.destroy_object,item)
+        end
+    end
+    s.dirty=true
+    gui:On_Item_Update()
+end
+
+function attach(gui,index)
+    gui.properties.it_throwables={index=index,name="st_it_throwables",mode={inventory=true},cont={actor_bag=true},
+        precondition1={"IT_CanPackThrowables"},action={"IT_PackThrowables"}}
+    gui.IT_CanPackThrowables=function(self,obj,source)
+        local cc=self.CC.actor_bag
+        local s=cc and cc.inventory_tetris_state
+        if not s then return false end
+        s.bolt_plan=nil
+        s.bolt_plan=inspect(self,obj,source)
+        return s.bolt_plan~=nil
+    end
+    gui.IT_PackThrowables=confirm
+end
+
+-- A save records one side of the conversion. The pack is authoritative
+-- until consumed. Exclude its still-visible donors while destruction
+-- events drain. After consumption, include only outputs not yet counted
+-- by GAMMA, including a save taken between individual spawn events.
+local function project(data,j)
+    if j.preparing or (j.outputs and alife_object(j.id) and not j.issued) then return end
+    local delta={bolt=0,bolt_bullet=0}
+    if j.outputs then
+        delta.bolt,delta.bolt_bullet=j.counts.bolt,j.counts.bolt_bullet
+        for id in pairs(j.received) do
+            local sec=j.outputs[id]
+            delta[sec]=delta[sec]-1
+        end
+    end
+    local function counted(obj,slot)
+        local id,sec=obj:id(),obj:section()
+        if j.inputs and rawequal(j.inputs[id],obj) then
+            if slot then data.bolt_slot=nil else delta[sec]=delta[sec]-1 end
+        elseif j.outputs and not j.received[id] and j.outputs[id]==sec then delta[sec]=delta[sec]-1 end
+        return false
+    end
+    db.actor:inventory_for_each(function(obj) return counted(obj,false) end)
+    local slot=db.actor:item_in_slot(6)
+    if slot then counted(slot,true) end
+    for sec,n in pairs(delta) do
+        if n~=0 then data.bolts[sec]=math.max(0,(data.bolts[sec] or 0)+n) end
+    end
+end
+
+function save(data)
+    if not job then return end
+    project(data,job)
+    for _,entry in ipairs(queue) do project(data,entry) end
+end
+
+local function receipt(obj)
+    local j=job
+    if not (j and j.outputs and obj) then return end
+    local id=obj:id()
+    if j.outputs[id]==obj:section() and IsBolt(obj) and rawequal(level.object_by_id(id),obj)
+        and inventory_tetris_inventory.belongs(db.actor,obj) then j.received[id]=true end
+end
+
+local function advance(j)
+    if j.abort then return not alife_object(j.id) and not level.object_by_id(j.id) end
+    if j.preparing then return end
+    if j.inputs then
+        if not present(j) then return end
+        for id,item in pairs(j.inputs) do if rawequal(level.object_by_id(id),item) then return end end
+        local pack_obj=level.object_by_id(j.id)
+        if not pack_obj or pack_obj:section()~=pack or not inventory_tetris_inventory.belongs(db.actor,pack_obj) then return end
+        local found,remaining=false,false
+        db.actor:iterate_inventory(function(_,obj)
+            if rawequal(obj,pack_obj) then found=true end
+            if rawequal(j.inputs[obj:id()],obj) then remaining=true end
+        end,nil)
+        return found and not remaining
+    end
+    if not j.issued then
+        -- A missing or changed recipe alone is never a consumption
+        -- receipt. Wait for removal of the booster at both endpoints.
+        if alife_object(j.id) or level.object_by_id(j.id) then return end
+        j.issued=true
+        for sec,n in pairs(j.counts) do
+            for i=1,n do
+                local se=alife_create_item(sec,db.actor)
+                if not se or j.outputs[se.id] then return end
+                j.outputs[se.id]=sec
+            end
+        end
+        j.complete=true
+    end
+    if not j.complete then return end
+    db.actor:iterate_inventory(function(_,obj) receipt(obj) end,nil)
+    for id in pairs(j.outputs) do if not j.received[id] then return end end
+    return true
+end
+
+local function update()
+    local j=job
+    if not j or j.checking then return end
+    j.checking=true
+    local ok,done=pcall(advance,j)
+    j.checking=nil
+    if ok and done then
+        job=table.remove(queue,1)
+        local gui=ui_inventory and ui_inventory.GUI
+        if gui and gui:IsShown() then gui:On_Item_Update() end
+    elseif not j.warned and (not ok or time_global()-j.since>=inventory_tetris_profiles.safety_config().transfer_timeout_ms) then
+        j.warned=true
+        inventory_tetris_access.diagnostic("Throwable conversion pending. Keep your previous save.")
+    end
+end
+
+function start()
+    ready=use and before and true or false
+    RegisterScriptCallback("load_state",function() job,queue=nil,{} end)
+    RegisterScriptCallback("actor_on_item_take",receipt)
+    inventory_tetris_transfer.register("throwables",{service={pending=function() return job~=nil end,
+        update=update,resume=function() end}})
+end

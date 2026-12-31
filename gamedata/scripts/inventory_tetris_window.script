@@ -1809,6 +1809,7 @@ end
 function attach(gui)
     if not gui.properties then return end
     gui.properties.it_send=nil
+    gui.properties.it_throwables=nil
     -- GAMMA inserts custom functors after the base game's 25 actions.
     -- Allocate after all installed providers, even on a reused GUI.
     local last=0
@@ -1841,6 +1842,7 @@ function attach(gui)
     gui.properties.it_send={index=last+3+#modes,name="st_it_send",mode={inventory=true,loot=true},
         cont={actor_bag=true,npc_bag=true},precondition1={"IT_CanSend"},
         name_func={"IT_SendName"},action={"IT_Send"}}
+    inventory_tetris_bolt_pack.attach(gui,last+4+#modes)
     gui.IT_CanSend=function(...) return predicate(inventory_tetris_actions.allowed,...) end
     gui.IT_SendName=inventory_tetris_actions.subject
     gui.IT_Send=inventory_tetris_actions.request

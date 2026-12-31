@@ -1000,6 +1000,7 @@ end
 -- A closed shell adds a link to the path under the pointer. An explicit
 -- grid drop uses that window's existing binding and the indicated cell.
 local function deposit(cc,s,d,target,to,commit,cfg,x,y,loot)
+    if d.item and inventory_tetris_bolts.throwable(d.item.sec) then return false,"Pack throwables first." end
     if tx.busy() or not db.actor:alive() then return false,"Storage busy." end
     if access.magazine_busy() then return false,"Magazine action in progress." end
     local from=d.origin or (s.window and s.window.drag==d and s.window or nil)
@@ -1288,6 +1289,7 @@ function transfer(cc,s,view,it,deposit,x,y,turned,where,one,pick,preview)
     if not node or not stable(cc,s,items,true) then return false,changed end
     local source=deposit and s.board or view.board
     local dest=deposit and view.board or s.board
+    if deposit and inventory_tetris_bolts.throwable(it.sec) then return false,"Pack throwables first." end
     if deposit and where~=false then return false end
     if not deposit and (not node.r or (where~=true and where~=false and where~="pocket" and where~="hip")) then return false end
     if source.by_index[it.index]~=it then return false end

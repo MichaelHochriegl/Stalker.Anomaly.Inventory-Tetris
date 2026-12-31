@@ -108,6 +108,16 @@ function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_
     local p=pane(pk,px,py,pw,px)
     if pk.cols==0 then p.bottom=p.top end
     local result={[true]=r,pocket=p}
+    if board.bolts then
+        local bw=max(2*dx,96*ratio)
+        local bx,by=px,p.bottom+gap
+        if pw>=pocket_width+gutter+bw then
+            p.width=pw-bw-gutter
+            bx,by=px+p.width+gutter,py
+        end
+        result.bolts=pane(board.bolts,bx,by,min(pw,bw),bx)
+        p.bottom=max(p.bottom,result.bolts.bottom)
+    end
     local bottom=max(r.bottom,p.bottom)
     local wx,wy
     if hip then

@@ -66,6 +66,76 @@ return function(t,open,offer,packed,money)
         assert(not store.sale())
     end
 
+    -- Use GAMMA's double-click handler, including Ctrl removal of the
+    -- child before the head. All three native cells share one quote.
+    open()
+    packed()
+    local player=g.CC.actor_trade_bag
+    local board=player.inventory_tetris_state.board
+    local it=board.bolts.cells[1][1]
+    assert(it.bolt and #it.ids==2 and player.indx_id[b]==player.indx_id[c])
+    local head=it.ids[1]
+    g.holding_ctrl=false
+    g:On_CC_Mouse1_DB("actor_trade_bag",it.index)
+    assert(offer.indx_id[head] and not offer.indx_id[it.ids[2]])
+    g:Action_Move(head,"actor_trade")
+    g.update_info=nil
+    player:Update()
+    it=player.inventory_tetris_state.board.bolts.cells[1][1]
+    g.holding_ctrl=true
+    g:On_CC_Mouse1_DB("actor_trade_bag",it.index)
+    g.holding_ctrl=false
+    assert(offer.indx_id[b] and offer.indx_id[c] and offer.indx_id[804])
+    add(shell,805)
+    money(1000,2000)
+    sell(5)
+    w:flush()
+    money(1000,0)
+    t.frame(250)
+    assert(#w.queue==5)
+    w:flush()
+    money(1000,2000)
+    t.frame(250)
+    assert(not store.sale() and store.count(812)==1)
+    balances(0)
+    print("PASS #39 native single and Ctrl stack offers mixed with packed and loose goods, full rollback")
+
+    do
+        for id=15501,15523 do spawn(id,"bolt") end
+        local baseline,locker=state(25,1),o[804]:parent()
+        money(1000,10000)
+        open()
+        packed()
+        local stack=player.inventory_tetris_state.board.bolts.cells[1][1]
+        assert(#stack.ids==25)
+        g.holding_ctrl=true
+        g:On_CC_Mouse1_DB("actor_trade_bag",stack.index)
+        g.holding_ctrl=false
+        add(805)
+        sell(27)
+        deliver(804)
+        deliver(b)
+        t.frame(250)
+        assert(money()==1000)
+        state(25,1)
+        w:flush()
+        t.frame(5000)
+        t.frame(5000)
+        local balance,cash=money()
+        assert(balance==3700 and cash==7300 and not store.sale())
+        state(0,1)
+        for id=15501,15523 do
+            assert(npc.children[id]==o[id])
+            erase(id)
+        end
+        npc:transfer_item(o[804],locker)
+        reset()
+        t.fire("load_state",baseline)
+        t.fire("actor_on_first_update")
+        assert(store.count(812)==1)
+        print("PASS #39 full 25-bolt Ctrl stack plus packed and loose goods, partial save and one payment")
+    end
+
     open()
     add(b,805)
     t.veto(b)

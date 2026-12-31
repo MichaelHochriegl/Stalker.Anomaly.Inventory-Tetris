@@ -226,6 +226,20 @@ function headers(cc,s)
         if count.SetVTextAlignment then count:SetVTextAlignment(1) end
         if text.SetVTextAlignment then text:SetVTextAlignment(1) end
     end
+    local b=s.panes.bolts
+    if b then
+        local band=tile(s.bands,2,cc.st,b.x,b.y,b.width,17,theme.color("plate"))
+        if not s.bolt_label then
+            skin.apply(band,"short")
+            s.bolt_label=xml:InitStatic("caption",band)
+            local text=s.bolt_label:TextControl()
+            text:SetTextColor(theme.color("text"))
+            if text.SetVTextAlignment then text:SetVTextAlignment(1) end
+        end
+        box(s.bolt_label,4,0,b.width-5,17)
+        s.bolt_label:TextControl():SetFont(theme.caption_font())
+        s.bolt_label:TextControl():SetText("BOLT POCKET")
+    end
     s.pocket_label:TextControl():SetFont(theme.caption_font())
     s.pocket_total:TextControl():SetFont(theme.caption_font())
     box(s.pocket_label,4,0,p.width-5,17)
@@ -382,8 +396,9 @@ end
 
 function draw_item(s,item)
     local ci=item.ci
+    if item.bolt and s.board.bolts.cells[1][item.x]~=item then return park(s,ci) end
     restore_cell(s,ci,not item.rotated)
-    local p=s.panes[inventory_tetris_layout.location(item)]
+    local p=item.bolt and s.panes.bolts or s.panes[inventory_tetris_layout.location(item)]
     local x=p.left+(item.x-1)*p.dx+p.gapx/2
     local y=p.top+(item.y-1)*p.dy+p.gapy/2
     local w,h=inventory_tetris_layout.size(item,item.rotated)
@@ -393,6 +408,9 @@ function draw_item(s,item)
     if record.turned or record.scaled then fit_labels(ci,record,w,h) end
     inventory_tetris_overlays.project(s,ci,record,w,h,p)
     local lock=inventory_tetris_storage.lock_marker(item)
+    if item.bolt and (#item.ids==1 or not ci.cnt or not ci.cnt:IsShown()) then
+        tag(s,item,tostring(#item.ids),"badges")
+    end
     if item.container then
         local n=inventory_tetris_storage.count(item.ids[1])
         local mark=inventory_tetris_distribution.marker(item.ids[1],item.sec)
@@ -575,6 +593,9 @@ function lines(cc,s)
             for _,part in ipairs(grid.profile.parts) do frame(p,part.x,part.y,part.w,part.h,part.side) end
         end
     end
+    if s.panes.bolts then
+        for i=1,2 do frame(s.panes.bolts,i,1,1,1) end
+    end
     for i=n+1,previous do s.lines[i]:Show(false) end
     s.line_count=n
     hide(s.wells,wells+1)
@@ -631,9 +652,17 @@ end
 local function pick(cc,s)
     local picker=cc.owner.CC.picker
     if picker and picker:IsShown() and picker:IsCursorOverWindow() then return end
+    -- The pocket is an item hit target only. Never return it as a
+    -- destination from cursor(), which also drives grid drag previews.
     local x,y,rig,gap=cursor(cc,s)
+    local grid
+    if not x and s.panes.bolts then
+        local px,py=pointer(cc)
+        if px then x,y,gap=inventory_tetris_geometry.at(s.panes.bolts,px,py) end
+        grid=s.board.bolts
+    end
     if not x or gap then return end
-    local row=inventory_tetris_layout.destination(s.board,rig).cells[y]
+    local row=(grid or inventory_tetris_layout.destination(s.board,rig)).cells[y]
     local item=row and row[x]
     if not item or not item.ci then return end
     local ci=cc.cell[item.index]

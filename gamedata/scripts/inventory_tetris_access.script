@@ -246,6 +246,10 @@ end
 -- Some quick slots ask for a section and supply the first matching ID.
 -- Cancel that use and submit the actual rig copy through the full chain.
 function deny_use(obj,flags)
+    if obj and flags and inventory_tetris_bolt_pack and inventory_tetris_bolt_pack.blocked(obj) then
+        flags.ret_value=false
+        return true
+    end
     if settings.enabled and obj and flags and inventory_tetris_transfer.moving_item
         and inventory_tetris_transfer.moving_item(obj:id()) then
         flags.ret_value=false
@@ -344,6 +348,7 @@ function carried(sec,id)
 end
 
 function can_transfer(item,rig,portable)
+    if item.bolt then return false,"Pack throwables first." end
     if (portable and magazine_busy()) or action_locked(item.sec) then return false,"Magazine action in progress." end
     for _,id in ipairs(item.ids) do
         if consuming(id,item.sec) then return false,"Item in use." end
@@ -582,6 +587,7 @@ end
 -- Respect all pre-existing stacking exclusions, including EFTH's.
 function stackable(id,other,sec)
     if id==other then return true end
+    if inventory_tetris_bolts.throwable(sec) then return true end
     if inventory_tetris_profiles.individual(sec) then return false end
     if inventory_tetris_profiles.stack_candidate(sec) then
         local a,b=level.object_by_id(id),level.object_by_id(other)
@@ -682,7 +688,7 @@ local function separate_stacks()
                 local bag=self.container and self.container.ID
                 local native=bag=="npc_bag" or bag=="npc_trade_bag" or bag=="npc_trade" or bag=="actor_trade"
                 local player=bag=="actor_bag" or bag=="actor_trade_bag"
-                if self.section==obj:section() and (native or player and inventory_tetris_profiles.loose_rounds(self.section)) then
+                if self.section==obj:section() and (native or player and (inventory_tetris_profiles.loose_rounds(self.section) or inventory_tetris_bolts.throwable(self.section))) then
                     area=self.area
                 end
             end
@@ -696,6 +702,12 @@ local function separate_stacks()
         if not settings.enabled or not obj or not (player or loot) then
             -- Trader stock and both offers always keep native grouping.
             return base(self,obj,sec,...)
+        end
+        if player and obj:section()=="bolts_pack" then return false end
+        if player and inventory_tetris_bolts.throwable(obj:section()) then
+            -- One native stack per pocket slot. Old manual placements
+            -- and the general stacking preference do not split it.
+            return self:GetCell_SEC(obj:section())
         end
         if loot and native_stash(self.owner) then
             -- Let the installed picker, condition rules and other mods

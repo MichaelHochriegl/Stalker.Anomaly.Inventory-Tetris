@@ -24,6 +24,9 @@ function prepare(cc,board,partial)
         p.items[p.worn]=rig:section()
         for _,ref in pairs(inventory_tetris_equipment.saved().mounts) do p.items[ref.id]=ref.sec end
     end
+    for _,it in ipairs(board.bolts and board.bolts.items or {}) do
+        for _,id in ipairs(it.ids) do p.items[id]=it.sec end
+    end
     for _,it in ipairs(board.items) do
         for _,id in ipairs(it.ids) do
             assert(not p.items[id],"duplicate backpack ID")

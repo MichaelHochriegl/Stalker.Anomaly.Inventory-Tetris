@@ -116,6 +116,7 @@ end
 local function room(cc,s,grid,pending,obj,ci)
     local id=obj:id()
     local it=from_cell(ci,{id})
+    if inventory_tetris_bolts.throwable(it.sec) then return it end
     local explicit=requested(id)
     if explicit then
         if explicit.item.sec~=it.sec or not inventory_tetris_inventory.same_area(ci,explicit.item) then return end
@@ -204,6 +205,7 @@ local function selection(gui,src,index)
     if not inventory_tetris_profiles.loot_config().enabled and not (local_cfg.enabled and local_cfg.loose_to_container) then return end
     local ci=src.cell[index]
     if not (ci and ci.ID and ci.area and ci:IsShown()) then return end
+    if inventory_tetris_bolts.throwable(ci.section) then return end
     local stack={}
     for id in pairs(ci.childs or {}) do
         if type(id)=="number" and id~=ci.ID then stack[#stack+1]=id end

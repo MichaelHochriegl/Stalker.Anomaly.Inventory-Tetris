@@ -415,9 +415,11 @@ do
     local source=upstream("Wildkins's Ammo Parts on Hover","scripts/itms_manager.script")
     local native=setmetatable({},{__index=E})
     execute(method(source,"save_state")..method(source,"actor_on_first_update"),native,"GAMMA bolt persistence")
+    E.itms_manager.actor_on_item_use=function(obj) return "native",obj end
     E.itms_manager.save_state=native.save_state
     E.itms_manager.actor_on_first_update=native.actor_on_first_update
 end
+addon("inventory_tetris_bolt_pack")
 addon("inventory_tetris_bolts")
 addon("inventory_tetris_trade")
 addon("inventory_tetris_distribution")

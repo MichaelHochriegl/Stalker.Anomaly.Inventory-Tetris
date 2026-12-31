@@ -47,6 +47,7 @@ return function(t)
     for _,id in ipairs({804,805,806}) do t.stash:transfer_item(objs[id],t.actor) end
     for _,id in ipairs({810,811,813}) do t.body:transfer_item(objs[id],t.actor) end
     t.world:flush()
+    dofile("tests/bolt_pocket.lua")(t)
     local function pos(x,y)
         return {sec=fmj,x=x,y=y,w=2,h=1,manual=true,rotated=false}
     end
