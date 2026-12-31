@@ -32,7 +32,7 @@ Open `dist/pages/index.html`. Use a published tag to test live downloads. Withou
 
 ## Gameplay and First Raid
 
-The eight gameplay clips and the two First Raid comparisons live in `assets/demos/`. Each silent VP9 WebM has a matching WebP poster. The comparison splits one recording at the inventory reopening between the backpack and pocket examples.
+The nine gameplay clips and the two First Raid comparisons live in `assets/demos/`. Each silent VP9 WebM has a matching WebP poster. The comparison splits one recording at the inventory reopening between the backpack and pocket examples.
 
 - To replace a clip, export a 16∶9 crop with FFmpeg using `-map 0:v:0 -an -map_metadata -1`. Keep the original recordings outside the site. Update its poster, caption and displayed duration in `index.html`.
 - To add a clip, pair a button’s `aria-controls` with the new figure’s `id`. Players use native controls and loop in view. Reduced motion leaves playback to the visitor.
