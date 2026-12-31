@@ -106,3 +106,67 @@ for trial=1,500 do
     assert(n==packed.used and #assert(S.plan(t,false,settings,"case")).moves==0)
 end
 print("PASS sort LTX, round order, lock rotation, pockets, 500 full or uneven grids, deterministic repeat")
+
+-- Moving two stacks around a stationary item must preserve the hole. Check
+-- rotation, collision, self-overlap and rejection of a stale/foreign member.
+do
+    local long,fixed,small=item(31,"long",2,1),item(32,"pin"),item(33,"small")
+    local b=L.plan({long,fixed,small},5,3,{
+        [31]={sec="long",w=2,h=1,x=1,y=1,rotated=true},
+        [32]={sec="pin",w=1,h=1,x=3,y=1},
+        [33]={sec="small",w=1,h=1,x=3,y=2}
+    })
+    local chosen={[long]=true,[small]=true}
+    local before=b.cells
+    assert(not S.translate(b,false,chosen,2,0) and b.cells==before and long.x==1)
+    assert(not S.translate(b,false,chosen,3,0) and not S.translate(b,true,chosen,1,0))
+    assert(not S.translate(b,false,{[long]=true,[item(33,"small")]=true},1,0))
+    local p=assert(S.translate(b,false,chosen,1,0))
+    assert(b.cells==before and small.x==3)
+    S.apply(p)
+    assert(long.x==2 and long.rotated and small.x==4 and fixed.x==3 and b.cells[1][3]==fixed)
+    assert(b.cells[2][2]==long and b.used==4 and b.count==3)
+    S.apply(assert(S.translate(b,false,chosen,0,1)))
+    assert(long.y==2 and b.cells[3][2]==long and small.y==3 and not b.cells[1][2])
+    print("PASS grouped translation with rotated and overlapping footprints, holes and atomic refusal")
+end
+
+-- Compare every occupied cell after a clockwise turn with its independent
+-- coordinate transform, for every possible grip on a tall or wide item.
+do
+    local bar,kit=item(41,"bar",4,2),item(42,"kit",1,1)
+    bar.x,bar.y,kit.x,kit.y=3,3,1,1
+    local selection={[bar]=true,[kit]=true}
+    for _,rotated in ipairs({true,false}) do
+        bar.rotated=rotated
+        local w,h=L.size(bar,rotated)
+        for ax=3,2+w do for ay=3,2+h do
+            for turn=0,4 do
+                local targets=S.project(selection,ax,ay,10,9,turn)
+                for it,m in pairs(targets) do
+                    local width,height=L.size(it,it.rotated)
+                    local tw,th=L.size(it,m.rotated)
+                    for x=it.x,it.x+width-1 do for y=it.y,it.y+height-1 do
+                        local u,v=x-ax,y-ay
+                        for i=1,turn do u,v=-v,u end
+                        assert(m.x<=10+u and 10+u<m.x+tw and m.y<=9+v and 9+v<m.y+th)
+                    end end
+                end
+            end
+        end end
+    end
+    local rig=P.expanded("it_rig_smersh",{left={sec="it_pouch_medical"},right={sec="it_pouch_large"}})
+    local med,mag=item(43,"bandage"),item(44,"mag")
+    mag.mag=true
+    local b=L.plan({med,mag},5,3,{},rig.rows,false,2,rig)
+    local left,right=rig.mounts.left.offset+1,rig.mounts.right.offset+1
+    local chosen={[med]=true,[mag]=true}
+    assert(not S.group(b,false,true,S.project(chosen,1,1,left,1,0)))
+    assert(not S.group(b,false,true,S.project(chosen,1,1,right,1,0)))
+    assert(not S.group(b,false,"pocket",S.project(chosen,1,1,1,1,0)))
+    local plan=assert(S.group(b,false,true,S.project(chosen,1,1,right-1,1,0)))
+    S.apply(plan)
+    assert(b.count==0 and b.used==0 and b.rig.count==2 and b.rig.used==2)
+    assert(L.in_mount(b.rig,med)=="left" and L.in_mount(b.rig,mag)=="right")
+    print("PASS group pivot at every grip, mounted filters, mixed destinations, grid totals and pocket exclusions")
+end

@@ -8,6 +8,11 @@ window_actions = true
 shortcut_hints = true
 ; Show the ? control in the rig header independently of action menu hints.
 shortcut_button = true
+; On All, drag an empty player or open container cell to select whole stacks.
+; Use key_select + click on revealed loot. Quick transfers move every
+; selected stack in full. Single-item quantity preferences still apply
+; outside a selection. Disable to release key_select and restore normal input.
+multi_select = true
 send_to = true
 closed_targets = true
 nested_destinations = true
@@ -28,3 +33,6 @@ key_send = 0
 key_route = 0
 key_sort = 0
 key_close = 0
+; Hold [ (DIK 26) to begin on an item or click to toggle a stack.
+; 0 disables the key only. Valid key codes are 1..255.
+key_select = 26

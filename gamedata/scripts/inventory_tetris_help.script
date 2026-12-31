@@ -45,9 +45,18 @@ local function overview(f,distribution)
         add(right,controls.chord(quick.container_modifier),"Transfer via focused window")
     end
     if locks.enabled then add(right,controls.chord(locks.lock_modifier),"Lock or unlock stack") end
+    if f.multi_select then
+        add(right,"Drag empty cell","Select whole stacks")
+        local key=controls.binding(f,"select")
+        if key~="" then
+            add(right,key.."+drag","Start selection on item")
+            add(right,key.."+LMB","Toggle stack in group")
+        end
+        add(right,"Drag selection","Move group / Esc cancels")
+    end
     add(right,"DRAG AND DROP")
     add(right,"LMB drag","Place stack")
-    add(right,"R","Rotate while dragging")
+    add(right,"R",f.multi_select and "Rotate stack or group" or "Rotate while dragging")
     if cfg.split_ammo_enabled() then add(right,"Shift+drag","Move fullest ammo packet") end
     local deposits,loot=cfg.deposits_config(),cfg.loot_config()
     if deposits.enabled and deposits.shift_one then add(right,"Left Shift+drag","Deposit one item") end

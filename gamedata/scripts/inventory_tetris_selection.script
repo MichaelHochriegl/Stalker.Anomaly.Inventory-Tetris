@@ -1,0 +1,409 @@
+-- Session-only multi-selection. A gesture belongs to the inventory dialog,
+-- never to a native hold. Only a verified target can start a transfer.
+local bag,gear=inventory_tetris_inventory,inventory_tetris_equipment
+local layout,view=inventory_tetris_layout,inventory_tetris_view
+local windows,boxes=inventory_tetris_window,inventory_tetris_containers
+local access=inventory_tetris_access
+local bulk,shortcuts=inventory_tetris_bulk,inventory_tetris_shortcuts
+local store,sort=inventory_tetris_storage,inventory_tetris_sort
+
+function clear(s)
+    if s.select_drag then s.cancelled_key=DIK_keys.MOUSE_1 end
+    s.selection,s.select_drag=nil,nil
+    view.selection(nil,s)
+end
+
+function expire(s,id)
+    local q=s.selection
+    if not q then return end
+    if q.loose then
+        if id==q.loose.id then clear(s);return end
+        for _,a in pairs(q.chosen) do
+            for _,v in ipairs(a) do if id==v.id then clear(s);return end end
+        end
+    end
+    if s.members[id] or s.pack==id or (q.stamp and q.stamp.items[id]) then clear(s);return end
+    if q.view then
+        for _,link in ipairs(q.view.path) do
+            if link.id==id or link.box==id or (link.source and link.source.id==id) then clear(s);return end
+        end
+    end
+end
+
+local function available(cc,s)
+    local gui=cc.owner
+    return s.controls.multi_select and s.board and (gui.mode=="inventory" or gui.mode=="loot")
+        and cc:IsShown() and db.actor:alive() and not (gui.possible_kind and not gui.possible_kind.s_all)
+        and not (s.partial or s.review or s.dirty or s.staged or s.syncing or s.drag or s.take or s.loot
+            or s.capture or s.quick_press or s.sort_press or s.help_press or s.command_request or s.label_request
+            or s.command_dialog or s.label_editor or s.help_dialog or cc.sorter or cc.deferred or cc.ignore_scroll
+            or cc.hold.idx or gui.item_in_hold or gui.update_info or gui.tg_info or bag.initializing(gui)
+            or (gui.item_props and gui.item_props:IsShown()) or (gui.CC.picker and gui.CC.picker:IsShown())
+            or (s.window and (s.window.drag or s.window.moving or s.window.list))
+            or (game and game.only_movekeys_allowed and game.only_movekeys_allowed())
+            or inventory_tetris_transfer.busy() or inventory_tetris_distribution.pending()
+            or inventory_tetris_access.magazine_busy())
+end
+
+local function selectable(it,q)
+    if (not q.window and not it.ci) or it.excess or store.guarded_stack(it,"bulk") then return false end
+    for _,id in ipairs(it.ids) do
+        if boxes.locked(id) or gear.equipped(id) or store.conflict(id) then return false end
+        local r=store.record(id)
+        if r and (r.sec~=it.sec or not store.valid(r)) then return false end
+    end
+    return access.can_transfer(it,q.where==true)
+end
+
+local function capture(it,objects)
+    local a={x=it.x,y=it.y,w=it.w,h=it.h,rotated=it.rotated,sec=it.sec,ci=it.ci}
+    for _,id in ipairs(it.ids) do
+        local r=store.record(id)
+        a[#a+1]={id=id,obj=objects[id],key=r and r.key}
+    end
+    return a
+end
+
+-- Full membership and object checks are limited to press/release. Hover
+-- uses the captured rectangles and occupancy only, without opening lockers.
+local function same_view(s,q)
+    if s.board~=q.board or s.hip_key~=q.hip_key then return false end
+    local w=q.window
+    if q.loose then
+        return bulk.matches(ui_inventory.GUI,q.loose) and rawequal(q.owner,ui_inventory.GUI:GetPartner())
+    end
+    return not w or (w.view==q.view and w.ui==q.ui and w.board==q.source
+        and w.view.board==q.source and not w.list and not w.pick)
+end
+
+local function current(s,q)
+    if inventory_tetris_pickups.received() then return end
+    local objects,stable=bag.snapshot()
+    if not bag.current(s,objects,stable) then return end
+    local _,_,_,rig,pack=gear.current()
+    if not same_view(s,q) or rig~=q.board.rig.profile or pack~=q.board.profile
+        or (not q.loose and q.cells~=layout.destination(q.source,q.where).cells)
+        or not rawequal(q.hip,(gear.hip())) or not rawequal(q.pack,(db.actor:item_in_slot(13)))
+        or not rawequal(q.rig,(gear.rig())) then return end
+    local worn=gear.saved()
+    for _,side in ipairs({"left","right"}) do
+        local mount=worn and worn.mounts[side]
+        local before=q.worn and q.worn.mounts[side]
+        if (mount and mount.key)~=(before and before.key)
+            or not rawequal(q[side],(gear.mounted_object(side))) then return end
+    end
+    local node
+    if q.loose then
+        objects={}
+        for it in pairs(q.chosen) do if not bulk.visible(ui_inventory.GUI,it,objects) then return end end
+    elseif q.window then
+        local stamp
+        objects,stamp,node=boxes.selection(q.view,q.source,objects,q.stamp)
+        if not objects then return end
+        q.stamp=stamp
+    end
+    for it,a in pairs(q.chosen) do
+        if (not q.loose and q.source.by_index[it.index]~=it) or not rawequal(a.ci,it.ci) or a.sec~=it.sec
+            or a.x~=it.x or a.y~=it.y or a.w~=it.w or a.h~=it.h or a.rotated~=it.rotated
+            or (not q.loose and layout.location(it)~=q.where) or #it.ids~=#a or not selectable(it,q) then return end
+        for i,v in ipairs(a) do
+            local r=store.record(v.id)
+            if it.ids[i]~=v.id or not rawequal(v.obj,objects[v.id]) or v.key~=(r and r.key) then return end
+        end
+    end
+    return objects,node
+end
+
+local function cursor(cc,s,preview)
+    local w,x,y,gap=windows.selection_cell(s)
+    if w then return x,y,false,gap,w end
+    local px,py,where,seam=view.cursor(cc,s)
+    if px then return px,py,where,seam end
+    if not s.selection and not s.select_down then return end
+    local ci=windows.selection_panel(cc.owner,preview)
+    if ci~=nil then return 1,1,"loot",false,nil,ci end
+end
+
+local function item_at(q,board,where,x,y,ci)
+    if where=="loot" then
+        if ci and ci.ID and ci.area and q then
+            for it in pairs(q.chosen) do if rawequal(ci,it.ci) then return it end end
+        end
+        return
+    end
+    local grid=layout.destination(board,where)
+    return grid.cells[y] and grid.cells[y][x]
+end
+
+local function press(cc,s)
+    local x,y,where,gap,w,ci=cursor(cc,s)
+    local q=s.selection
+    if not x or gap then
+        if q then clear(s) end
+        return
+    end
+    local board=w and w.board or s.board
+    local it=item_at(q,board,where,x,y,ci)
+    local moving=it and q and q.chosen[it] and not s.select_down
+    local command=shortcuts.action(cc.owner,s)
+    local quick=moving and (command=="rig" or command=="container") and command
+    if (not quick and shortcuts.mask(cc.owner,s)~=0) or (not moving and not s.select_down and (it or where=="loot")) then
+        if q then clear(s) end
+        return
+    end
+    if not q or q.where~=where or q.window~=w then
+        if q then clear(s) end
+        local loose=where=="loot" and bulk.partner(cc.owner)
+        if where=="loot" and not loose then return end
+        q={board=s.board,source=board,window=w,view=w and w.view,ui=w and w.ui,loose=loose,
+            owner=loose and cc.owner:GetPartner(),
+            where=where,cells=not loose and layout.destination(board,where).cells,chosen={},pack=db.actor:item_in_slot(13),
+            hip_key=s.hip_key,hip=gear.hip(),rig=gear.rig(),worn=gear.saved(),
+            left=gear.mounted_object("left"),right=gear.mounted_object("right")}
+    end
+    local objects=current(s,q)
+    if not objects then
+        clear(s)
+        s.cancelled_key=DIK_keys.MOUSE_1
+        return true
+    end
+    if q.loose and not it and ci and ci.ID then
+        local picked=inventory_tetris_loot.quick_selection(cc.owner,ci)
+        if picked then
+            it=picked.item
+            it.index,it.ci,it.ids=picked.index,ci,picked.stack
+            if not bulk.visible(cc.owner,it,objects) then it=nil end
+        end
+    end
+    local d={x=x,y=y,moving=moving,hit=it,turns=0,quick=quick,focus=s.window}
+    if moving then
+        d.targets={}
+        local actor=bag.snapshot()
+        for _,target in ipairs(s.windows or {}) do
+            if target~=w and target.board and not target.list and not target.pick then
+                local _,stamp=boxes.selection(target.view,target.board,actor,nil,true)
+                if stamp and bulk.room(target,q.chosen,objects) then
+                    d.targets[target]={stamp=stamp,board=target.board,view=target.view,ui=target.ui}
+                end
+            end
+        end
+        d.partner,d.owner=bulk.partner(cc.owner)
+        d.hip_ok=q.hip_key and inventory_tetris_hip.group(q.chosen,q.hip_key,objects)
+        if where~=true then
+            for item in pairs(q.chosen) do
+                if item.mag and not access.can_transfer(item,true) then d.rig_blocked=true end
+            end
+        end
+    elseif q.loose then
+        d.candidates={}
+        if it and selectable(it,q) then d.candidates[it]=capture(it,objects) end
+    else
+        d.candidates={}
+        for _,item in ipairs(board.items) do
+            if layout.location(item)==where and selectable(item,q) then
+                d.candidates[item]=capture(item,objects)
+            end
+        end
+    end
+    s.selection,s.select_drag=q,d
+    cc.db.idx,cc.db.tg=false,0
+    inventory_tetris_tooltip.hide(s)
+    return true
+end
+
+local function destination(d,w)
+    local t=d.targets[w]
+    if t and t.board==w.board and w.view==t.view and w.ui==t.ui and w.view.board==w.board
+        and not w.list and not w.pick then return t.stamp end
+end
+
+local function preview(cc,s,release)
+    local q,d=s.selection,s.select_drag
+    local x,y,where,gap,w,ci=cursor(cc,s,not release)
+    if not release and d.px==x and d.py==y and d.gap==gap and d.where==where and d.window==w and d.painted then return end
+    d.px,d.py,d.gap,d.where,d.window,d.painted=x,y,gap,where,w,true
+    if not x or (not d.moving and (w~=q.window or where~=q.where)) or (gap and d.moving) then
+        if not release then view.selection(cc,s,q.where,q.chosen,nil,false,q.window) end
+        return
+    end
+    local dx,dy=x-d.x,y-d.y
+    if d.moving then
+        if d.quick then
+            if not release or shortcuts.action(cc.owner,s)~=d.quick or d.focus~=s.window or w~=q.window
+                or where~=q.where or d.hit~=item_at(q,q.source,where,x,y,ci) then return end
+            if d.quick=="container" then
+                if not d.focus then return end
+                w=d.focus~=q.window and d.focus or nil
+                where=false
+            else
+                w,where=nil,q.where==false and not q.window
+            end
+        end
+        if where=="loot" then
+            local partner,owner=bulk.partner(cc.owner)
+            local src=q.view and q.view.path[1].source
+            local ok=not q.loose and partner and d.partner and rawequal(owner,d.owner) and bulk.matches(cc.owner,d.partner)
+                and (src and src.id==partner.id or not src and partner.kind=="stash")
+            if not release then view.selection(cc,s,q.where,q.chosen,nil,not not ok,q.window)
+            elseif ok then
+                local moves={}
+                for item in pairs(q.chosen) do moves[#moves+1]={item=item} end
+                return {transfer=true,public=partner,moves=moves}
+            end
+            return
+        end
+        local targets,plan={}
+        if not d.quick then
+            if q.loose then
+                targets[d.hit]={item=d.hit,x=x,y=y,rotated=d.turns%2==1}
+            else targets=sort.project(q.chosen,d.x,d.y,x,y,d.turns) end
+        end
+        if q.loose or w~=q.window or d.quick then
+            local stamp=w and destination(d,w)
+            if not w or stamp then
+                plan=bulk.plan(q,w,where,targets,d.quick,q.loose and d.hit)
+                if plan then
+                    plan.stamp,plan.turned=stamp,d.turns~=0
+                    if not w and not q.window and not q.loose then plan=sort.group(q.source,q.where,where,targets) end
+                end
+            end
+        else
+            plan=sort.group(q.source,q.where,where,targets)
+        end
+        if (where=="hip" and not d.hip_ok) or (where==true and d.rig_blocked) then plan=nil end
+        if not release then
+            if not plan and (q.loose or not next(targets)) then view.selection(cc,s,q.where,q.chosen,nil,false,q.window)
+            else view.selection(cc,s,where,targets,nil,plan~=nil,w) end
+        end
+        if plan and (plan.transfer or where~=q.where or dx~=0 or dy~=0 or d.turns~=0) then return plan end
+    elseif q.loose and (not ci or not d.hit or not rawequal(ci,d.hit.ci)) then
+        return
+    elseif dx==0 and dy==0 then
+        if not release then view.selection(cc,s,q.where,q.chosen,nil,nil,w)
+        elseif not d.hit then q.chosen={}
+        elseif q.chosen[d.hit] then q.chosen[d.hit]=nil
+        else q.chosen[d.hit]=d.candidates[d.hit] end
+    else
+        local rect={x=math.min(d.x,x),y=math.min(d.y,y),w=math.abs(dx)+1,h=math.abs(dy)+1}
+        local chosen={}
+        for it,a in pairs(d.candidates) do
+            local width,height=layout.size(a,a.rotated)
+            if a.x>=rect.x and a.y>=rect.y and a.x+width<=rect.x+rect.w and a.y+height<=rect.y+rect.h then
+                chosen[it]=a
+            end
+        end
+        if release then q.chosen=chosen else view.selection(cc,s,q.where,chosen,rect,nil,w) end
+    end
+end
+
+function rotate(cc,s,event)
+    local d=s.select_drag
+    if not d then return end
+    if event==ui_events.WINDOW_KEY_RELEASED then d.r_down=nil
+    elseif event==ui_events.WINDOW_KEY_PRESSED and d.moving and not d.quick and not d.r_down and same_view(s,s.selection) then
+        d.turns,d.r_down,d.painted=(d.turns+1)%4,true,nil
+        preview(cc,s,false)
+    end
+    return true
+end
+
+local function scroll(cc,s,d)
+    local f=inventory_tetris_profiles.field()
+    if f.selection_scroll==0 then return end
+    local edge=not windows.over(s) and view.selection_edge(cc,s)
+    if not edge then d.edge=nil;return end
+    local now=time_global()
+    if edge~=d.edge then
+        d.edge,d.next_scroll=edge,now+f.selection_delay
+    elseif now>=d.next_scroll then
+        local delta=math.max(1,math.floor(s.panes[false].dy*.25+.5))
+        cc:Scroll_SetPos(cc.scroll_pos+edge*delta,true)
+        d.next_scroll=now+250/f.selection_scroll
+    end
+end
+
+function update(cc,s)
+    local q,d=s.selection,s.select_drag
+    if not available(cc,s) or not same_view(s,q) then clear(s)
+    elseif d then
+        if not d.quick and (d.moving or not (q.window or q.loose)) then scroll(cc,s,d) end
+        preview(cc,s,false)
+    end
+end
+
+local function finish(cc,s,commit)
+    local q=s.selection
+    local ready=available(cc,s) and same_view(s,q)
+    local plan=ready and preview(cc,s,true)
+    s.select_drag=nil
+    cc.owner.tg_m1=time_global()
+    if not ready or not next(q.chosen) then clear(s);return end
+    local objects,node=current(s,q)
+    if not objects then clear(s);return end
+    if plan then
+        local function recheck()
+            return s.selection==q and available(cc,s) and current(s,q)
+        end
+        if plan.transfer then
+            if boxes.transfer_group(cc,s,q,plan,objects,node,recheck) or not recheck() then clear(s);return end
+            view.selection(cc,s,q.where,q.chosen,nil,nil,q.window)
+            return
+        elseif q.window then
+            clear(s)
+            if boxes.move_group(node,q.source,plan) then windows.repaint_selection(s,q.window) end
+            return
+        end
+        if (plan.to~="hip" or inventory_tetris_hip.group(q.chosen,q.hip_key,objects))
+            and access.transfer_group(plan,objects,recheck) then
+            clear(s)
+            commit(cc,s,plan,true)
+            return
+        end
+        if not recheck() then clear(s);return end
+    end
+    view.selection(cc,s,q.where,q.chosen,nil,nil,q.window)
+end
+
+function key(cc,s,k,event,commit)
+    local down,up=event==ui_events.WINDOW_KEY_PRESSED,event==ui_events.WINDOW_KEY_RELEASED
+    local dik=DIK_keys
+    if k==s.controls.key_select and k~=0 then
+        if up then
+            local held=s.select_down
+            s.select_down=nil
+            return held
+        end
+        if down and available(cc,s) and inventory_tetris_shortcuts.mask(cc.owner,s)==0 then s.select_down=true end
+        return s.select_down
+    end
+    if k==dik.MOUSE_1 and s.select_drag then
+        if up then finish(cc,s,commit) end
+        return true
+    end
+    if s.select_drag and k==dik.DIK_R then return rotate(cc,s,event) end
+    if s.select_drag and (k==dik.MOUSE_2 or k==dik.DIK_BACK or s.controls.keys[k]) then
+        return true
+    end
+    if not down then return end
+    if s.selection and s.modifiers[k] then return true end
+    if k==dik.MOUSE_1 and s.selection and not available(cc,s) then
+        clear(s)
+        s.cancelled_key=dik.MOUSE_1
+        return true
+    end
+    if k==dik.MOUSE_1 and available(cc,s) then
+        local used=press(cc,s)
+        if used and s.select_drag then preview(cc,s,false) end
+        return used
+    end
+    if s.selection then
+        if k==dik.DIK_ESCAPE then
+            clear(s)
+            -- The browser closes a window on Escape release. Its edge and
+            -- the still-held mouse button must both be consumed.
+            s.select_down,s.select_escape=nil,true
+            return true
+        end
+        clear(s)
+    end
+end

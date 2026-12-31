@@ -59,7 +59,7 @@ local function inspect(menu,coords)
                 end
             end
         end
-        assert(count==({coords and 17 or 15,13,5,7,8,6,9,10,2})[i],p.id.." "..count)
+        assert(count==({coords and 19 or 17,13,5,7,8,6,10,11,2})[i],p.id.." "..count)
     end
     assert(buttons==5)
     return options
@@ -69,6 +69,8 @@ local E,menu=setup(blank)
 local stock=inspect(menu,false)
 assert(stock.auto_sort_loot.def==true and stock.auto_sort_loot.type=="check")
 assert(stock.stash_stacking.def==true and stock.stash_stacking.type=="check")
+assert(stock.multi_select.def and stock.key_select.def==26)
+assert(stock.selection_scroll.def==6 and stock.selection_delay.def==250)
 assert(not next(blank) and stock.key_send.def==-1 and stock.require_mag_space.def)
 assert(stock.max_open.def==4 and stock.delay_ms.def==400 and stock.window_scale.def==100)
 assert(stock.kit_layout.def==1 and stock.kit_layout.type=="list" and stock.kit_layout.content[2][2]=="it_adaptive")
@@ -172,7 +174,7 @@ values["inventory_tetris/windows/delay_ms"]=2501
 P.begin_display(mock)
 assert(P.windows_config().max_open==2 and P.tooltip_config().delay_ms==357)
 P.end_display()
-print("PASS nine MCM pages, 75 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
+print("PASS nine MCM pages, 79 settings, legacy coordinates, five commands, LTX defaults and per-opening preferences")
 if not arg[1] then return end
 
 -- Run the installed indexer, value cache, Defaults, Reset, Discard and
@@ -207,7 +209,7 @@ for _,name in ipairs({"cc","exec","get","set","init_opt_coder","get_opt_table","
 end
 local kb={all={},conflict={}}
 m.init_opt_coder(kb)
-assert(#kb.all==10 and m.key_by_path["inventory_tetris/keys/key_open"]==-1)
+assert(#kb.all==11 and m.key_by_path["inventory_tetris/keys/key_open"]==-1)
 local gui=setmetatable({_Cap={},UpdatePending=noop,On_Cancel=noop},{__index=m.UI_MCM})
 function gui:Reset_opt(page,path,flags)
     for _,v in ipairs(page.gr) do

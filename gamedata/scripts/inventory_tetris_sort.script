@@ -1,5 +1,5 @@
--- Smart sorting only permutes positions inside one verified grid. No
--- changes to the live board until every stack has a legal destination.
+-- Smart sorting and group placement share scratch occupancy. No changes
+-- to the live board until every stack has a legal destination.
 local layout=inventory_tetris_layout
 
 local function reserve(g,it,x,y,r)
@@ -15,7 +15,7 @@ end
 
 local function scratch(grid,anchors)
     local g={cols=grid.cols,rows=grid.rows,map=grid.map,single=grid.single,
-        no_containers=grid.no_containers,cells={}}
+        no_containers=grid.no_containers,hip_policy=grid.hip_policy,cells={}}
     for _,it in ipairs(anchors) do
         if not reserve(g,it,it.x,it.y,it.rotated) then return end
     end
@@ -129,9 +129,74 @@ function plan(board,where,cfg,category,sec,protected,count)
     return {grid=grid,cells=final.cells,moves=moves}
 end
 
-function apply(result)
-    for _,m in ipairs(result.moves) do
-        m.item.x,m.item.y,m.item.rotated=m.x,m.y,m.rotated
+-- Rotate the occupied cells about the exact cell under the mouse, including
+-- negative offsets and the far corner of an already rotated rectangle.
+function project(chosen,ax,ay,cx,cy,turns)
+    local targets={}
+    for it in pairs(chosen) do
+        if not it.x or not it.y then return end
+        local x,y=it.x-ax,it.y-ay
+        local w,h=layout.size(it,it.rotated)
+        local r=it.rotated
+        for i=1,turns do
+            x,y,w,h=1-y-h,x,h,w
+            if w~=h then r=not r end
+        end
+        targets[it]={item=it,x=cx+x,y=cy+y,rotated=r}
     end
-    result.grid.cells=result.cells
+    return targets
+end
+
+-- Reserve both final grids before touching either live one. Old footprints
+-- never block the same group's move and unselected items can occupy holes.
+function group(board,where,to,targets)
+    if not targets or #board.excess>0 or to==nil then return end
+    local source,grid=layout.destination(board,where),layout.destination(board,to)
+    if not source or not grid or (to=="hip" and not grid.hip_key) then return end
+    local expected=0
+    for it in pairs(targets) do
+        if targets[it].item~=it or board.by_index[it.index]~=it or layout.location(it)~=where then return end
+        expected=expected+1
+    end
+    local dest=scratch(grid,{})
+    local origin=source==grid and dest or scratch(source,{})
+    dest.skip_mounts,origin.skip_mounts=false,false
+    local moves,source_count,dest_count,area={},0,0,0
+    for _,it in ipairs(board.items) do
+        local here=layout.location(it)
+        if here==where or here==to then
+            if here==where then source_count=source_count+1 end
+            if here==to then dest_count=dest_count+1 end
+            local m=targets[it]
+            if m then
+                if not reserve(dest,it,m.x,m.y,m.rotated) then return end
+                moves[#moves+1]=m
+                area=area+it.w*it.h
+            elseif not reserve(here==where and origin or dest,it,it.x,it.y,it.rotated) then return end
+        end
+    end
+    if source_count~=source.count or dest_count~=grid.count or expected==0 or #moves~=expected then return end
+    return {grid=grid,cells=dest.cells,moves=moves,source=source,remaining=origin.cells,area=area,to=to}
+end
+
+function translate(board,where,selected,dx,dy)
+    return group(board,where,where,project(selected,0,0,dx,dy,0))
+end
+
+function apply(result)
+    local source,grid=result.source,result.grid
+    if source and source~=grid then
+        source.cells=result.remaining
+        source.used,source.count=source.used-result.area,source.count-#result.moves
+        grid.used,grid.count=grid.used+result.area,grid.count+#result.moves
+    end
+    for _,m in ipairs(result.moves) do
+        local it=m.item
+        it.x,it.y,it.rotated=m.x,m.y,m.rotated
+        if source then
+            it.manual=true
+            it.rig,it.pocket,it.hip=result.to==true,result.to=="pocket",grid.hip_key
+        end
+    end
+    grid.cells=result.cells
 end

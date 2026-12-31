@@ -1,6 +1,7 @@
 -- One binding snapshot per inventory session. Never change host key assignments.
 local fields={
     {id="shortcut_button",def=true},
+    {id="multi_select",def=true},
     {id="shortcut_hints",def=true},
     {id="window_actions",def=true},
     {id="menu_navigation",def=true},
@@ -19,6 +20,7 @@ local fields={
     {id="key_route",def=0},
     {id="key_sort",def=0},
     {id="key_close",def=0},
+    {id="key_select",def=26},
 }
 local defaults
 local function read()
@@ -107,6 +109,7 @@ function snapshot(m)
         local v=option(m,(type(c.def)=="number" and "inventory_tetris/keys/" or "inventory_tetris/menus/")..id)
         if v==-1 and type(c.def)=="number" then v=0 end
         if not valid(c.def,v) then v=ltx[id] end
+        if id=="key_select" and not f.multi_select then v=0 end
         if type(v)=="number" and v~=0 then
             local conflict=used[v] or (reserved(v) and "inventory")
             if conflict then

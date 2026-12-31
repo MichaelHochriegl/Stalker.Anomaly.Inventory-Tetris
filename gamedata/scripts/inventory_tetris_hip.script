@@ -18,16 +18,11 @@ function weight(key)
     return total
 end
 
--- Check actual IDs even when adding to an occupied stack. A reposition or
--- split within the same pouch already contributes its weight exactly once.
-function allows(it,ids,x,y,turned,key,objects)
-    local shell,current,policy=gear.hip()
-    if not shell or key~=current or not policy.wearable or not profiles.hip_config().enabled
-        or inventory_tetris_ground.protected(it.sec) or inventory_tetris_containers.kind(it.sec)
-        or it.mag or not policy.accepts(it.sec) or not layout.inside(policy.profile,it,x,y,turned)
-        then return false,"Cannot store that item on the hip." end
-    local saved,total,seen=places(),0,{}
-    local n,added,signature=#ids,0
+local function cargo(policy,it,ids,key,objects)
+    if inventory_tetris_ground.protected(it.sec) or inventory_tetris_containers.kind(it.sec)
+        or it.mag or not policy.accepts(it.sec) then return false,"Cannot store that item on the hip." end
+    local saved,seen=places(),{}
+    local added,signature=0,nil
     for _,id in ipairs(ids) do
         local obj=objects and objects[id] or level.object_by_id(id)
         local kg,why=cases.cargo_weight(policy,obj,id,it.sec)
@@ -42,6 +37,33 @@ function allows(it,ids,x,y,turned,key,objects)
             added=added+kg
         end
     end
+    return added,seen
+end
+
+-- Selection never merges. Validate each intact stack once and charge all
+-- incoming weight together. A move inside the pouch adds no weight.
+function group(chosen,key,objects)
+    local shell,current,policy=gear.hip()
+    if not shell or key~=current or not policy.wearable or not profiles.hip_config().enabled then return false end
+    local added=0
+    for it in pairs(chosen) do
+        if #it.ids>policy.stack_limit then return false end
+        local kg=cargo(policy,it,it.ids,key,objects)
+        if not kg then return false end
+        added=added+kg
+    end
+    return added==0 or cases.within_limit(policy,weight(key)+added)
+end
+
+-- Check actual IDs even when adding to an occupied stack. A reposition or
+-- split within the same pouch already contributes its weight exactly once.
+function allows(it,ids,x,y,turned,key,objects)
+    local shell,current,policy=gear.hip()
+    if not shell or key~=current or not policy.wearable or not profiles.hip_config().enabled
+        or not layout.inside(policy.profile,it,x,y,turned) then return false,"Cannot store that item on the hip." end
+    local added,seen=cargo(policy,it,ids,key,objects)
+    if not added then return false,seen end
+    local saved,total,n=places(),0,#ids
     for id,p in pairs(saved) do
         if p.hip==key then
             local obj=level.object_by_id(id)

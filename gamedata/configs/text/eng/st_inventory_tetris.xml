@@ -146,6 +146,14 @@
     <string id="ui_mcm_inventory_tetris_require_mag_space_desc"><text>With field reloads restricted, the old magazine needs an empty space before you take the new one. If it cannot fit, you normally drop it on the ground. Turn off to reuse the new magazine's space.</text></string>
     <string id="ui_mcm_inventory_tetris_strict_loose"><text>Block uncertain loose-ammo reloads</text></string>
     <string id="ui_mcm_inventory_tetris_strict_loose_desc"><text>With field reloads restricted, stop a reload if the game might take rounds from a loose box in your backpack. This can block a reload even with ammo ready. Put spare boxes in an ammo case.</text></string>
+    <string id="ui_mcm_inventory_tetris_multi_select"><text>Multi-selection</text></string>
+    <string id="ui_mcm_inventory_tetris_multi_select_desc"><text>On All, drag from an empty cell to select whole stacks. Move groups between player grids, open containers and stashes. Use Select items and click to include revealed loot. Quick transfers move the whole group. R rotates the group and Esc cancels. Reopen inventory to apply.</text></string>
+    <string id="ui_mcm_inventory_tetris_selection_scroll"><text>Selection scroll speed</text></string>
+    <string id="ui_mcm_inventory_tetris_selection_scroll_desc"><text>How many rows per second the inventory scrolls when you hold a selection rectangle or group near the top or bottom of the player panel. Set to 0 to turn off edge scrolling.</text></string>
+    <string id="ui_mcm_inventory_tetris_selection_delay"><text>Selection scroll delay (ms)</text></string>
+    <string id="ui_mcm_inventory_tetris_selection_delay_desc"><text>How long to hold the pointer at the edge before scrolling starts. Increase this if you often place groups in the first or last visible row.</text></string>
+    <string id="ui_mcm_inventory_tetris_key_select"><text>Inventory Tetris - Select items</text></string>
+    <string id="ui_mcm_inventory_tetris_key_select_desc"><text>Hold this key and drag to start a selection on an item, or hold it and click to add or remove a stack. Clearing the key keeps selection from empty cells available.</text></string>
     <string id="ui_mcm_inventory_tetris_shortcut_button"><text>Show shortcut button</text></string>
     <string id="ui_mcm_inventory_tetris_shortcut_button_desc"><text>Adds a ? button beside Tactical Rig. Click it in inventory or while looting to see your active shortcuts.</text></string>
     <string id="ui_mcm_inventory_tetris_shortcut_hints"><text>Show shortcut hints</text></string>
