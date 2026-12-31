@@ -1,0 +1,98 @@
+-- X-Ray keeps specific characters across in-process loads, but recreates
+-- Lua. The new VM may never see the initialization event for a cached NPC.
+-- Keep both sources local to this VM. A save cannot grant unlimited funds.
+local live={}
+local configured,aliases
+
+function start()
+    if rawget(_G,"CSpecificCharacterInit") then
+        RegisterScriptCallback("on_specific_character_init",function(id,data)
+            local flag=data and data.money_infinitive
+            if id and flag~=nil then live[id]=flag==true or flag==1 or flag=="1" end
+        end)
+    end
+end
+
+-- Read the winning file through the engine VFS (including packed XML).
+-- Older exes can still read loose MO2 overrides. Do not replay DXML
+-- callbacks: they may change unrelated character or inventory state.
+local function read_xml(path)
+    local file=getFS():update_path("$game_config$",path)
+    if r_file_as_string then return r_file_as_string(file) end
+    local f=io and io.open and io.open(file,"rb")
+    if not f then return end
+    local ok,text=pcall(f.read,f,"*a")
+    f:close()
+    if ok then return text end
+end
+
+-- CSpecificCharacter::load_shared reads money at index zero. Some GAMMA
+-- mechanics have two money elements with opposite flags.
+local function first(node,name)
+    for _,child in ipairs(node.el) do
+        if child.name==name then return child end
+    end
+end
+
+local function parse(path,tag)
+    local text=read_xml(path)
+    if not text then return end
+    local root=slaxml.SLAXML():dom(text:gsub("^\239\187\191",""),{stripWhitespace=true}).root
+    if not root or root.name~="xml" then return end
+    local entries={}
+    for _,node in ipairs(root.el) do
+        local id=node.attr.id
+        if id and node.name==tag then
+            local value
+            if tag=="character" then
+                local link=first(node,"specific_character")
+                if link==nil then value=id
+                elseif #link.kids==1 and link.kids[1].type=="text" then
+                    value=link.kids[1].value
+                end
+            else
+                local money=first(node,"money")
+                if money and money.attr.infinitive=="1" then value=true end
+            end
+            -- Missing flags, duplicate IDs and invalid links cannot authorize
+            -- an unchanged balance, even if a different entry says unlimited.
+            entries[id]=entries[id]==nil and value or false
+        end
+    end
+    return entries
+end
+
+local function index(key,tag)
+    local entries,seen={},{}
+    local files=SYS_GetParam(0,"profiles",key,"") or ""
+    for name in files:gmatch("[^,%s]+") do
+        if name:match("^[%w_%-]+$") and not seen[name] then
+            seen[name]=true
+            local ok,rows=pcall(parse,"gameplay\\"..name..".xml",tag)
+            if ok and rows then
+                for id,value in pairs(rows) do entries[id]=entries[id]==nil and value or false end
+            else
+                inventory_tetris_access.notice("Unreadable trader definitions in "..name)
+            end
+        end
+    end
+    return entries
+end
+
+local function lookup(profile)
+    if live[profile]~=nil then return live[profile],"callback" end
+    aliases=aliases or index("files","character")
+    local id=aliases[profile]
+    if id==false then return nil,"ambiguous" end
+    id=id or profile
+    if live[id]~=nil then return live[id],"callback" end
+    configured=configured or index("specific_characters_files","specific_character")
+    return configured[id],"xml"
+end
+
+function policy(profile)
+    if type(profile)~="string" or profile=="" then return nil,"unknown" end
+    local ok,flag,source=pcall(lookup,profile)
+    if ok then return flag,source end
+    return nil,"unavailable"
+end

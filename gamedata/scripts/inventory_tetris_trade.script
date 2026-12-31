@@ -4,6 +4,7 @@ local store,tx=inventory_tetris_storage,inventory_tetris_transfer
 local boxes,bag=inventory_tetris_containers,inventory_tetris_inventory
 local access,gear=inventory_tetris_access,inventory_tetris_equipment
 local draft,checking,dispatching,places,bind
+local bolts=inventory_tetris_bolts
 local trade_sound
 local changed="Offer changed. Check the items again."
 
@@ -146,6 +147,19 @@ local function mounts_match(path,selling,cache)
     return true
 end
 
+local function identity(p)
+    if not p.ref then return true end -- packed draft before admission
+    if p.ref.kind=="throwable" then return not p.path and bolts.matches(p.ref) end
+    return store.public_matches(p.ref)
+end
+
+local function delivered(id,p,list,owner,previous)
+    if p.ref and p.ref.kind=="throwable" then
+        return bolts.delivered(p.ref,list,owner,previous)
+    end
+    return tx.delivered({[id]=p},list,owner,previous)
+end
+
 local function verify(gui,items)
     local ruck,stable=bag.snapshot()
     if not stable or tx.busy() or not access.active() or inventory_tetris_distribution.pending() then return end
@@ -153,7 +167,7 @@ local function verify(gui,items)
     for id,p in pairs(items) do
         local owner,list=db.actor,ruck
         if not allowed(id,p.sec) or gui.CC.actor_trade_bag.indx_id[id]
-            or p.ref and not store.public_matches(p.ref) then return end
+            or not identity(p) then return end
         if p.path then
             if store.guarded_path(p.path,"sell") or not mounts_match(p.path,true,mounts) then return end
             for i,link in ipairs(p.path) do
@@ -172,7 +186,7 @@ local function verify(gui,items)
                 or node.r.awaiting and node.r.awaiting[id] or node.r.arrivals and node.r.arrivals[id] then return end
             owner,list=node.box,node.items
         end
-        if not tx.delivered({[id]=p},list,owner) or (p.path and not store.storable(list[id]))
+        if not delivered(id,p,list,owner) or (p.path and not store.storable(list[id]))
             or not rawequal(list[id],level.object_by_id(id)) then return end
         owners[id]=owner
     end
@@ -323,7 +337,7 @@ local function commit(gui)
         d={trader=trader,offer=gui.CC.actor_trade,items={},paths={}}
     end
     if not d or not d.offer or not npc or not matches(gui,d) or tx.busy() then return false end
-    local cc,items=d.offer,{}
+    local cc,items,throwables=d.offer,{},nil
     if cc.sorter or cc.deferred or gui.item_in_hold then return false end
     for id,p in pairs(d.items) do items[id]=p end
     for id in pairs(cc.indx_id) do
@@ -331,7 +345,13 @@ local function commit(gui)
         if not obj then return false end
         if not items[id] then
             local sec=obj:section()
-            local ref=store.public_ref({id=id,sec=sec,kind="sale"})
+            local ref
+            if bolts.throwable(sec) then
+                ref=bolts.capture(obj)
+                throwables=true
+            elseif not (IsBolt and IsBolt(obj)) then
+                ref=store.public_ref({id=id,sec=sec,kind="sale"})
+            end
             if not ref then return false end
             local hint=places()[id]
             items[id]={sec=sec,ref=ref,hint=hint and hint.sec==sec and hint or nil}
@@ -353,7 +373,7 @@ local function commit(gui)
     end
     -- Record each request BEFORE dispatch. An exception is ambiguous,
     -- so observe that ID even if the host handler did not return.
-    local j={items=items,paths=d.paths,trader=d.trader,price=price,phase="sending"}
+    local j={items=items,paths=d.paths,trader=d.trader,price=price,phase="sending",bolts=throwables}
     j.terms=inventory_tetris_persistence.sale_terms(j)
     store.add_sale(j)
     draft=nil
@@ -362,8 +382,8 @@ local function commit(gui)
         for id,p in pairs(items) do
             local obj=level.object_by_id(id)
             local owner=owners[id]
-            if not matches(gui,d) or not store.public_matches(p.ref) or not cc.indx_id[id]
-                or not tx.delivered({[id]=p},{[id]=obj},owner) then return false end
+            if not matches(gui,d) or not identity(p) or not cc.indx_id[id]
+                or not delivered(id,p,{[id]=obj},owner) then return false end
             if not dispatch(gui,owner,npc,obj,p) then return false end
         end
         return true
@@ -381,14 +401,12 @@ function sell(gui)
     if not guarded(commit,gui) then access.notice(changed); return false end
 end
 
--- Only an explicit unlimited flag from character initialization allows
--- an unchanged trader balance. Unknown and finite profiles need a debit.
-local unlimited_profiles={}
+-- Finite and unknown traders must show an exact debit.
 local function unlimited_funds(npc)
     local profile=npc.profile_name and npc:profile_name()
-    local flag=unlimited_profiles[profile]
+    local flag,source=inventory_tetris_traders.policy(profile)
     local policy=flag==nil and "unknown" or flag and "unlimited" or "finite"
-    access.notice("Trade profile "..tostring(profile).." funds="..policy)
+    access.notice("Trade profile "..tostring(profile).." funds="..policy.." source="..source)
     return flag==true
 end
 
@@ -409,7 +427,7 @@ local function pay(j,npc)
     end
     m.after_actor,m.after_trader=actor:money(),npc:money()
     if accepted and m.after_actor==m.actor+price and m.after_trader==balance then return true end
-    printf("[Inventory Tetris] Sale payment unconfirmed, trader #%d, price %d, actor %d -> %d, trader %d -> %d",
+    printf("[Inventory Tetris] Sale payment unconfirmed, trader #%s, price %s, actor %s -> %s, trader %s -> %s",
         j.trader.id,price,m.actor,m.after_actor,m.trader,m.after_trader)
     if m.after_actor==m.actor then
         if m.after_trader==m.trader-price then
@@ -431,17 +449,23 @@ local function settle(j)
     if j.phase=="sending" or not npc:alive() or npc:money()<j.price then j.phase="returning" end
     local returning=j.phase=="returning"
     local home=returning and bag.receipts(ruck,j.items) or ruck
+    -- An equipped bolt can disappear from the ruck without leaving
+    -- the actor. Require absence from the complete inventory as well.
+    local carried={}
+    if j.bolts then
+        db.actor:iterate_inventory(function(_,obj) carried[obj:id()]=true end,db.actor)
+    end
     for id,p in pairs(j.items) do
-        if not store.public_matches(p.ref) then return end
+        if not identity(p) then return end
         local owner,list=db.actor,home
         if p.path then
             local node=boxes.mount_path(p.path,ruck,true,true,nodes)
             if not node or not mounts_match(p.path,false,mounts) then return end
             owner,list=node.box,node.items
         end
-        local batch={[id]=p}
         local parent=stock[id] and stock[id]:parent()
-        local arrived=parent and parent:id()==npc:id() and tx.delivered(batch,stock,npc,list)
+        local arrived=parent and parent:id()==npc:id() and not carried[id]
+            and delivered(id,p,stock,npc,list)
         local r=p.path and store.record(p.path[#p.path].id)
         if arrived and r and not p.received then
             store.expect(r,nil,id,p,j.trader)
@@ -455,7 +479,7 @@ local function settle(j)
                     p.sent,p.back=true,true
                     npc:transfer_item(stock[id],owner)
                 end
-            elseif not tx.delivered(batch,list,owner,stock) then complete=false end
+            elseif not delivered(id,p,list,owner,stock) then complete=false end
         elseif not arrived then complete=false end
     end
     if dirty or complete then store.refresh(true) end
@@ -473,7 +497,9 @@ local function settle(j)
         bind()
     else
         if not inventory_tetris_persistence.authorized(j) then j.hold="incomplete sale journal"; return end
-        if not pay(j,npc) then return end
+        if j.bolts then
+            if not bolts.payment(j,pay,npc) then return end
+        elseif not pay(j,npc) then return end
     end
     store.finish_sale(j)
     local gui=ui_inventory.GUI
@@ -496,9 +522,14 @@ local function due(j,poll,now)
     if now<poll.probe then return false end
     poll.probe=now+100
     local changed=false
-    for id in pairs(j.items) do
+    for id,p in pairs(j.items) do
         local se=alife_object(id)
         local parent=se and se.parent_id or false
+        if p.ref.kind=="throwable" then
+            local obj=level.object_by_id(id)
+            local owner=obj and obj:parent()
+            parent=owner and owner:id() or false
+        end
         if poll.parents[id]~=parent then changed=true; poll.parents[id]=parent end
     end
     if changed then poll.interval=100 end
@@ -573,12 +604,7 @@ end
 
 function start(get,rebind)
     places,bind=get,rebind
-    if rawget(_G,"CSpecificCharacterInit") then
-        RegisterScriptCallback("on_specific_character_init",function(id,data)
-            local flag=data and data.money_infinitive
-            if id and flag~=nil then unlimited_profiles[id]=flag==true or flag==1 or flag=="1" end
-        end)
-    end
+    inventory_tetris_traders.start()
     tx.register("trade",{service={pending=function() return dispatching==true end,update=update,resume=resume}})
     RegisterScriptCallback("load_state",function() draft,dispatching,checking=nil,nil,nil; resume() end)
     RegisterScriptCallback("server_entity_on_unregister",function(se)

@@ -30,13 +30,14 @@ end
 
 function save(data,job,hold)
     if reason then data.inventory_tetris_storage=unreadable return end
-    if state.serial==0 and not job and not hold then data.inventory_tetris_storage=nil return end
+    if state.serial==0 and not job and not hold and not state.sales then data.inventory_tetris_storage=nil return end
     data.inventory_tetris_storage=copy(state)
     data.inventory_tetris_storage.job=copy(job)
     data.inventory_tetris_storage.hold=hold or nil
-    if state.sales then
+    if state.sales then inventory_tetris_bolts.project(data.inventory_tetris_storage,state.sales) end
+    if data.inventory_tetris_storage.sales then
         data.inventory_tetris_storage.version=7
-        data.inventory_tetris_storage.sale_count=#state.sales
+        data.inventory_tetris_storage.sale_count=#data.inventory_tetris_storage.sales
     elseif job and job.kind=="cargo" then
         data.inventory_tetris_storage.version=job.context.public and 5 or job.context.from_path and 4 or 3
     end

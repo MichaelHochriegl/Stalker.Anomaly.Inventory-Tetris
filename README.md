@@ -54,7 +54,7 @@ Release the key and drag any gold-highlighted stack. Tap **R** to turn the group
 - **Quick transfers** use the existing bindings. **Alt + left-click** a selected stack to send the group to the focused window, or from that window to your backpack. **Shift + left-click** moves a backpack group to your rig and other groups to your backpack. Quick transfers find space for each stack. An explicit selection always moves whole stacks, even if a single-item shortcut would take just one.
 - **Locked items** and containers with locked contents stay put by default. Group moves never swap items, top up other stacks or leave part of a selected stack behind. Selection is unavailable during overflow review and in filtered tabs, trade and repair.
 
-If a transfer is interrupted, give the game time to return the items. A delayed handover can keep storage busy until the original owner is available again. Keep a separate save before upgrading. Existing Inventory Tetris saves from dev.024 can continue. Let group transfers finish before switching back to an older build.
+If a transfer is interrupted, give the game time to return the items. A delayed handover can keep storage busy until the original owner is available again.
 
 Change **Select items** under **MCM → Inventory Tetris → Key bindings**, or turn off **Multi-selection** under **Menus & controls**. Under **Field kit**, adjust **Selection scroll speed** and **Selection scroll delay**. Speed 0 turns off edge scrolling. Apply and reopen inventory.
 
