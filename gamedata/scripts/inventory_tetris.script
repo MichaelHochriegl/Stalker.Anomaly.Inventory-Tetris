@@ -1,9 +1,10 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.022"
+local VERSION="1.0.0-dev.025"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
 local shortcuts=inventory_tetris_shortcuts
+local selection=inventory_tetris_selection
 local places={}
 local columns,rig_rows
 local registered,keys_installed
@@ -120,6 +121,8 @@ local function abort_drag(cc,s)
 end
 
 local function reset(cc,s,resize)
+    selection.clear(s)
+    s.select_down=nil
     s.route_refresh=nil
     if s.help_dialog then s.help_dialog:close() end
     if s.help_press then
@@ -391,6 +394,7 @@ local function update_size(cc,s)
 end
 
 local function rebuild(cc,s,repack)
+    if s.selection then selection.clear(s) end
     local ratio=utils_xml.screen_ratio()
     assert(ratio and ratio>0 and cc.grid_size>0,"invalid grid scale")
     s.ratio=ratio
@@ -969,6 +973,7 @@ local function attach(cc)
         if not s.live then return update(self,...) end
         local pending=self.sorter or self.deferred
         safe(self,s,service)
+        if s.live and s.selection then safe(self,s,selection.update) end
         if s.live then safe(self,s,inventory_tetris_loot.resume_drop) end
         if s.syncing or inventory.initializing(self.owner) then
             inventory_tetris_tooltip.hide(s)
@@ -977,12 +982,14 @@ local function attach(cc)
         end
         local info,no_info,hide=...
         s.scanning,s.hit_cell,s.missed_hit=not hide,nil,nil
-        local result=update(self,...)
+        local result
+        if s.select_drag then result=update(self,info,true,hide,select(4,...))
+        else result=update(self,...) end
         local ci=s.missed_hit
         s.scanning,s.hit_cell,s.missed_hit=false,nil,nil
         if ci and s.board and self.hover.idx==ci.indx and not result then
             if info then
-                if no_info or (self.hold.ico and self.hold.ico:IsShown()) then
+                if no_info or s.select_drag or (self.hold.ico and self.hold.ico:IsShown()) then
                     info:Update()
                 elseif not self.disable_info and ci.ID and ci:IsShown() then
                     info:Update(level.object_by_id(ci.ID),ci.section,ci.flags)
@@ -1009,7 +1016,7 @@ local function attach(cc)
         if s.live and s.window then safe(self,s,browser.update,abort_drag) end
         if s.live then
             local native=not result and not self.disable_info and info
-            if inventory_tetris_tooltip.update(self,s,hide or no_info,native) then result=true end
+            if inventory_tetris_tooltip.update(self,s,hide or no_info or s.select_drag~=nil,native) then result=true end
         end
         return result
     end
@@ -1117,6 +1124,10 @@ local function rotation_event(key,event)
     local gui=ui_inventory and ui_inventory.GUI
     local cc=player(gui)
     local s=cc and cc.inventory_tetris_state
+    if s and s.live and s.select_drag then
+        safe(cc,s,selection.rotate,event)
+        return true
+    end
     if not (s and s.live and s.board and (s.drag or s.loot or s.r_down or (s.take and s.take.item) or (s.window and s.window.drag))) then return false end
     local ok,handled=safe(cc,s,shortcut,key,event)
     return ok and handled
@@ -1130,6 +1141,27 @@ end
 
 function release_rotation()
     rotation_event(DIK_keys.DIK_R,ui_events.WINDOW_KEY_RELEASED)
+end
+
+local function apply_positions(cc,s,plan,manual)
+    if manual then
+        for _,m in ipairs(plan.moves) do
+            for _,id in ipairs(m.item.ids) do inventory_tetris_pickups.forget(id) end
+        end
+    end
+    inventory_tetris_sort.apply(plan)
+    places=inventory_tetris_layout.positions(s.board)
+    inventory_tetris_access.bind(places,columns,rig_rows)
+    s.painting=true
+    for _,m in ipairs(plan.moves) do
+        if m.refresh_mag then
+            inventory_tetris_view.restore_cell(s,m.item.ci,false)
+            m.item.ci:Update(level.object_by_id(m.item.ids[1]))
+        end
+        if m.item.ci then inventory_tetris_view.draw_item(s,m.item) end
+    end
+    s.painting=false
+    update_size(cc,s)
 end
 
 local function sort_grid(cc,s,w,where,cfg)
@@ -1153,17 +1185,7 @@ local function sort_grid(cc,s,w,where,cfg)
     local plan=inventory_tetris_sort.plan(s.board,where,cfg,category,target and target.sec,
         inventory_tetris_containers.sort_fixed,function(it) return inventory_tetris_cases.rounds(it,items) end)
     if not plan then return end
-    if #plan.moves>0 then
-        inventory_tetris_sort.apply(plan)
-        places=inventory_tetris_layout.positions(s.board)
-        inventory_tetris_access.bind(places,columns,rig_rows)
-        s.painting=true
-        for _,m in ipairs(plan.moves) do
-            if m.item.ci then inventory_tetris_view.draw_item(s,m.item) end
-        end
-        s.painting=false
-        update_size(cc,s)
-    end
+    if #plan.moves>0 then apply_positions(cc,s,plan,false) end
     return #plan.moves
 end
 
@@ -1246,7 +1268,14 @@ local function keys()
     class.OnKeyboard=function(self,key,event,...)
         local cc=player(self)
         local s=cc and cc.inventory_tetris_state
-        if s and (s.label_editor or s.command_dialog or s.help_dialog) then return true end
+        if s and s.select_escape and key==DIK_keys.DIK_ESCAPE then
+            if event==ui_events.WINDOW_KEY_RELEASED then s.select_escape=nil end
+            return true
+        end
+        if s and (s.label_editor or s.command_dialog or s.help_dialog) then
+            s.select_down=nil
+            return true
+        end
         if s and s.live then
             if event==ui_events.WINDOW_KEY_PRESSED then inventory_tetris_loot.cancel_wait() end
             shortcuts.modifier(s,key,event)
@@ -1265,8 +1294,13 @@ local function keys()
             if event==ui_events.WINDOW_KEY_RELEASED then s.cancelled_key=nil return true end
             if event==ui_events.WINDOW_KEY_PRESSED then s.cancelled_key=nil end
         end
+        if s and s.live and s.controls.multi_select and (s.selection or key==s.controls.key_select
+            or (key==DIK_keys.MOUSE_1 and event==ui_events.WINDOW_KEY_PRESSED)) then
+            local ok,handled=safe(cc,s,selection.key,key,event,apply_positions)
+            if not ok or handled then return true end
+        end
         if s and s.live and key==DIK_keys.MOUSE_1 and help_click(cc,s,event) then return true end
-        if s and s.live and s.controls and s.controls.keys[key] and inventory_tetris_actions.key(cc,s,key,event) then return true end
+        if s and s.live and s.controls and s.controls.keys[key] and key~=s.controls.key_select and inventory_tetris_actions.key(cc,s,key,event) then return true end
         if s and s.live and key==DIK_keys.DIK_D then
             if event==ui_events.WINDOW_KEY_RELEASED then
                 if s.audit_down then s.audit_down=nil; return true end
@@ -1396,6 +1430,7 @@ local function show(name)
         s.controls=inventory_tetris_controls.snapshot(rawget(_G,"ui_mcm"))
         browser.attach(gui)
         s.options,s.live,s.dirty,s.r_down=options,true,true,false
+        s.select_down,s.select_escape=nil,nil
         s.modifiers,s.quick_press={},nil
         s.sort_press,s.sort_down=nil,nil
         s.tooltip_failed,s.native_hover_failed=nil,nil
@@ -1494,7 +1529,10 @@ function on_game_start()
         end
         local cc=player(ui_inventory and ui_inventory.GUI)
         local s=cc and cc.inventory_tetris_state
-        if s and se then inventory_tetris_actions.expire(s,se.id) end
+        if s and se then
+            inventory_tetris_actions.expire(s,se.id)
+            if s.selection then selection.expire(s,se.id) end
+        end
         if s and s.take and se and (s.take.id==se.id or (s.take.source and s.take.source.id==se.id)) then
             inventory_tetris_slots.cancel(s)
             s.cancelled_key=DIK_keys.MOUSE_1

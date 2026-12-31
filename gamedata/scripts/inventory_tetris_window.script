@@ -611,6 +611,28 @@ local function cell(w,p)
     return x,y,row and row[x]
 end
 
+-- Only a grid participates. Headers, margins, file lists and pickers still
+-- mask the player pane and retain their original mouse handling.
+function selection_cell(s)
+    local p=GetCursorPosition()
+    local w=hit(s,p)
+    if not w then return end
+    local b=w.board
+    if not b or w.files or w.list or w.pick or w.view.board~=b or #b.excess>0
+        or w.view.trade or (b.policy and b.policy.legacy) then return w end
+    local pane={left=w.left,top=w.top,dx=w.dx,dy=w.dy,ratio=w.ratio,grid=b,
+        pad=b.map and math.min(theme.field().compartment_gap*.5,w.dy*.08) or 0}
+    return w,inventory_tetris_geometry.at(pane,p.x-w.x,p.y-w.y)
+end
+
+function select_window(s,w)
+    focus(s,w,theme.windows_config().focus_on_click)
+end
+
+function repaint_selection(s,w)
+    paint(w,s)
+end
+
 -- A window always masks the panels behind it, including its blank cells.
 function tooltip_hit(s)
     local p=GetCursorPosition()
@@ -736,6 +758,10 @@ local function panel_hit(gui,preview)
         if h.bg and h.bg:IsShown() and h.bg:IsCursorOverWindow() then return end
     end
     return false
+end
+
+function selection_panel(gui,preview)
+    if gui.mode=="loot" then return panel_hit(gui,preview) end
 end
 
 -- Resolve the topmost window before any underlying player or loot cell.
@@ -1209,12 +1235,13 @@ function update(cc,s,abort_drag)
     elseif s.window.view.trade or (gui.mode~="inventory" and gui.mode~="loot") then close(s) return end
     local snapshot={}
     local moving=s.window.drag
-    local hovered=(s.drag or s.loot or s.take or moving) and hit(s,GetCursorPosition())
+    local hovered=(s.drag or s.loot or s.take or moving or s.select_drag) and hit(s,GetCursorPosition())
     for i=#s.windows,1,-1 do
         local w=s.windows[i]
         if not containers.read(w.view,snapshot) then
             -- A vanished destination must not expose another window or
             -- a native player slot to the pending release.
+            if s.selection and (s.selection.window==w or w==hovered) then inventory_tetris_selection.clear(s) end
             if w==hovered then
                 if moving then moving.stale=true end
                 if s.take then s.take=nil; if s.drag_icon then s.drag_icon:Show(false) end end
@@ -1224,6 +1251,7 @@ function update(cc,s,abort_drag)
             dismiss(s,w)
         elseif not w.hint or w.view.board~=w.board or (s.ratio and s.ratio~=w.ratio)
             or (not (moving or s.take or s.drag or s.loot) and s.panes and s.panes[false].dy~=w.source_pitch) then
+            if s.selection and s.selection.window==w then inventory_tetris_selection.clear(s) end
             paint(w,s)
         end
     end

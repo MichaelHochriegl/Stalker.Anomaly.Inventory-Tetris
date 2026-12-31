@@ -45,6 +45,9 @@ return function(t)
     assert(rows["Previous window / page"]=="PgUp" and rows["Next window / page"]=="PgDn")
     assert(rows["Rig / backpack transfer"]=="Shift+LMB" and rows["Transfer via focused window"]=="Alt+LMB")
     assert(rows["Move fullest ammo packet"]=="Shift+drag")
+    assert(rows["Start selection on item"]=="[+drag" and rows["Toggle stack in group"]=="[+LMB")
+    assert(rows["Select whole stacks"]=="Drag empty cell")
+    assert(rows["Rotate stack or group"]=="R" and rows["Move group / Esc cancels"]=="Drag selection")
     assert(rows["Sort hovered grid"]=="Alt+Backspace" and rows["Repack backpack"]=="Ctrl+Backspace")
     assert(rows["Lock or unlock stack"]=="Ctrl+Alt+LMB" and rows["Edit container label"]=="Alt+RMB")
     d:OnKeyboard(210,1);d:OnKeyboard(210,2)
@@ -56,7 +59,7 @@ return function(t)
     for k,v in pairs(cfg) do old[k]=v end
     for id,v in pairs({shortcut_hints=false,key_actions=87,key_open=199,
         key_previous=207,key_next=-1,key_send=31,key_route=33,key_close=46,key_label=38,
-        key_lock=38,key_sort=19,menu_navigation=false,window_actions=false,
+        key_lock=38,key_sort=19,key_select=199,menu_navigation=false,window_actions=false,
         label_shortcut=false}) do
         local page=id:match("^key_") and "keys" or id=="label_shortcut" and "items" or "menus"
         cfg["inventory_tetris/"..page.."/"..id]=v
@@ -71,6 +74,7 @@ return function(t)
     local reused,custom=show()
     assert(d==reused and E.inventory_tetris_controls.hint(s.controls,"actions")=="")
     assert(custom["Show item actions"]=="Custom F11" and custom["Open container / confirm"]=="Home")
+    assert(not custom["Toggle stack in group"] and custom["Select whole stacks"]=="Drag empty cell")
     assert(custom["Previous window"]=="End" and not custom["Next window"] and not custom["Next window / page"])
     assert(custom["Choose destination"]=="S" and custom["Cycle loot assignment"]=="F")
     assert(custom["Close all containers"]=="C" and custom["Edit container label"]=="L")

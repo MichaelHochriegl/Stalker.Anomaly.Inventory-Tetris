@@ -596,6 +596,47 @@ function sort_view(view,expected,cfg)
     return sort_board(node,view.path[#view.path],expected,cfg)
 end
 
+-- A group in a window can only rearrange that same verified locker. Keep a
+-- read-only snapshot of the path, mounts and hints, never a saved UI handle.
+function selection(view,board,actor_items,before,target)
+    if not board or view.board~=board or view.trade or #board.excess>0
+        or (board.policy and (board.policy.files or board.policy.legacy))
+        or (not target and not remote.rearrange(view.path)) or store.guarded_path(view.path,"bulk") then return end
+    local node=current(view,actor_items,true)
+    if not node or (not target and not node.r) or (node.r and not store.consistent(node.r.box,node.r.items)) then return end
+    local leaf=view.path[#view.path]
+    if leaf.kind=="rig" then
+        local refs=inventory_tetris_pouches.mounts(node.r and node.r.items)
+        if not refs or profile(leaf,refs)~=board.profile then return end
+    end
+    local stamp={path={},items={}}
+    if before and #before.path~=#view.path then return end
+    for i,link in ipairs(view.path) do
+        local obj=level.object_by_id(link.id)
+        local old=before and before.path[i]
+        if not obj or (old and (old.key~=link.key or old.box~=link.box or not rawequal(old.obj,obj))) then return end
+        stamp.path[i]={obj=obj,key=link.key,box=link.box}
+    end
+    for id,obj in pairs(node.items) do
+        local p=node.r.items[id]
+        local parent,se=obj:parent(),alife_object(id)
+        if not p or obj:section()~=p.sec or not parent or parent:id()~=node.r.box
+            or not se or se.parent_id~=node.r.box or se:section_name()~=p.sec then return end
+        local old=before and before.items[id]
+        if before and (not old or not rawequal(old.obj,obj) or p.x~=old.x or p.y~=old.y
+            or p.rotated~=old.rotated or p.mount~=old.mount or p.mount_key~=old.mount_key) then return end
+        stamp.items[id]={obj=obj,x=p.x,y=p.y,rotated=p.rotated,mount=p.mount,mount_key=p.mount_key}
+    end
+    return node.items,stamp,node
+end
+
+function move_group(node,board,plan)
+    if plan.grid~=board or plan.source~=board then return end
+    inventory_tetris_sort.apply(plan)
+    persist(node,board)
+    return true
+end
+
 -- A closed shell has no view. Resolve it from the caller's verified
 -- player root or open parent and update only its existing placement hints.
 function sort_closed(parent,id,sec,cfg)
@@ -757,7 +798,8 @@ local function queue(s,node,board,deposit,batch,ctx,source,original)
     -- actor-to-stash check would charge the contents a second time.
     local from=(ctx.public or not deposit) and ctx.path or ctx.from_path
     local to=ctx.stash and {{source=ctx.stash}} or deposit and not ctx.public and ctx.path
-    local ok,why=remote.permit(from,to,batch)
+    local ok,why=true
+    if not ctx.group then ok,why=remote.permit(from,to,batch) end
     if not ok then return false,why end
     -- A permission callback may close the menu or change partners.
     for _,path in ipairs({ctx.path,ctx.from_path}) do
@@ -1331,6 +1373,92 @@ function unpack_loot(cc,s,w,d,commit)
     return queue(s,node,b,false,batch,ctx)
 end
 
+-- One request owns every selected ID. Permission hooks can change an
+-- inventory, so verify both endpoints again after the last callback.
+function transfer_group(cc,s,q,plan,objects,src,recheck)
+    local bulk=inventory_tetris_bulk
+    local gui,w=cc.owner,plan.window
+    local from,to=q.view and q.view.path,w and w.view.path
+    local public=plan.public
+    local g=bulk.snapshot(q,plan)
+    if not g or not next(g.ids) then return end
+    g.hip_key=s.hip_key
+    local ids=g.ids
+    local same=q.loose and to and to[1].source or public and from and from[1].source
+    local stash=public and not same and public or nil
+    local target=to or (stash and {{source=stash}})
+    if same and not bulk.matches(gui,same) then return end
+    if stash and not remote.stash_open(stash) then return end
+    if q.loose then
+        local cfg=same and inventory_tetris_profiles.same_source_config() or inventory_tetris_profiles.loot_config()
+        if not cfg.enabled or (not same and not inventory_tetris_distribution.source(gui,cfg))
+            or (to and (not cfg.open_containers or (#to>1 and not cfg.nested_containers)
+            or (cfg.targets and not cfg.targets[to[#to].kind]))) or (plan.turned and not cfg.allow_rotation) then return end
+    end
+    local board=w and w.board or not public and s.board
+    local function admitted()
+        if not bulk.check(g,objects,board,w and w.view.weight or 0,from,to) then return end
+        if to and not outer_limits(to,ids,objects,from) then return end
+        if same or (from and stash) then return remote.local_check(to or from,to~=nil,ids,objects,stash) end
+        return remote.check(from or (q.loose and {{source=q.loose}}),target,ids,objects)
+    end
+    if not admitted() then return end
+    local batch,player={},{}
+    for _,m in ipairs(plan.moves) do
+        local it=m.item
+        for _,id in ipairs(it.ids) do
+            if not from and gui.Cond_NotQuest and not gui:Cond_NotQuest(objects[id],q.loose and "npc_bag" or "actor_bag") then return end
+            if not from and not q.loose then player[id]=placement(it,it.x,it.y,it.rotated,q.where)
+            elseif not to and not public then player[id]=placement(it,m.x,m.y,m.rotated,plan.to) end
+            if to then
+                local rig=to[#to].kind=="rig"
+                batch[id]=placement(it,m.x,m.y,m.rotated,rig)
+                if it.mag and rig then batch[id].ready=true end
+            else batch[id]=player[id] or src.r.items[id] end
+        end
+    end
+    local origin=from or (q.loose and {{source=q.loose}})
+    if same then origin,target=to or from,nil end
+    if not remote.permit(origin,target,batch) then return end
+    local actor,stable=bag.snapshot()
+    if not stable or not recheck() or not admitted() or (public and not bulk.matches(gui,public)) then return end
+    local dest
+    if w then
+        if w.board~=board or w.list or w.pick or w.view.path~=to then return end
+        local _,_,node=selection(w.view,board,actor,plan.stamp,true)
+        if not node then return end
+        dest=node
+    end
+    local node=dest or src
+    local ctx=context(s,to or from,node or {items={}},actor)
+    ctx.group,ctx.player=g,player
+    if same or (from and stash) then
+        ctx.public,ctx.stash=true,stash
+    elseif q.loose or stash then
+        ctx.native=store.public_ref(q.loose or stash)
+        ctx.put=stash~=nil
+        if not ctx.native or not gui.Action_Move then return end
+        if to then
+            for id,p in pairs(batch) do ctx.actor[id]=p.sec end
+        end
+    end
+    for _,id in ipairs(ids) do
+        inventory_tetris_pickups.forget(id)
+        inventory_tetris_loot.forget(id)
+    end
+    if not node then return tx.loose(ctx,batch) end
+    local original
+    if src then
+        persist(src,q.source)
+        original={}
+        for _,id in ipairs(ids) do original[id]=src.r.items[id] end
+        if dest then
+            ctx.from_path,ctx.from_expected=copy_path(from),members(src.items)
+        else batch=original end
+    end
+    return queue(s,node,board or q.source,dest~=nil,batch,ctx,dest and src,original)
+end
+
 local function validate(j,items,node,src,loose)
     local ctx=j.context
     local link=ctx.path[#ctx.path]
@@ -1356,8 +1484,9 @@ local function validate(j,items,node,src,loose)
             assert(remote.local_check(ctx.path,j.old~=nil,ids,j.old and cargo or node.items,ctx.stash))
             for _,id in ipairs(ids) do
                 local child=store.record(id)
-                assert(not items[id] and (child and child.key)==ctx.binding.key
-                    and (child and child.box)==ctx.binding.box,"local cargo changed")
+                local binding=ctx.group and ctx.group.keys[id] or ctx.binding
+                assert(not items[id] and (child and child.key)==binding.key
+                    and (child and child.box)==binding.box,"local cargo changed")
             end
         else
             assert(remote.check(not j.old and ctx.path or ctx.from_path,j.old and ctx.path,ids,j.old and cargo or node.items))
@@ -1374,7 +1503,15 @@ local function validate(j,items,node,src,loose)
             assert(ok,reason)
         end
     end
-    if j.new and not src and not ctx.public and ctx.hip_key then
+    if ctx.group then
+        local b=j.old and board_for(node,link)
+        local from=not j.old and ctx.path or ctx.from_path
+        assert(inventory_tetris_bulk.check(ctx.group,j.old and cargo or node.items,b,node.r.weight,
+            from,j.old and ctx.path),"group admission changed")
+        if ctx.native then
+            for id in pairs(j.outgoing) do assert(bag.loose(items[id]),"pickup became equipped") end
+        end
+    elseif j.new and not src and not ctx.public and ctx.hip_key then
         local ids,first={}
         for id,p in pairs(ctx.player) do
             if p.hip then ids[#ids+1]=id;first=p end
@@ -1406,7 +1543,7 @@ local function validate(j,items,node,src,loose)
             local child=store.record(id)
             assert((child and child.key)==ctx.loot.key and (child and child.box)==ctx.loot.box,
                 "looted container binding changed")
-        elseif mb and not src and not ctx.public then ctx.player[id].ready=not not mb.is_carried_mag(id) end
+        elseif mb and not src and not ctx.public and not ctx.native then ctx.player[id].ready=not not mb.is_carried_mag(id) end
     end
 end
 
@@ -1423,6 +1560,9 @@ end
 -- Only commit a rig withdrawal after the native binder actually
 -- accepted that ID. A changed loadout must return it to its own locker.
 local function confirm(j,items)
+    if j.context.group then
+        assert(bag.equipment_matches(j.context) and inventory_tetris_bulk.equipment(j.context.group),"equipment changed")
+    end
     for id,p in pairs(j.context.player) do
         local mb=magazine(p.sec)
         if mb then
@@ -1438,7 +1578,7 @@ local function confirm(j,items)
 end
 
 local function undo(j)
-    if not j.new then return end
+    if not j.new and (j.kind~="loose" or j.context.put) then return end
     for id,p in pairs(j.context.player) do
         local mb=magazine(p.sec)
         if mb and mb.is_carried_mag(id) then mb.toggle_carried_mag(id) end
@@ -1448,7 +1588,7 @@ end
 local function restore_actor(j)
     local ctx=j.context
     local saved=places()
-    if ctx.loot then
+    if ctx.loot or (ctx.native and ctx.path) then
         -- A previous stay in the ruck must not grant an incoming ID
         -- a stale rig or pocket position, including after compensation.
         for id in pairs(j.outgoing) do saved[id]=nil end
@@ -1459,7 +1599,7 @@ local function restore_actor(j)
         saved[id]=nil
         if bag.loose(obj) and obj:section()==p.sec and same_gear then
             local mb=magazine(p.sec)
-            if mb and p.rig and (not j.old or p.ready) and not mb.is_carried_mag(id) then
+            if mb and p.rig and (not (j.old or ctx.put) or p.ready) and not mb.is_carried_mag(id) then
                 if not mb.room_in_pouch or mb.room_in_pouch(id) then mb.toggle_carried_mag(id) end
                 if not mb.is_carried_mag(id) then p.rig=false end
             end
@@ -1485,10 +1625,10 @@ end
 
 local function finish(j,outcome)
     local ctx=j.context
-    if ctx.public then
+    if ctx.public or ctx.native then
         local gui=ui_inventory and ui_inventory.GUI
         local panel=gui and gui.CC and gui.CC.npc_bag
-        if panel and gui.npc_id==ctx.public.id and panel.inv_sections then panel.inv_sections.dirty=true end
+        if panel and gui.npc_id==(ctx.public or ctx.native).id and panel.inv_sections then panel.inv_sections.dirty=true end
     end
     if (j.started or ctx.loot) and not ctx.from_path and not ctx.public then restore_actor(j) end
     refresh_path(ctx.path)
@@ -1514,6 +1654,12 @@ end
 
 function start(get,bind)
     places,rebind=get,bind
+    tx.register("loose",{before_store=before_store,undo=undo,confirm=confirm,finish=function(j)
+        restore_actor(j)
+        local gui=ui_inventory and ui_inventory.GUI
+        local panel=gui and gui.CC.npc_bag
+        if panel and panel.inv_sections then panel.inv_sections.dirty=true end
+    end})
     tx.register("cargo",{validate=validate,before_store=before_store,confirm=confirm,undo=undo,finish=finish,
         resolve=function(j,items,wake)
             local ctx=j.context

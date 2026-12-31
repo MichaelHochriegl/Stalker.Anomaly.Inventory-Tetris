@@ -654,6 +654,74 @@ function hit(cc,s)
     return s.hit_cell
 end
 
+-- Edge dwell is measured in time, not frames. The native scroll content
+-- supplies the new cursor origin on the next hit test.
+function selection_edge(cc,s)
+    local x=pointer(cc)
+    if not x or s.height<=s.viewport then return end
+    local y=GetCursorPosition().y-rect(cc.scroll).y1
+    local band=math.min(s.viewport/5,s.panes[false].dy*.65)
+    if y<band then return -1 end
+    if y>=s.viewport-band then return 1 end
+end
+
+-- Keep tiles under their own scroll content or floating window highlight
+-- layer. A raised window can receive another widget pool.
+function selection(cc,s,where,chosen,box,valid,window)
+    if not chosen then
+        if s.active_selection then hide(s.active_selection);s.active_selection=nil end
+        return
+    end
+    if where=="loot" then
+        local panel=cc.owner.CC.npc_bag
+        local pool=panel.it_selection or {}
+        panel.it_selection=pool
+        if s.active_selection and s.active_selection~=pool then hide(s.active_selection) end
+        s.active_selection=pool
+        local n=0
+        for it in pairs(chosen) do
+            local cell=it.ci.cell
+            local pos=cell:GetWndPos()
+            n=n+1
+            tile(pool,n,panel.st,pos.x,pos.y,cell:GetWidth(),cell:GetHeight(),
+                valid==false and GetARGB(110,231,79,61) or GetARGB(100,236,195,112))
+        end
+        hide(pool,n+1)
+        return
+    end
+    local owner=window and window.ui or s
+    local pool=owner.selection_tiles or {}
+    owner.selection_tiles=pool
+    if s.active_selection and s.active_selection~=pool then hide(s.active_selection) end
+    s.active_selection=pool
+    local parent=window and owner.pools.highlight.parent or cc.st
+    local p,n=window or s.panes[where],0
+    local grid=window and window.board or p.grid
+    local function frame(x,y,w,h,tint,edge,inset)
+        local right,bottom=math.min(grid.cols,x+w-1),math.min(grid.rows,y+h-1)
+        x,y=math.max(0,x-1),math.max(0,y-1)
+        if right<=x or bottom<=y then return end
+        w,h=(right-x)*p.dx-2*inset*s.ratio,(bottom-y)*p.dy-2*inset
+        x,y=p.left+x*p.dx+inset*s.ratio,p.top+y*p.dy+inset
+        tile(pool,n+1,parent,x,y,w,h,tint)
+        tile(pool,n+2,parent,x,y,w,1.5,edge)
+        tile(pool,n+3,parent,x,y+h-1.5,w,1.5,edge)
+        tile(pool,n+4,parent,x,y,1.5*s.ratio,h,edge)
+        tile(pool,n+5,parent,x+w-1.5*s.ratio,y,1.5*s.ratio,h,edge)
+        n=n+5
+    end
+    local gold=GetARGB(235,236,195,112)
+    if box then frame(box.x,box.y,box.w,box.h,GetARGB(26,236,195,112),gold,0) end
+    local tint,edge=GetARGB(55,236,195,112),gold
+    if valid==true then tint,edge=GetARGB(85,100,208,139),GetARGB(235,143,232,169)
+    elseif valid==false then tint,edge=GetARGB(100,231,79,61),GetARGB(250,255,109,88) end
+    for it,m in pairs(chosen) do
+        local w,h=inventory_tetris_layout.size(it,m.rotated)
+        frame(m.x,m.y,w,h,tint,edge,1.6)
+    end
+    hide(pool,n+1)
+end
+
 function clear_preview(s)
     if s.merge_badge then hide(s.merge_badge) end
     hide(s.preview)

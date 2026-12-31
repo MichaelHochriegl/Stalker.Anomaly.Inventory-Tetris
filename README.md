@@ -42,6 +42,22 @@ Start a new character for a first install or a switch from Pack-Grid. Keep Pack-
 
 **Check for DROP before closing inventory.** Overflow appears below the backpack grid. Move it into free cells or a stash. Items still marked **DROP** can fall to the ground when you close inventory from **All**. **HOLD** means no drop is scheduled.
 
+## Move several stacks together
+
+On **All**, left-drag from an empty cell. Release to select the stacks completely inside the rectangle. On a full grid, hold **`[`** (left bracket) to start on an item. Hold the same key and click a stack to add or remove it.
+
+Release the key and drag any gold-highlighted stack. Tap **R** to turn the group clockwise around the cell you grabbed. Hold the pointer near the top or bottom of the player panel to scroll. Green means the group fits. A red drop leaves everything in place so you can try again. **Esc** cancels the selection. A successful move clears it.
+
+- **On your character**, select from one grid and move the group to your backpack, rig, pockets or equipped hip pouch. Each stack needs a legal spot in one compartment. Pockets take single-cell items. Pouch filters, stack limits and the combined weight still apply.
+- **Open containers** accept groups from your character or another open grid. Drag back to a player grid to withdraw. The group keeps its spacing. Leave room for every stack. File lists and stack pickers keep their usual controls.
+- **Loot and stashes** use **`[` + left-click** on each revealed stack. Release the key and drag a highlighted stack onto your character or into an open container. The grabbed stack goes under the pointer and the others fill free cells. One loot icon can need several cells. Drag a group onto the loot panel to deposit in an ordinary stash or unpack into its original loot source.
+- **Quick transfers** use the existing bindings. **Alt + left-click** a selected stack to send the group to the focused window, or from that window to your backpack. **Shift + left-click** moves a backpack group to your rig and other groups to your backpack. Quick transfers find space for each stack. An explicit selection always moves whole stacks, even if a single-item shortcut would take just one.
+- **Locked items** and containers with locked contents stay put by default. Group moves never swap items, top up other stacks or leave part of a selected stack behind. Selection is unavailable during overflow review and in filtered tabs, trade and repair.
+
+If a transfer is interrupted, give the game time to return the items. A delayed handover can keep storage busy until the original owner is available again. Keep a separate save before upgrading. Existing Inventory Tetris saves from dev.024 can continue. Let group transfers finish before switching back to an older build.
+
+Change **Select items** under **MCM → Inventory Tetris → Key bindings**, or turn off **Multi-selection** under **Menus & controls**. Under **Field kit**, adjust **Selection scroll speed** and **Selection scroll delay**. Speed 0 turns off edge scrolling. Apply and reopen inventory.
+
 ## Default controls
 
 Click **?** beside **Tactical Rig** to see your active shortcuts.

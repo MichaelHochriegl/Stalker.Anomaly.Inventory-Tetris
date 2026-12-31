@@ -416,6 +416,8 @@ addon("inventory_tetris_pickups")
 addon("inventory_tetris_window")
 addon("inventory_tetris_tooltip")
 addon("inventory_tetris_shortcuts")
+addon("inventory_tetris_bulk")
+addon("inventory_tetris_selection")
 addon("inventory_tetris_actions")
 addon("inventory_tetris_pouches")
 addon("inventory_tetris_hip")
@@ -3259,6 +3261,13 @@ local function backpack_tests()
                 local item=obj(813+i,sec,i<=5 and case_params[sec].inv_weight or .16)
                 if not (automatic=="hips" and arg[4]=="backpacks" and i<=4) then ruck[#ruck+1]=item end
             end
+        elseif automatic=="groups" then
+            ruck={m1,m2,m3,tool,aid,food,pair[1],pair[2],clip,rig,satchel,
+                obj(814,"ammo"),obj(815,"ammo"),obj(816,"medkit",.8),obj(817,"medkit",.8),
+                obj(819,"mag"),obj(820,"mag"),obj(821,"it_hip_light",.2)}
+        elseif automatic=="selection" then
+            ruck={m1,m2,m3,tool,aid,food,pair[1],pair[2],clip,rig,clinical,
+                obj(814,"ammo"),obj(815,"ammo"),obj(816,"medkit"),obj(817,"medkit"),obj(818,"medkit")}
         elseif automatic=="loot_fit" then
             ruck={m1,m2,m3,tool,aid,food,pair[1],pair[2],clip,obj(814,"part"),obj(815,"part")}
         elseif automatic=="stacking" then
@@ -3465,6 +3474,12 @@ local function backpack_tests()
                 exercise("tests/endurance.lua")
             elseif automatic=="tooltips" then
                 exercise("tests/tooltips.lua")
+            elseif automatic=="bulk" then
+                exercise("tests/bulk.lua")
+            elseif automatic=="groups" then
+                exercise("tests/groups.lua")
+            elseif automatic=="selection" then
+                exercise("tests/selection.lua",{config=config})
             elseif automatic=="sorting" then
                 exercise("tests/sort_controls.lua")
             elseif automatic=="shortcuts" then
@@ -5638,6 +5653,9 @@ local function backpack_tests()
             dofile("tests/backpack_cycles.lua")(E,slots,obj,loot_tests,popup)
         end
         loot_tests(popup,"endurance")
+        loot_tests(popup,"selection")
+        loot_tests(popup,"groups")
+        loot_tests(popup,"bulk")
         loot_tests(popup,"sorting")
         loot_tests(popup,"tooltips")
         loot_tests(popup,"sizes")

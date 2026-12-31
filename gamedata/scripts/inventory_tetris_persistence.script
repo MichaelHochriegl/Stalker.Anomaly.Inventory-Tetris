@@ -65,7 +65,7 @@ local function validate_record(r)
     end
 end
 
--- Versions 1..7 identify the original snapshot / active journal shape.
+-- Versions 1..8 identify the original snapshot / active journal shape.
 -- The independent revision advances even on saves with no active job.
 local upgrades={}
 upgrades[0]=function(s)
@@ -244,7 +244,62 @@ local function release_journal(j,state)
     end
 end
 
+-- Only unresolved groups need the extended receipt maps. A corrupt map
+-- cannot authorize an item, a second reversal or a new public endpoint.
+local function group_journal(j)
+    local c=j.context
+    local batch_map=(j.old or c.put) and j.outgoing or j.incoming
+    batch(j.outgoing)
+    batch(j.incoming)
+    batch(c.player)
+    require_field(type(c.group.keys)=="table" and type(c.group.ids)=="table"
+        and (j.kind=="cargo" or j.kind=="loose") and not c.loot,"invalid group")
+    local expected={}
+    for _,id in ipairs(c.group.ids) do
+        require_field(object(id) and not expected[id] and (batch_map[id] or j.removed),"invalid group member")
+        expected[id]=true
+    end
+    for id,p in pairs(batch_map) do
+        local key=c.group.keys[id]
+        require_field(expected[id] and type(key)=="table" and ((not key.key and not key.box) or
+            (number(key.key) and object(key.box))),"invalid group identity")
+        local actor=j.kind=="loose" or not (c.from_path or c.public or c.native)
+        require_field((actor and c.player[id] and c.player[id].sec==p.sec) or
+            (not actor and not c.player[id]),"invalid group placement")
+    end
+    for id in pairs(c.player) do require_field(batch_map[id],"unknown player item") end
+    local function receipts(sent,back)
+        require_field(type(sent)=="table","missing group requests")
+        for id,value in pairs(sent) do require_field(batch_map[id] and value==true,"unknown request") end
+        for id,value in pairs(back or {}) do require_field(sent[id] and value==true,"unknown reversal") end
+    end
+    if j.kind=="cargo" then
+        require_field(not c.put and (not c.native or (j.old and not j.new)) and
+            (not j.unpacked or (c.native and j.phase=="rollback")),"invalid group route")
+        receipts(j.issued,j.compensation)
+    end
+    if c.native then
+        local src=c.native
+        require_field(object(src.id) and number(src.stamp) and src.stamp>0 and type(src.sec)=="string"
+            and (src.kind=="stash" or not c.put and (src.kind=="corpse" or src.kind=="release" and number(src.key)))
+            and not c.public and not c.from_path and not c.loot and type(j.native_reverse)=="table",
+            "invalid group partner")
+        receipts(j.native_sent,j.native_reverse)
+        for id in pairs(j.issued or {}) do require_field(j.native_sent[id],"missing pickup request") end
+        require_field(not next(j.native_reverse) or j.phase=="rollback","unexpected native return")
+    end
+    if j.kind=="loose" then
+        require_field(c.native and not j.old and not j.new and not c.path
+            and not next(c.put and j.incoming or j.outgoing) and (j.phase=="pickup" or j.phase=="rollback"),
+            "invalid loose group")
+    end
+end
+
 local function journal(j,adapters,state)
+    if j.context and j.context.group then
+        group_journal(j)
+        if j.kind=="loose" then return end
+    end
     if j.kind=="mount" and adapters.mount then return mount_journal(j,state) end
     require_field(adapters[j.kind] and phases[j.phase] and (j.old or j.new),"unknown transfer")
     require_field((j.old==nil or endpoint_valid(j.old)) and (j.new==nil or endpoint_valid(j.new)),
@@ -311,7 +366,7 @@ local function journal(j,adapters,state)
         return
     end
     local ctx=j.context
-    if ctx.loot or j.phase=="pickup" then
+    if ctx.loot or (j.phase=="pickup" and not ctx.native) then
         require_field(type(ctx.loot)=="table" and j.old and not j.new and ctx.request and type(ctx.request.ids)=="table",
             "invalid loot request")
     end
@@ -449,9 +504,14 @@ local function sale(j,state,legacy)
 end
 
 function decode(s,adapters)
-    require_field(number(s.version) and s.version>=1 and s.version<=7,"unsupported storage version")
+    require_field(number(s.version) and s.version>=1 and s.version<=8,"unsupported storage version")
+    local group=s.job and s.job.context and s.job.context.group
+    require_field((s.version==8)==(not not group) and (not s.job or group or not
+        (s.job.kind=="loose" or s.job.issued or s.job.native_sent or (s.job.context and s.job.context.native))),
+        "missing group journal")
     local legacy=s.version==6
-    require_field(legacy==(s.sale~=nil) and (s.version==7)==(s.sales~=nil),"missing sale journal")
+    local sales=s.version==7 or (s.version==8 and s.sale_count~=nil)
+    require_field(legacy==(s.sale~=nil) and sales==(s.sales~=nil),"missing sale journal")
     local rev=s.revision or 0
     require_field(number(rev) and rev<=REVISION,"unsupported storage revision")
     while rev<REVISION do

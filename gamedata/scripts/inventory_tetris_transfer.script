@@ -4,6 +4,7 @@ local storage=inventory_tetris_storage
 local access=inventory_tetris_access
 local adapters,services={},{}
 local job,deadline,next_poll,sent
+local dispatch,dispatch_gui
 local safety=inventory_tetris_profiles.safety_config
 local waiting_for_actor=false
 local audit_due
@@ -49,6 +50,7 @@ end
 function collecting(id)
     if inventory_tetris_trade.committed(id) then return true end
     if job and job.kind=="rig" and job.new and job.new.id==id and job.context and job.context.source then return true end
+    if job and job.context and job.context.native and not job.context.put then return job.native_sent[id] end
     return job and job.kind=="cargo" and job.context.loot and job.outgoing[id]
 end
 
@@ -56,6 +58,8 @@ end
 -- cargo exchange still owns both paths until finalization.
 function using(id)
     if inventory_tetris_trade.reserved(id) then return true end
+    if job and job.context and job.context.group and (job.outgoing[id] or job.incoming[id]
+        or (job.context.native and job.context.native.id==id)) then return true end
     if job and job.kind=="mount" then return job.context.owners[id]~=nil or job.context.moves[id]~=nil end
     if job and job.kind=="cargo" then
         if job.context.public and (job.outgoing[id] or job.incoming[id]) then return true end
@@ -256,6 +260,7 @@ end
 
 -- A cargo job touches only the selected IDs. Equipment exchanges, on
 -- the other hand, must empty the entire incoming locker before switching.
+local native_start
 function cargo(r,deposit,batch,context,source,original)
     if busy() or access.magazine_busy() or not next(batch) or not r.box or not context or not context.path then return false end
     if storage.sale() then
@@ -264,7 +269,7 @@ function cargo(r,deposit,batch,context,source,original)
             for _,link in ipairs(path) do if inventory_tetris_trade.committed(link.id) then return false end end
         end
     end
-    if deposit and not source and not context.public and not context.loot then
+    if deposit and not source and not context.public and not context.loot and not context.native then
         for id,p in pairs(batch) do if access.consuming(id,p.sec) then return false end end
     end
     if inventory_tetris_distribution.pending() and not (context.loot and context.loot.route) then return false end
@@ -294,6 +299,8 @@ function cargo(r,deposit,batch,context,source,original)
     else
         job.new,job.outgoing,job.incoming=ref(r),{},batch
     end
+    if context.group then job.issued={} end
+    if context.native then return native_start(job,batch) end
     phase(context.loot and not context.loot.received and "pickup" or "prepare")
     return true
 end
@@ -419,20 +426,23 @@ end
 -- be repeated on subsequent frames. The poll checks actual inventories.
 local function send(batch,source,owner,target,dest,from,to,public)
     for id,p in pairs(batch) do
-        if not sent[id] and not (dest and dest[id]) and member(source,id,p,owner) then
+        local eligible=not job.issued or job.phase~="rollback" or job.issued[id]
+        if eligible and not sent[id] and not (dest and dest[id]) and member(source,id,p,owner) then
+            if job.issued then assert(inventory_tetris_bulk.bound(job.context.group,id),"group identity changed") end
             if owner:id()==db.actor:id() and job.phase~="rollback" then
                 assert(not access.consuming(id,p.sec),"transfer item in use")
             end
             local nested=storage.record(id)
             assert(not nested or storage.intact(nested),"nested ownership changed during handover")
-            sent[id]=true
             if from or to then storage.expect(from,to,id,p,public) end
+            sent[id]=true
             if target:id()==db.actor:id() then
                 job.returns=job.returns or {}
                 job.returns[id]=owner:id()
             end
             local issued=adapters[job.kind].issued
             if issued then issued(job,id,p,owner,target) end
+            if job.issued and job.phase~="rollback" then job.issued[id]=true end
             owner:transfer_item(source[id],target)
         end
     end
@@ -550,6 +560,102 @@ local function rollback(reason)
     sent=job.compensation
 end
 
+-- Authorize exactly one call through the normal native move wrapper.
+-- Re-entrant callbacks cannot spend the same permission a second time.
+function consume_native(gui,id,bag)
+    if dispatch==id and rawequal(gui,dispatch_gui) and job and job.context.native
+        and bag==(job.context.put and "actor_bag" or "npc_bag") then
+        dispatch=nil
+        return true
+    end
+end
+
+local function dispatch_native(j,batch)
+    local ctx=j.context
+    local gui=ui_inventory.GUI
+    local owner,items=inventory_tetris_external.public_inventory(ctx.native)
+    local bag,stable=ruck()
+    assert(owner and stable and inventory_tetris_inventory.equipment_matches(ctx),"native owner changed")
+    if ctx.put then
+        assert(complete(batch,bag,db.actor,items),"stash deposit changed")
+        for id,p in pairs(batch) do
+            local mb=access.magazine(p.sec)
+            p.ready=mb and mb.is_carried_mag(id) or false
+        end
+    else assert(complete(batch,items,owner,bag),"loot changed") end
+    check_batch(batch)
+    j.started=true
+    if ctx.put then adapters.loose.before_store(j) end
+    for _,id in ipairs(ctx.group.ids) do
+        local obj=ctx.put and bag[id] or items[id]
+        assert(inventory_tetris_bulk.matches(gui,ctx.native) and storage.public_matches(ctx.native)
+            and inventory_tetris_bulk.bound(ctx.group,id) and not j.removed
+            and member(ctx.put and bag or items,id,batch[id],ctx.put and db.actor or owner)
+            and (ctx.put or inventory_tetris_distribution.visible(gui,id,batch[id].sec)),"loot changed")
+        j.native_sent[id]=true
+        dispatch,dispatch_gui=id,gui
+        local ok,result=pcall(gui.Action_Move,gui,obj,ctx.put and "actor_bag" or "npc_bag")
+        local skipped=dispatch~=nil
+        dispatch,dispatch_gui=nil,nil
+        if skipped or (ok and result==false) then j.native_sent[id]=nil end
+        assert(ok and not skipped and result~=false,"native move refused")
+    end
+end
+
+native_start=function(j,batch)
+    phase("pickup")
+    j.native_sent,j.native_reverse={},{}
+    local ok,reason=pcall(dispatch_native,j,batch)
+    if not ok then
+        if j.started then rollback(reason) else finish("rollback") end
+    end
+    return true
+end
+
+function loose(ctx,batch)
+    if busy() or access.magazine_busy() or inventory_tetris_distribution.pending() or not next(batch) then return end
+    job={kind="loose",context=ctx,outgoing=ctx.put and batch or {},incoming=not ctx.put and batch or {}}
+    return native_start(job,batch)
+end
+
+-- A parent at the original endpoint is not a return receipt until a
+-- compensating request was actually sent. Unissued IDs never move.
+local function reversed(issued,back)
+    for id in pairs(issued) do if not back[id] then return false end end
+    return true
+end
+
+local function native_step(j,bag)
+    local ctx=j.context
+    local owner,items=inventory_tetris_external.public_inventory(ctx.native)
+    if not owner then return end
+    local batch=(ctx.put or j.old) and j.outgoing or j.incoming
+    for id in pairs(batch) do
+        if not inventory_tetris_bulk.bound(ctx.group,id) then return end
+    end
+    local received=inventory_tetris_inventory.receipts(bag,batch)
+    local a,b,source,target=items,received,owner,db.actor
+    if ctx.put then a,b,source,target=received,items,db.actor,owner end
+    if j.phase=="rollback" then
+        if not ctx.put then adapters.loose.undo(j) end
+        for id in pairs(j.native_sent) do
+            if not j.native_reverse[id] and not a[id] and member(b,id,batch[id],target)
+                and (ctx.put or bag[id]) then
+                j.native_reverse[id]=true
+                target:transfer_item(b[id],source)
+            end
+        end
+        if reversed(j.native_sent,j.native_reverse) and complete(batch,a,source,b) then finish("rollback") end
+    elseif complete(batch,b,target,a) and handover_ready() then
+        if j.old then
+            phase("prepare")
+        else
+            if not ctx.put then adapters.loose.confirm(j,bag) end
+            finish("commit")
+        end
+    end
+end
+
 -- Revalidate every ancestor on every poll. During recovery a missing
 -- parent is never permission to pull items from another inventory.
 local function cargo_step(j,bag,failed)
@@ -558,6 +664,9 @@ local function cargo_step(j,bag,failed)
         for _,path in ipairs({j.context.path,j.context.from_path}) do
             if path[1].source and not inventory_tetris_external.root(path[1]) then return finish("rollback") end
         end
+    end
+    if j.context.native and (j.phase=="pickup" or (j.phase=="rollback" and (j.unpacked or not next(j.issued)))) then
+        return native_step(j,bag)
     end
     if j.phase=="pickup" then
         -- Native Action_Move is sent once by the drop handler. A pickup
@@ -617,11 +726,18 @@ local function cargo_step(j,bag,failed)
     local to_box=deposit~=undo
     local done=to_box and complete(batch,stored,box,received)
         or not to_box and complete(batch,received,owner,stored)
+    if undo and j.issued and not reversed(j.issued,j.compensation) then done=false end
+    if done and j.issued then
+        for id in pairs(batch) do
+            if not inventory_tetris_bulk.bound(j.context.group,id) then return end
+        end
+    end
     if done and not undo and not handover_ready() then return end
     if done and not undo and not deposit and not public then adapter.confirm(j,bag) end
     if undo and not source and not public then adapter.undo(j) end
     if done and storage.reconcile(leaf.r,stored,batch,not source and not public and received or nil)
         and (not source or storage.reconcile(peer,loose,j.incoming)) then
+        if undo and j.context.native then j.unpacked=true;return end
         return finish(undo and "rollback" or "commit")
     end
     -- Ownership at the deadline cannot distinguish a lost event from an
@@ -656,6 +772,15 @@ local function advance(now)
         if failed or j.invalid or j.removed then return finish("partial") end
         return
     end
+    local group=j.context and j.context.group
+    if group and j.phase=="rollback" and failed then
+        next_poll=now+safety().pouch_retry_ms
+        if not j.warned then
+            j.warned=true
+            warning("Waiting for group receipts. Check storage diagnostics.")
+        end
+        failed=false
+    end
     if failed and waiting_for_pouch(j) then
         next_poll=now+safety().pouch_retry_ms
         if not j.warned then
@@ -667,7 +792,7 @@ local function advance(now)
     if j.kind=="mount" then return adapter.step(j,failed,phase,finish,rollback) end
     local actor=db.actor
     local bag,stable=ruck()
-    local intact=stable and (j.kind=="cargo" or (available(adapter,j.old,bag) and available(adapter,j.new,bag)))
+    local intact=stable and (j.kind=="loose" or j.kind=="cargo" or (available(adapter,j.old,bag) and available(adapter,j.new,bag)))
     if intact and adapter.identity and not adapter.identity(j) then
         -- A recycled host must never receive even a compensating transfer.
         if failed or j.invalid then finish("partial") end
@@ -699,8 +824,10 @@ local function advance(now)
         return
     end
     if j.phase=="prepare" and access.magazine_busy() then
+        if j.started and group then return rollback("magazine in use") end
         return finish("rollback")
     end
+    if j.kind=="loose" then return native_step(j,bag) end
     if j.kind=="cargo" then return cargo_step(j,bag,failed) end
     local returned=j.phase=="rollback" and inventory_tetris_inventory.receipts(bag,j.outgoing) or nil
     local received=(j.phase=="retrieve" or j.phase=="rollback") and inventory_tetris_inventory.receipts(bag,j.incoming) or nil
@@ -800,7 +927,7 @@ function update()
             rollback(err)
         elseif job then
             printf("[Inventory Tetris] Recovery error (%s)",tostring(err))
-            if now>=deadline and not waiting_for_pouch(job) then
+            if now>=deadline and not (job.context and job.context.group) and not waiting_for_pouch(job) then
                 local recovered=pcall(finish,"partial")
                 if not recovered then
                     job=nil
@@ -844,6 +971,7 @@ function start()
                 or (job.new and not job.started)) then
                 -- Only observe the issued shell request. No UI or second native move.
                 phase(job.context.sent and "retrieve" or "prepare")
+            elseif job.context and job.context.group and job.started then rollback("loaded unfinished group")
             elseif job.phase=="pickup" then phase("pickup")
             elseif job.kind=="release" and job.new and not job.old and not job.returns
                 and (job.phase=="prepare" or job.phase=="store") and not next(job.outgoing)
@@ -876,6 +1004,7 @@ function start()
             local link=j[side]
             if link and (link.id==id or link.box==id) then j.invalid=true return end
         end
+        if j.context and j.context.native and j.context.native.id==id then j.invalid=true return end
         if j.kind=="cargo" then
             if j.context.public and j.context.public.id==id then j.invalid=true return end
             for _,path in ipairs({j.context.path,j.context.from_path}) do
@@ -893,7 +1022,13 @@ function start()
             -- Never send a replacement object with the recycled ID.
             -- Other, already delivered children can still be returned.
             j.outgoing[id],j.incoming[id]=nil,nil
-            if j.kind=="cargo" then j.context.player[id]=nil end
+            if j.kind=="cargo" or j.kind=="loose" then j.context.player[id]=nil end
+            if j.issued then
+                j.issued[id]=nil
+                if j.compensation then j.compensation[id]=nil end
+            end
+            if j.native_sent then j.native_sent[id],j.native_reverse[id]=nil,nil end
+            if j.context and j.context.group then j.context.group.keys[id]=nil end
             j.removed=id
         end
     end)

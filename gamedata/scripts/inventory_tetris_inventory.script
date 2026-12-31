@@ -357,6 +357,8 @@ local function protect_actions(class)
             local id=type(value)=="number" and value or value and value:id()
             if inventory_tetris_trade.offered(id) then return inventory_tetris_trade.remove(gui,id) end
         end
+        local id=type(value)=="number" and value or value and value:id()
+        if id and inventory_tetris_transfer.consume_native(gui,id,bag) then return move(gui,value,bag,...) end
         if locked_loot(gui,value,bag) or protected_move(gui,value,bag) then return false end
         if bag=="npc_bag" and gui.mode=="loot" then
             local allowed,held=inventory_tetris_loot.allow_pickup(gui,value)

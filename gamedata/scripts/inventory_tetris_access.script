@@ -377,6 +377,56 @@ function transfer(item,rig)
     return true
 end
 
+-- Group placement changes only the loadout flags. Save every original flag
+-- before the first toggle, including the one whose handler might throw.
+function transfer_group(plan,objects,recheck)
+    local rig=plan.to==true
+    local mags={}
+    for _,m in ipairs(plan.moves) do
+        local it=m.item
+        if not can_transfer(it,rig) then return false end
+        local mb=it.rig~=rig and binder(it.sec)
+        if mb then
+            local id=it.ids[1]
+            local obj=objects[id]
+            if not obj or not owned(obj) or obj:section()~=it.sec then return false end
+            mags[#mags+1]={id=id,obj=obj,mb=mb,move=m,before=not not mb.is_carried_mag(id)}
+        end
+    end
+    if #mags==0 then return true end
+    local function live(v)
+        return rawequal(level.object_by_id(v.id),v.obj) and owned(v.obj) and binder(v.move.item.sec)==v.mb
+    end
+    local function set(v,value)
+        if not live(v) then return false end
+        if (not not v.mb.is_carried_mag(v.id))~=value then v.mb.toggle_carried_mag(v.id) end
+        return (not not v.mb.is_carried_mag(v.id))==value
+    end
+    local ok,accepted=pcall(function()
+        for _,v in ipairs(mags) do if not set(v,rig) then return false end end
+        if not recheck() then return false end
+        for _,v in ipairs(mags) do
+            if not live(v) or (not not v.mb.is_carried_mag(v.id))~=rig then return false end
+        end
+        return true
+    end)
+    if not ok or not accepted then
+        local failed=false
+        for i=#mags,1,-1 do
+            local v=mags[i]
+            local restored,verified=pcall(set,v,v.before)
+            if not restored or not verified then failed=true end
+        end
+        if failed then diagnostic("Magazine loadout changed. Check the rig before reloading.") end
+        return false
+    end
+    for _,v in ipairs(mags) do
+        v.move.item.carried=rig
+        v.move.refresh_mag=true
+    end
+    return true
+end
+
 -- Recover a native flag lost during load or validation. A carried flag
 -- by itself never makes an item in the backpack eligible for a reload.
 local function sync_one(id,sec,mb)

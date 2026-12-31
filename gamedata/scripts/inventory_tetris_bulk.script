@@ -1,0 +1,221 @@
+-- Whole-stack reservations. Geometry uses the same compartment masks as a
+-- single drag. No UI handles or object references enter the transfer journal.
+local layout,profiles=inventory_tetris_layout,inventory_tetris_profiles
+local store,cases=inventory_tetris_storage,inventory_tetris_cases
+local boxes,access=inventory_tetris_containers,inventory_tetris_access
+local remote=inventory_tetris_external
+
+-- Cache only a press-time capacity check. The live policy, locker mass
+-- and all enclosing limits are checked again at admission and dispatch.
+function room(w,chosen,objects)
+    local policy=w.board.policy
+    if not policy or policy.max_weight==0 then return true end
+    local kg=w.view.weight or 0
+    for it in pairs(chosen) do
+        for _,id in ipairs(it.ids) do
+            local mass=cases.cargo_weight(policy,objects[id],id,it.sec)
+            if not mass then return false end
+            kg=kg+mass
+        end
+    end
+    return cases.within_limit(policy,kg)
+end
+
+local function reserve(grid,it,m,auto)
+    local x,y,r=m.x,m.y,m.rotated
+    if not x and auto then
+        x,y=layout.vacancy(grid,it,r,false)
+        if not x and it.w~=it.h and profiles.quick_config().auto_rotate then
+            r=not r
+            x,y=layout.vacancy(grid,it,r,false)
+        end
+    end
+    if not x or not layout.fits(grid,it,x,y,r,false) then return end
+    layout.reserve(grid,it,x,y,r)
+    m.x,m.y,m.rotated=x,y,r
+    return true
+end
+
+local function scratch(board,where,quick)
+    local dest=layout.destination(board,where)
+    if not dest or #board.excess>0 then return end
+    local grid=layout.scratch(dest)
+    grid.single,grid.no_containers,grid.hip_policy=dest.single,dest.no_containers,dest.hip_policy
+    grid.skip_mounts=quick and not profiles.expansion_config().allow_quick_transfer
+    return grid
+end
+
+-- Keep the grabbed native loot stack under the pointer. The native list
+-- has no persistent grid coordinates, so pack its other stacks in ID order.
+function plan(q,w,where,targets,quick,anchor)
+    local board=w and w.board or q.board
+    local grid=scratch(board,where,quick)
+    if not grid then return end
+    local moves={}
+    for it in pairs(q.chosen) do
+        -- A native list can show several individually stored objects in
+        -- one cell. Reserve every physical rectangle before the pickup.
+        if q.loose and #it.ids>1 and profiles.individual(it.sec) then
+            local first=targets[it]
+            targets[it]=nil
+            for i,id in ipairs(it.ids) do
+                local item={ids={id},sec=it.sec,w=it.w,h=it.h,mag=it.mag,container=it.container}
+                local m=i==1 and first or {rotated=false}
+                m.item=item
+                if i==1 and it==anchor then anchor=item end
+                targets[item]=m
+                moves[#moves+1]=m
+            end
+        else
+            local m=targets[it] or {item=it,rotated=it.rotated==true}
+            targets[it]=m
+            moves[#moves+1]=m
+        end
+    end
+    table.sort(moves,function(a,b)
+        if a.item==anchor or b.item==anchor then return a.item==anchor and b.item~=anchor end
+        return a.item.ids[1]<b.item.ids[1]
+    end)
+    local cfg=profiles.quick_config()
+    if quick and (not cfg.enabled or (w and q.window and not cfg.between_windows)
+        or (q.loose and not cfg.from_loot)) then return end
+    if quick and grid.skip_mounts then
+        local function pouch(v) return v and profiles.pouch(v.path[#v.path].sec) end
+        if pouch(q.view) or pouch(w and w.view) then return end
+    end
+    if w and q.view and not boxes.windows_allowed(q.view.path,w.view.path) then return end
+    if not q.loose and not remote.allowed(q.view and q.view.path,w and w.view.path) then return end
+    for _,m in ipairs(moves) do
+        local it=m.item
+        if quick and (store.guarded_stack(it,"quick") or (grid.skip_mounts and not q.loose
+            and layout.in_mount(layout.destination(q.source,q.where),it))) then return end
+        if w and (not boxes.accepts_item(w.view,it) or (board.policy and #it.ids>board.policy.stack_limit)) then return end
+        if not reserve(grid,it,m,quick or q.loose) then return end
+    end
+    return {window=w,to=where,moves=moves,quick=quick,transfer=true}
+end
+
+function partner(gui)
+    local kind,npc,key=remote.classify(gui,gui.npc_id)
+    if npc then return {id=npc:id(),kind=kind,key=key,sec=npc:section()},npc end
+end
+
+function matches(gui,ref)
+    local src=partner(gui)
+    return src and src.id==ref.id and src.sec==ref.sec and src.kind==ref.kind and src.key==ref.key
+end
+
+function visible(gui,it,objects)
+    local panel=gui.CC.npc_bag
+    local ci=panel.cell[it.index]
+    if not rawequal(ci,it.ci) or ci.ID~=it.ids[1] or panel.ignore_scroll or panel.hold.idx
+        or not inventory_tetris_inventory.same_area(ci,it) then return end
+    local n=1
+    for id in pairs(ci.childs or {}) do if type(id)=="number" and id~=ci.ID then n=n+1 end end
+    if n~=#it.ids then return end
+    for _,id in ipairs(it.ids) do
+        local obj,cell=inventory_tetris_distribution.visible(gui,id,it.sec)
+        if not obj or not rawequal(cell,ci) then return end
+        objects[id]=obj
+    end
+    return true
+end
+
+local function mounts(path)
+    local leaf=path and path[#path]
+    if not leaf or leaf.kind~="rig" then return {} end
+    local r=store.record(leaf.id)
+    return inventory_tetris_pouches.mounts(r and r.items)
+end
+
+local function same_mounts(a,b,player)
+    if not a or not b then return false end
+    for _,side in ipairs({"left","right"}) do
+        local x,y=a[side],b[side]
+        if (x and x.key)~=(y and y.key) or (x and (x.id~=y.id or x.sec~=y.sec
+            or (player and not inventory_tetris_equipment.mounted_object(side)))) then return false end
+    end
+    return true
+end
+
+function equipment(g)
+    local worn=inventory_tetris_equipment.saved()
+    return same_mounts(g.worn,worn and worn.mounts or {},true)
+end
+
+function snapshot(q,plan)
+    local g={moves={},keys={},ids={},where=plan.to,quick=plan.quick}
+    g.worn=q.worn and q.worn.mounts or {}
+    g.source=mounts(q.view and q.view.path)
+    g.target=mounts(plan.window and plan.window.view.path)
+    for _,m in ipairs(plan.moves) do
+        local it=m.item
+        local a={ids={},sec=it.sec,w=it.w,h=it.h,mag=it.mag,container=it.container,
+            x=m.x,y=m.y,rotated=m.rotated,signature=it.stack_key,rounds=it.rounds}
+        g.moves[#g.moves+1]=a
+        for _,id in ipairs(it.ids) do
+            if g.keys[id] then return end
+            local r=store.record(id)
+            g.keys[id]={key=r and r.key,box=r and r.box}
+            a.ids[#a.ids+1]=id
+            g.ids[#g.ids+1]=id
+        end
+    end
+    return g
+end
+
+function bound(g,id)
+    local r,k=store.record(id),g.keys[id]
+    return k and (r and r.key)==k.key and (r and r.box)==k.box and not store.conflict(id)
+        and (not r or (store.host(r) and store.intact(r,nil,true)))
+end
+
+-- Repeat on actual inventories immediately before dispatch. This includes
+-- stack compatibility at both endpoints and the combined destination mass.
+function check(g,objects,board,kg,from,to)
+    local grid=board and scratch(board,g.where,g.quick)
+    if board and not grid then return end
+    local policy=board and board.policy
+    local source=from and from[#from]
+    local original=source and source.kind=="case" and profiles.storage_policy(source.sec,store.record(source.id))
+    local chosen={}
+    local function unlocked(path)
+        return not path or not (store.guarded_path(path,"bulk") or (g.quick and store.guarded_path(path,"quick")))
+    end
+    if not unlocked(from) or not unlocked(to) or not equipment(g)
+        or not same_mounts(g.source,mounts(from)) or not same_mounts(g.target,mounts(to)) then return end
+    for _,it in ipairs(g.moves) do
+        if not access.can_transfer(it,g.where==true,true) or store.guarded_stack(it,"bulk")
+            or (g.quick and store.guarded_stack(it,"quick")) then return end
+        if grid and not reserve(grid,it,it) then return end
+        if policy and (not policy.accepts(it.sec) or #it.ids>policy.stack_limit) then return end
+        local key
+        for _,id in ipairs(it.ids) do
+            local obj,child=objects[id],store.record(id)
+            if not obj or obj:section()~=it.sec or not bound(g,id) or boxes.locked(id)
+                or inventory_tetris_equipment.equipped(id) or inventory_tetris_ground.protected(it.sec)
+                or not access.bound(id,it.sec) or (to and (not store.storable(obj)
+                or (child and not inventory_tetris_packs.child_host(child)))) then return end
+            for _,link in ipairs(to or {}) do if link.id==id then return end end
+            if original and cases.stack_key(original,obj)~=it.signature then return end
+            if grid and #it.ids>1 then
+                local actual=cases.stack_key(policy,obj)
+                if not actual or (key and key~=actual) then return end
+                key=actual
+            end
+            if policy then
+                local mass=cases.cargo_weight(policy,obj,id,it.sec)
+                if not mass then return end
+                kg=kg+mass
+            end
+        end
+        local rounds=cases.rounds(it,objects)
+        if it.rounds and rounds~=it.rounds then return end
+        local limit=board and not to and cases.ammo_limit(it.sec)
+        if rounds and limit and rounds>limit then return end
+        chosen[it]=true
+    end
+    if policy and not cases.within_limit(policy,kg) then return end
+    if g.where=="hip" and not inventory_tetris_hip.group(chosen,g.hip_key,objects) then return end
+    return true
+end

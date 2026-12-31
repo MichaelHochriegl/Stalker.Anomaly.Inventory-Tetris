@@ -40,6 +40,7 @@ function save(data,job,hold)
     elseif job and job.kind=="cargo" then
         data.inventory_tetris_storage.version=job.context.public and 5 or job.context.from_path and 4 or 3
     end
+    if job and job.context and job.context.group then data.inventory_tetris_storage.version=8 end
 end
 
 -- Unlike a draft offer, a dispatched sale outlives the trade dialog.
