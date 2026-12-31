@@ -542,7 +542,8 @@ local function settings(ini,section,defaults,file)
         else
             local n=tonumber(v)
             local lo,hi=0,160
-            if k=="animation_timeout_ms" then lo,hi=1000,60000
+            if k=="pack_size" then lo,hi=20,30
+            elseif k=="animation_timeout_ms" then lo,hi=1000,60000
             elseif section=="backpack_retrieval" then lo,hi=0,10000
             elseif k=="max_open" then lo,hi=1,4
             elseif k=="max_rows" then lo,hi=1,12
@@ -867,7 +868,11 @@ function expanded(sec,equipped)
     return g
 end
 
+local pack_size=25
+function throwables_per_pack() return pack_size end
+
 local function interaction(ini)
+    pack_size=settings(ini,"bolt_pocket",{pack_size=25}).pack_size
     stacking=settings(ini,"stacking",{stash_stacking=true,restrict_stacks=true,split_ammo_on_shift_drag=true,
         preserve_servings=true,exact_manual_use=true})
     stacking.exceptions=ini:section_exist("stack_exceptions") and read(ini,"stack_exceptions",function(v)

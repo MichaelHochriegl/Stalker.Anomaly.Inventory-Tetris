@@ -1,5 +1,5 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.027"
+local VERSION="1.0.0-dev.028"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
@@ -26,6 +26,9 @@ local function load(data)
     inventory_tetris_equipment.load(current and record.worn)
     inventory_tetris_equipment.wear_hip(current and record.hip)
     places=inventory_tetris_layout.snapshot((record.version==1 or record.version==2 or record.version==3 or current) and record.items)
+    for id,p in pairs(places) do
+        if inventory_tetris_bolts.throwable(p.sec) then places[id]=nil end
+    end
     columns,rig_rows=nil,0
     if (record.version==2 or record.version==3 or current) and type(record.cols)=="number" and record.cols>=1
         and record.cols<=256 and record.cols==math.floor(record.cols) then columns=record.cols end
@@ -130,7 +133,7 @@ local function reset(cc,s,resize)
         s.cancelled_key=DIK_keys.MOUSE_1
     end
     inventory_tetris_tooltip.hide(s)
-    s.menu_press=nil
+    s.menu_press,s.bolt_plan=nil,nil
     if s.loot then
         local src=cc.owner.CC.npc_bag
         inventory_tetris_loot.reset(s)
@@ -380,7 +383,25 @@ local function collect(cc,s)
         it.fixed=inventory_tetris_storage.guarded_stack(it,"repack")
         it.protected=it.protected or inventory_tetris_storage.guarded_stack(it,"overflow")
     end
-    return entries,parked
+    -- Keep native indices and picker children, but never allocate these
+    -- transient IDs a normal placement, even on a filtered trade panel.
+    local bolts={cols=2,rows=1,single=true,cells={{}},items={}}
+    local regular={}
+    for _,it in ipairs(entries) do
+        if inventory_tetris_bolts.throwable(it.sec) then
+            local x=it.sec=="bolt" and 1 or 2
+            if it.ci then
+                it.bolt,it.x,it.y,it.w,it.h=true,x,1,1,1
+                bolts.items[#bolts.items+1]=it
+                if bolts.cells[1][x] then
+                    parked[#parked+1]=it.ci
+                else
+                    bolts.cells[1][x]=it
+                end
+            end
+        else regular[#regular+1]=it end
+    end
+    return regular,parked,bolts
 end
 
 local function update_size(cc,s)
@@ -403,19 +424,21 @@ local function rebuild(cc,s,repack)
     s.review=nil
     local rig,bag,pockets,profile,storage=inventory_tetris_equipment.current()
     local cols=storage.cols
-    local entries,parked=collect(cc,s)
+    local entries,parked,bolts=collect(cc,s)
     if not entries then return end
     local _,key,policy=inventory_tetris_equipment.hip()
     local keep_loot=s.options.auto_sort_loot==false and (cc.owner.mode=="inventory"
         or cc.owner.mode=="loot" and not inventory_tetris_release.managed(cc.owner.npc_id))
     local board=inventory_tetris_layout.arrange(entries,cols,bag,places,rig,repack,pockets,profile,storage,policy,key,keep_loot)
+    board.bolts=bolts
+    for _,it in ipairs(bolts.items) do board.by_index[it.index]=it end
     if #board.excess>0 then
         inventory_tetris_layout.project_drops(board)
         s.review=inventory_tetris_ground.prepare(cc,board,s.partial)
         if s.options.logging then log("Capacity exceeded, %d objects marked",#s.review.drop) end
     end
     s.painting=true
-    s.board=board
+    s.board,s.bolt_plan=board,nil
     local wrist=inventory_tetris_wrist.panel()
     local hip=(key or inventory_tetris_profiles.hip_config().enabled) and inventory_tetris_profiles.hip_config()
     local target=inventory_tetris_kit.apply(cc,s,board,wrist,hip)
@@ -428,6 +451,7 @@ local function rebuild(cc,s,repack)
         if not ci.ID or not ci.cell:IsShown() then inventory_tetris_view.restore_cell(s,ci,false) end
     end
     for _,ci in ipairs(parked) do inventory_tetris_view.park(s,ci) end
+    for _,it in pairs(bolts.cells[1]) do inventory_tetris_view.draw_item(s,it) end
     local reuse=not (s.partial or s.review or repack or s.drag or s.loot or s.syncing)
     for _,item in ipairs(board.items) do
         if item.ci and not (reuse and inventory_tetris_view.reusable(s,item)) then
@@ -509,7 +533,7 @@ local function begin(cc,s)
     local index=cc.hold.idx
     local item=s.board and s.board.by_index[index]
     local rig_click=shortcuts.action(cc.owner,s)=="rig"
-    if not item or s.dirty or blocked(cc.owner,rig_click) or inventory_tetris_trade.locked(item.ids[1]) then return end
+    if not item or item.bolt or s.dirty or blocked(cc.owner,rig_click) or inventory_tetris_trade.locked(item.ids[1]) then return end
     for _,id in ipairs(item.ids) do inventory_tetris_pickups.forget(id) end
     local x,y,rig,gap=inventory_tetris_view.cursor(cc,s)
     if not x or gap or inventory_tetris_layout.location(item)~=rig then return end
@@ -939,7 +963,8 @@ local function attach(cc)
         cc.IsCellVisible=function(self,ci,...)
             -- Allow the visible part of a clipped item at a scroll edge.
             if s.board and s.native[ci] and ci:IsCursorOverWindow() then
-                return inventory_tetris_view.cursor(self,s)~=nil
+                local it=s.board.by_index[ci.indx]
+                return (it and it.bolt) or inventory_tetris_view.cursor(self,s)~=nil
             end
             return visible(self,ci,...)
         end
@@ -1465,7 +1490,7 @@ local function hide(name)
     s.sort_press,s.sort_down=nil,nil
     inventory_tetris_tooltip.hide(s)
     browser.close(s)
-    s.live=false
+    s.live,s.bolt_plan=false,nil
     reveal(s)
     if s.review then
         local ok,board=pcall(inventory_tetris_ground.commit,cc,s)
@@ -1514,6 +1539,7 @@ function on_game_start()
     browser.start()
     local installed,why=pcall(inventory_tetris_tooltip.install_native)
     if not installed then log("Native hover extension unavailable (%s)",tostring(why)) end
+    inventory_tetris_bolt_pack.start()
     inventory_tetris_trade.start(get_places,bind)
     inventory_tetris_transfer.start()
     inventory_tetris_crafting.start()

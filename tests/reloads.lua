@@ -158,6 +158,7 @@ for _,page in ipairs(menu.on_mcm_load().gr) do
 end
 assert(default==true and menu.settings().require_mag_space==true)
 local gear=addon("equipment")
+addon("bolts")
 local access=addon("access")
 local ejection=addon("ejection")
 addon("refunds")

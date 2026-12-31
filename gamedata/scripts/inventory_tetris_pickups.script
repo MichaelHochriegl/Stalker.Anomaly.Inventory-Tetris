@@ -41,7 +41,7 @@ end
 local function observe(obj,kind,source)
     if not obj then return end
     local id,sec=obj:id(),obj:section()
-    if tracked[id] or tx.collecting(id) or inventory_tetris_loot.requested(id) or store.guarded(id,"automatic")
+    if inventory_tetris_bolts.throwable(sec) or tracked[id] or tx.collecting(id) or inventory_tetris_loot.requested(id) or store.guarded(id,"automatic")
         or boxes.kind(sec) or inventory_tetris_ground.protected(sec) then return end
     -- A later reassignment must not redirect an earlier pickup.
     local marks={}
@@ -72,7 +72,7 @@ local function field_grid(saved)
     if not stable then return end
     local entries,stacks={},{}
     for id,obj in pairs(items) do
-        if not gear.equipped(id) then
+        if not gear.equipped(id) and not inventory_tetris_bolts.throwable(obj:section()) then
             local sec,p=obj:section(),saved[id]
             local key=p and p.sec==sec and p.x and p.y and table.concat({sec,tostring(layout.location(p)),p.x,p.y},"/")
             local it=key and stacks[key]
@@ -130,6 +130,7 @@ function allow_bulk(source,children)
 end
 
 local function fits_ground(grid,obj)
+    if inventory_tetris_bolts.throwable(obj:section()) and IsBolt and IsBolt(obj) then return true end
     local se=alife_object(obj:id())
     return se and se.parent_id==65535 and se:section_name()==obj:section()
         and fits_field(grid,obj:section(),obj)

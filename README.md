@@ -24,7 +24,7 @@ These integrations are optional.
 
 ## Install with Mod Organizer 2
 
-Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile. Before upgrading Inventory Tetris, check the release notes for save compatibility and make a separate save.
+Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile.
 
 1. Close the game. Download the `Inventory-Tetris-vX.Y.Z.zip` asset from the release and select it in MO2’s archive installer. The **Source code** downloads are for development.
 2. Install it as a separate mod with `gamedata` at the top level. Enable only one version of Inventory Tetris and leave Pack-Grid disabled.
@@ -81,6 +81,18 @@ By default, the backpack can rearrange unlocked items to make room. To keep your
 Loose items that need a repack stay on the ground, in the stash or on the body. **Take All** in the loot window takes what fits. **Ctrl + double-click** needs room for the whole stack. When skinning a mutant, parts that don’t fit stay on the carcass and cost no knife wear.
 
 New items can still turn to fit a gap or join a compatible stack. You can sort manually with **Alt + Backspace** or drag loot to a free rig cell or case. Quick Release recovery still works when your pack is off.
+
+## Bolt Pocket
+
+Loose throwing bolts and empty throwable cartridges go straight into two stacks beside or below **Pockets**. They still weigh what they did before. They use no backpack cells and stay with you during Quick Release. The throwable equipped in slot 6 stays separate.
+
+While trading, double-click a Bolt Pocket stack to offer one item or **Ctrl** + double-click to offer the whole stack. You can include other items from your inventory and open containers in the same sale. If you load a save taken before payment, the unpaid offer is cancelled. Give packed items time to return.
+
+To put throwables in a stash or a nested container, pack them first.
+
+1. Open **All** in your inventory. Leave room in the backpack for a **Pack of Throwables**.
+2. With at least **20** loose throwables, right-click either stack and choose **Pack throwables**. The selected type goes in first. For example, clicking 15 bolts uses those bolts and 10 empty cartridges.
+3. Store or sell the pack like any other GAMMA pack. To get the same mix back, return it to your inventory and use it. If it would put you over GAMMA’s loose throwable limit, make room first.
 
 ## Sell from a container
 

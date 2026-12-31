@@ -179,6 +179,9 @@ end
 function current(s,items,stable)
     if not stable or s.incomplete or s.dirty or not s.board or not equipment_matches(s)
         or not same(s.members,items) then return false end
+    for _,it in ipairs(s.board.bolts and s.board.bolts.items or {}) do
+        if not matches(it) then return false end
+    end
     for _,it in ipairs(s.board.items) do
         if it.ci and not matches(it) then return false end
     end
@@ -206,7 +209,7 @@ end
 local bulk,wrapped
 local function reserved(id)
     local obj=id and level.object_by_id(id)
-    return inventory_tetris_trade.locked(id)
+    return inventory_tetris_trade.locked(id) or inventory_tetris_bolt_pack.reserved(id)
         or obj and inventory_tetris_access.consuming(id,obj:section())
 end
 local function projected(gui,bag,obj)
@@ -254,6 +257,10 @@ local function protected_move(gui,value,bag)
     if not inventory_tetris_access.active() then return false end
     local id=type(value)=="number" and value or value and value:id()
     if not id then return false end
+    if gui.mode=="loot" and bag~="npc_bag" then
+        local obj=level.object_by_id(id)
+        if obj and inventory_tetris_bolts.throwable(obj:section()) then return true end
+    end
     if bag~="npc_bag" and reserved(id) then return true end
     if (bulk or gui.it_bulk) and inventory_tetris_storage.guarded(id,"bulk") then return true end
     return gui.mode=="trade" and (bag=="actor_trade_bag" or bag=="actor_equ" or bag=="actor_bag")
@@ -299,7 +306,7 @@ local function protect_actions(class)
     local all=class.Action_Move_All
     if all then
         class.Action_Move_All=function(gui,value,bag,...)
-            if gui.mode=="loot" and inventory_tetris_storage.private(gui.npc_id) then return false end
+            if protected_move(gui,value,bag) then return false end
             local cc=gui.CC and gui.CC[bag]
             local id=type(value)=="number" and value or value and value:id()
             if inventory_tetris_access.active() and id and (reserved(id) or inventory_tetris_equipment.reserved(id) or inventory_tetris_storage.guarded(id,"bulk")
@@ -422,6 +429,10 @@ function start()
             return
         end
         if mode~="loot" then return end
+        if inventory_tetris_bolts.throwable(obj:section()) and belongs(db.actor,obj) then
+            flags.ret_value=false
+            return
+        end
         local gui=ui_inventory and ui_inventory.GUI
         if gui and not inventory_tetris_external.private_check(obj:id())
             and (bulk or (bag and gui.bag_id and bag==gui.bag_id.actor_bag))

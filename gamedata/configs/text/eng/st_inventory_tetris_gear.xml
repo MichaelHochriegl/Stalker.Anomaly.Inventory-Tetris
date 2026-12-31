@@ -2,6 +2,7 @@
 <string_table>
     <string id="st_it_open"><text>Open container</text></string>
     <string id="st_it_label"><text>Edit container label</text></string>
+    <string id="st_it_throwables"><text>Pack throwables</text></string>
     <string id="st_it_send"><text>Send to...</text></string>
     <string id="st_it_label_apply"><text>Apply</text></string>
     <string id="st_it_label_clear"><text>Clear label</text></string>

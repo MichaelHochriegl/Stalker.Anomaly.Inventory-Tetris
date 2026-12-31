@@ -11,10 +11,14 @@ function throwable(sec)
     return sec=="bolt" or sec=="bolt_bullet"
 end
 
+function supported()
+    return original and manager.save_state==save_state and manager.actor_on_first_update
+        and db.actor.inventory_for_each and db.actor.iterate_inventory
+end
+
 function capture(obj)
     local id,sec=obj:id(),obj:section()
-    if not original or manager.save_state~=save_state or not manager.actor_on_first_update
-        or not db.actor.inventory_for_each or not db.actor.iterate_inventory
+    if not supported()
         or not throwable(sec) or not IsBolt or not IsBolt(obj) or alife_object(id)
         or inventory_tetris_storage.record(id) then return end
     serial=serial+1
@@ -92,6 +96,7 @@ end
 function save_state(data,...)
     local function finish(...)
         include_unpaid(data)
+        inventory_tetris_bolt_pack.save(data)
         return ...
     end
     return finish(original(data,...))

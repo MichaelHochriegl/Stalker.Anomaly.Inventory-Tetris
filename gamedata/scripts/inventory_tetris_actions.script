@@ -45,7 +45,7 @@ end
 function allowed(gui,obj,source)
     local cc=gui.CC.actor_bag
     local s=cc and cc.inventory_tetris_state
-    if not obj or not idle(cc,s) or not sendable(s) or inventory_tetris_ground.protected(obj:section()) then return false end
+    if not obj or inventory_tetris_bolts.throwable(obj:section()) or not idle(cc,s) or not sendable(s) or inventory_tetris_ground.protected(obj:section()) then return false end
     local id=obj:id()
     if source=="npc_bag" then
         local panel=gui.CC.npc_bag
@@ -86,7 +86,7 @@ local function capture(cc,s,it,w,slot,m,d)
         if d.concealed[t.id] or loot.hidden(d.source,t.id) then return end
     elseif not it then return end
     if it then
-        if it.excess then return end
+        if it.excess or it.bolt then return end
         t.id,t.sec=it.ids[1],it.sec
         for i,id in ipairs(it.ids) do t.members[i],t.watched[id]=id,true end
     end

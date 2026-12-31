@@ -82,6 +82,8 @@ function visible(gui,id,sec)
         or inventory_tetris_loot.hidden(gui.npc_id,id) or boxes.locked(id) then return end
     local obj,se=level.object_by_id(id),alife_object(id)
     local p=obj and obj:parent()
+    if p and p:id()==gui.npc_id and obj:section()==ci.section and not se
+        and inventory_tetris_bolts.throwable(ci.section) and IsBolt and IsBolt(obj) then return obj,ci end
     if not p or p:id()~=gui.npc_id or obj:section()~=ci.section or not se
         or se.parent_id~=gui.npc_id or se:section_name()~=ci.section then return end
     return obj,ci
@@ -98,7 +100,7 @@ local function source_items(gui,q,it)
 end
 
 local function matches(targets,sec)
-    if boxes.kind(sec) or inventory_tetris_ground.protected(sec) then return false end
+    if inventory_tetris_bolts.throwable(sec) or boxes.kind(sec) or inventory_tetris_ground.protected(sec) then return false end
     for _,target in ipairs(targets) do
         if inventory_tetris_profiles.case(target.sec).accepts(sec) then return true end
     end
