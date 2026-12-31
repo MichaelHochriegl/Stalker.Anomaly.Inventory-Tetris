@@ -439,7 +439,8 @@ end
 
 function authorized(j)
     local t,live=j.terms,sale_terms(j)
-    return t.price==live.price and t.trader==live.trader and t.stamp==live.stamp
+    return (not t.cancelled or j.phase=="returning" or j.phase=="paying")
+        and t.price==live.price and t.trader==live.trader and t.stamp==live.stamp
         and t.count==live.count and t.count>0 and equal_map(t.members,live.members)
         and equal_map(t.roots,live.roots)
 end

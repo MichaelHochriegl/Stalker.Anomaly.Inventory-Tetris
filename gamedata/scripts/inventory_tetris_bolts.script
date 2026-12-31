@@ -1,0 +1,126 @@
+-- X-Ray excludes CSE_ALifeItemBolt from ALife saves. Only GAMMA's two
+-- actor throwables have a native save path. Never make a missing ALife
+-- record sufficient evidence for any other item, or for private storage.
+local manager=itms_manager
+local original=manager and manager.save_state
+local instances=setmetatable({},{__mode="k"})
+local serial=0
+local paying
+
+function throwable(sec)
+    return sec=="bolt" or sec=="bolt_bullet"
+end
+
+function capture(obj)
+    local id,sec=obj:id(),obj:section()
+    if not original or manager.save_state~=save_state or not manager.actor_on_first_update
+        or not db.actor.inventory_for_each or not db.actor.iterate_inventory
+        or not throwable(sec) or not IsBolt or not IsBolt(obj) or alife_object(id)
+        or inventory_tetris_storage.record(id) then return end
+    serial=serial+1
+    local ref={kind="throwable",id=id,sec=sec,stamp="bolt/"..serial}
+    -- Only compare this handle. Never invoke methods on a stale object.
+    instances[ref]=obj
+    return ref
+end
+
+function matches(ref)
+    local obj=level.object_by_id(ref.id)
+    return obj and rawequal(obj,instances[ref]) and obj:section()==ref.sec
+        and IsBolt(obj) and not alife_object(ref.id)
+end
+
+function delivered(ref,list,owner,previous)
+    local id=ref.id
+    if (previous and previous[id]) or not list[id] or not rawequal(list[id],instances[ref])
+        or not matches(ref) then return false end
+    local parent=list[id]:parent()
+    return parent and parent:id()==owner:id()
+end
+
+-- A nested save can run inside give_money. Only that synchronous call
+-- can still compare the actor balance with the pre-payment value. Once
+-- it returns use the recorded result, never a later balance.
+function payment(j,fn,npc)
+    paying=j
+    local ok,result=pcall(fn,j,npc)
+    paying=nil
+    if not ok then error(result) end
+    return result
+end
+
+local function unpaid(j)
+    if j.phase~="paying" then return true end
+    local m=j.payment
+    if m.after_actor then return m.after_actor==m.actor end
+    return paying==j and db.actor:money()==m.actor
+end
+
+-- GAMMA counts actor inventory and slot 6 separately. Include each
+-- outstanding original in that same snapshot exactly once, including
+-- between GE_TRADE_SELL and GE_TRADE_BUY and during a reverse request.
+-- Do not infer a payment from later balances or replay any transfer.
+local function include_unpaid(data)
+    local sales=inventory_tetris_storage.sales()
+    if not sales then return end
+    local pending={}
+    for _,j in ipairs(sales) do
+        if j.bolts and unpaid(j) then
+            for id,p in pairs(j.items) do
+                -- A trader can switch offline before the next receipt
+                -- poll. The issued reservation outlives level visibility.
+                if p.sent and p.ref.kind=="throwable" and instances[p.ref] then
+                    pending[id]=p.sec
+                end
+            end
+        end
+    end
+    if not next(pending) then return end
+    db.actor:inventory_for_each(function(obj)
+        pending[obj:id()]=nil
+        return false
+    end)
+    local slot=db.actor:item_in_slot(6)
+    if slot then pending[slot:id()]=nil end
+    for _,sec in pairs(pending) do
+        data.bolts[sec]=(data.bolts[sec] or 0)+1
+    end
+end
+
+-- axr_main registers the manager function by value after loading all
+-- script definitions. Independent save_state callbacks run in pairs order.
+function save_state(data,...)
+    local function finish(...)
+        include_unpaid(data)
+        return ...
+    end
+    return finish(original(data,...))
+end
+if original then manager.save_state=save_state end
+
+-- Only edit the deep copy. A save does not cancel the running sale.
+-- Restored bolts have new IDs, so discard their transient reservations.
+-- Keep every stamped request and path, but never pay a reduced offer.
+function project(saved,live)
+    local sales=saved.sales
+    if not sales then return end
+    for i=#sales,1,-1 do
+        local j=sales[i]
+        if j.bolts then
+            for id,p in pairs(j.items) do
+                if p.ref.kind=="throwable" then
+                    j.items[id],j.terms.members[id]=nil,nil
+                    j.terms.count=j.terms.count-1
+                end
+            end
+            j.bolts=nil
+            if not next(j.items) then
+                table.remove(sales,i)
+            else
+                if unpaid(live[i]) then j.phase="returning" end
+                j.terms.cancelled=true
+            end
+        end
+    end
+    if #sales==0 then saved.sales=nil end
+end

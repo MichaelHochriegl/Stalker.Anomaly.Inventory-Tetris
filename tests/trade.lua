@@ -394,6 +394,16 @@ return function(t)
     end
     print("PASS #31 refusal before enqueue and exception after dispatch roll back only dispatched objects")
 
+    dofile("tests/bolts.lua")(t,open,offer,function()
+        deep()
+        drag(804)
+        E.inventory_tetris_window.close(s)
+    end,function(balance,trader)
+        if balance then funds,cash=balance,trader end
+        return funds,cash
+    end)
+    placement()
+
     -- Simulate X-Ray clamping debits for unlimited traders. Use the
     -- reported profile and a second profile with a much smaller balance.
     local credit,debit=actor.give_money,npc.give_money
