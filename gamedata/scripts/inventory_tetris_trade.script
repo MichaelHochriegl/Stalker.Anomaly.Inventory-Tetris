@@ -381,14 +381,12 @@ function sell(gui)
     if not guarded(commit,gui) then access.notice(changed); return false end
 end
 
--- Only an explicit unlimited flag from character initialization allows
--- an unchanged trader balance. Unknown and finite profiles need a debit.
-local unlimited_profiles={}
+-- Finite and unknown traders must show an exact debit.
 local function unlimited_funds(npc)
     local profile=npc.profile_name and npc:profile_name()
-    local flag=unlimited_profiles[profile]
+    local flag,source=inventory_tetris_traders.policy(profile)
     local policy=flag==nil and "unknown" or flag and "unlimited" or "finite"
-    access.notice("Trade profile "..tostring(profile).." funds="..policy)
+    access.notice("Trade profile "..tostring(profile).." funds="..policy.." source="..source)
     return flag==true
 end
 
@@ -409,7 +407,7 @@ local function pay(j,npc)
     end
     m.after_actor,m.after_trader=actor:money(),npc:money()
     if accepted and m.after_actor==m.actor+price and m.after_trader==balance then return true end
-    printf("[Inventory Tetris] Sale payment unconfirmed, trader #%d, price %d, actor %d -> %d, trader %d -> %d",
+    printf("[Inventory Tetris] Sale payment unconfirmed, trader #%s, price %s, actor %s -> %s, trader %s -> %s",
         j.trader.id,price,m.actor,m.after_actor,m.trader,m.after_trader)
     if m.after_actor==m.actor then
         if m.after_trader==m.trader-price then
@@ -573,12 +571,7 @@ end
 
 function start(get,rebind)
     places,bind=get,rebind
-    if rawget(_G,"CSpecificCharacterInit") then
-        RegisterScriptCallback("on_specific_character_init",function(id,data)
-            local flag=data and data.money_infinitive
-            if id and flag~=nil then unlimited_profiles[id]=flag==true or flag==1 or flag=="1" end
-        end)
-    end
+    inventory_tetris_traders.start()
     tx.register("trade",{service={pending=function() return dispatching==true end,update=update,resume=resume}})
     RegisterScriptCallback("load_state",function() draft,dispatching,checking=nil,nil,nil; resume() end)
     RegisterScriptCallback("server_entity_on_unregister",function(se)

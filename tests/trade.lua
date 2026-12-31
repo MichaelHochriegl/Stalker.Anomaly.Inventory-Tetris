@@ -426,8 +426,8 @@ return function(t)
             assert(not store.sale())
             placement()
         end
-        -- Even the original trader's exact name and balance cannot
-        -- authorize a credit when character initialization was missed.
+        -- The name and balance alone grant no exception when neither
+        -- the callback nor a configured XML definition is available.
         reject_unchanged()
         local baseline=t.reload()
         local home=o[804]:parent()
@@ -467,6 +467,45 @@ return function(t)
         current,cash="test_finite_trader",rich
         t.fire("on_specific_character_init",current,{money_infinitive=false})
         reject_unchanged()
+        -- #41: repeat with a fresh policy module and no character callbacks.
+        -- One sale starts after reload. The other crosses a second VM reset
+        -- in flight. Both require the original delivery before one credit.
+        local old_traders=E.inventory_tetris_traders
+        local restart,xenotech,loris=dofile("tests/traders.lua")(t)
+        E.inventory_tetris_traders=restart()
+        for _,id in ipairs({805,804}) do
+            current=id==805 and xenotech or loris
+            local prior=credits
+            open()
+            if id==805 then g:Action_Move(o[id],"actor_trade_bag") else deep();drag(id) end
+            assert(offer.indx_id[id])
+            g:TMode_Sell()
+            t.hide()
+            if id==804 then
+                E.inventory_tetris_traders=restart()
+                t.reload()
+            end
+            t.frame(250)
+            assert(funds==1000 and credits==prior and #world.queue==1)
+            world:flush()
+            t.frame(250);t.frame(250)
+            assert(credits==prior+1 and funds==1100 and cash==rich and not store.sale())
+            assert(npc.children[id]==o[id] and not next(world.queue))
+            npc:transfer_item(o[id],id==805 and actor or home)
+            world:flush()
+            restore(baseline)
+            funds=1000
+            placement()
+        end
+        current="finite"
+        reject_unchanged()
+        current=loris
+        local init
+        E.inventory_tetris_traders,init=restart()
+        init(loris,{money_infinitive=false})
+        reject_unchanged()
+        E.inventory_tetris_traders=old_traders
+        print("PASS #41 Xenotech and Loris after VM restart, nested in-flight reload, finite override and rollback")
         npc.name,npc.profile_name=name,profile
         npc.transfer_money,npc.give_money,actor.give_money=nil,debit,credit
         cash=2000
