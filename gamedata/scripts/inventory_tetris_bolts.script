@@ -16,30 +16,32 @@ function supported()
         and db.actor.inventory_for_each and db.actor.iterate_inventory
 end
 
+-- GAMMA keeps one handle per net spawn. Independent level lookups and
+-- inventory callbacks need not return the same Lua userdata for it.
+local function instance(obj)
+    local registry=rawget(_G,"gameobjects_registry")
+    if registry then return registry[obj:id()] end
+    return obj
+end
+
 function capture(obj)
     local id,sec=obj:id(),obj:section()
+    local handle=instance(obj)
     if not supported()
-        or not throwable(sec) or not IsBolt or not IsBolt(obj) or alife_object(id)
+        or not handle or not throwable(sec) or not IsBolt or not IsBolt(obj) or alife_object(id)
         or inventory_tetris_storage.record(id) then return end
     serial=serial+1
     local ref={kind="throwable",id=id,sec=sec,stamp="bolt/"..serial}
     -- Only compare this handle. Never invoke methods on a stale object.
-    instances[ref]=obj
+    instances[ref]=handle
     return ref
 end
 
-function matches(ref)
-    local obj=level.object_by_id(ref.id)
-    return obj and rawequal(obj,instances[ref]) and obj:section()==ref.sec
+function matches(ref,obj)
+    local handle=instances[ref]
+    obj=obj or level.object_by_id(ref.id)
+    return handle and obj and obj:id()==ref.id and rawequal(instance(obj),handle) and obj:section()==ref.sec
         and IsBolt(obj) and not alife_object(ref.id)
-end
-
-function delivered(ref,list,owner,previous)
-    local id=ref.id
-    if (previous and previous[id]) or not list[id] or not rawequal(list[id],instances[ref])
-        or not matches(ref) then return false end
-    local parent=list[id]:parent()
-    return parent and parent:id()==owner:id()
 end
 
 -- A nested save can run inside give_money. Only that synchronous call

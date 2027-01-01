@@ -5,15 +5,18 @@ return function(t)
     setfenv(assert(loadfile(arg[1].."/../Anomaly/gamedata/scripts/slaxml.script")),parser)()
     local xenotech="esc_smart_terrain_5_7_loner_mechanic_stalker"
     local loris="esc_main_base_trader_mlr"
-    local xml=t.upstream("GFY Full Pack","configs/gameplay/character_desc_escape.xml")
+    local function definitions(name)
+        local path="configs/gameplay/"..name..".xml"
+        return t.trade.I.trade_source(path,t.upstream("GFY Full Pack",path))
+    end
     local files={
-        npc_profile=t.upstream("GFY Full Pack","configs/gameplay/npc_profile.xml"),
+        npc_profile=definitions("npc_profile"),
         npc_profile_extra=[[<xml>
             <character id="alias"><specific_character>other_id</specific_character></character>
             <character id="ambiguous"><specific_character>other_id</specific_character></character>
             <character id="ambiguous"><specific_character>second</specific_character></character>
         </xml>]],
-        character_desc_escape=xml,
+        character_desc_escape=definitions("character_desc_escape"),
         broken="<xml><specific_character id='incomplete'><money infinitive='1'/>",
         extra="\239\187\191"..[[<xml>
             <specific_character id="other_id"><money min="37" max="37" infinitive="1"/></specific_character>

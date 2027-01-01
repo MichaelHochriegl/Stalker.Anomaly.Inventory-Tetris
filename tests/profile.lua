@@ -264,6 +264,30 @@ execute(method(raw,"UICellProperties:OnListItemDbClicked"),U,"properties click")
 local inv=upstream("G.A.M.M.A. Accurate Defense Values","scripts/ui_inventory.script")
 local UI=E.ui_inventory.UIInventory
 local I=module("test_interface")
+-- Exercise another installation's trade UI without requiring the CUSTOM
+-- weapon, equipment and rendering mods in that installation.
+do
+    local profile=os.getenv("IT_TEST_TRADE_PROFILE")
+    local gamma=os.getenv("IT_TEST_TRADE_GAMMA") or arg[1]
+    local mods=profile and read(dofile("tests/modlist.lua")(gamma,profile))
+    function I.trade_source(name,default)
+        if not mods then return default end
+        for mod in mods:gmatch("[^\n]+") do
+            if mod:sub(1,1)=="+" then
+                local path=gamma.."/mods/"..mod:sub(2).."/gamedata/"..name
+                local f=io.open(path,"rb")
+                if f then
+                    f:close()
+                    print("Trade test",profile,name,mod)
+                    return read(path)
+                end
+            end
+        end
+        error("missing "..name.." in "..profile)
+    end
+end
+I.trade_inventory=I.trade_source("scripts/ui_inventory.script",inv)
+I.trade_cells=I.trade_source("scripts/utils_ui.script",raw)
 I.UIInventory=UI
 I.CUIScriptWnd={OnKeyboard=function() return false end}
 I.dik_to_bind=function() return 1 end
@@ -280,7 +304,8 @@ execute(method(inv,"UIInventory:On_CC_Mouse2"),I,"inventory right click")
 execute(method(inv,"UIInventory:InitProperties"),I,"properties")
 execute(method(inv,"UIInventory:OnKeyboard"),I,"keyboard")
 for _,name in ipairs({"LMode_PutAll","TMode_Sell","TMode_Buy","TMode_RefreshInventories","TMode_UpdatePrice","Action_Move","Action_Move_All","On_CC_Mouse1_DB","Cond_Childs","Action_Drop","Action_Drop_All","Cond_Move","Cond_Quest","LMode_ResetInventories","LMode_RefreshInventories"}) do
-    execute(method(inv,"UIInventory:"..name),I,name)
+    local source=(name:match("^LMode") or name:match("^Action_Drop")) and inv or I.trade_inventory
+    execute(method(source,"UIInventory:"..name),I,name)
 end
 U.K_M1,U.K_M2,U.E_PRESS,U.E_RELEASE=1,2,1,2
 U.K_SHFT=9

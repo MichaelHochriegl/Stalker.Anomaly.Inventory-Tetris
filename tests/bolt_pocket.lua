@@ -54,16 +54,18 @@ return function(t)
     local s=cc.inventory_tetris_state
     local used,capacity,mass=s.board.used,s.board.capacity,t.mass()
     t.hide()
-    for i=1,24 do spawn(15200+i,i<=15 and "bolt" or "bolt_bullet") end
+    local size=E.inventory_tetris_profiles.throwables_per_pack()
+    local cartridges=size-15+1
+    for i=1,size-1 do spawn(15200+i,i<=15 and "bolt" or "bolt_bullet") end
     t.open()
     assert(not g:IT_CanPackThrowables(o[15201],"actor_bag"))
     t.hide()
-    spawn(15225,"bolt_bullet")
-    spawn(15226,"bolt_bullet")
+    spawn(15200+size,"bolt_bullet")
+    spawn(15201+size,"bolt_bullet")
     t.open()
     local row=s.board.bolts.cells[1]
-    assert(#row[1].ids==15 and #row[2].ids==11)
-    assert(s.board.used==used and s.board.capacity==capacity and math.abs(t.mass()-mass-.26)<.00001)
+    assert(#row[1].ids==15 and #row[2].ids==cartridges)
+    assert(s.board.used==used and s.board.capacity==capacity and math.abs(t.mass()-mass-.01*(size+1))<.00001)
     assert(s.panes.bolts.bottom<=s.panes[false].y and s.panes.bolts.width>=2*s.panes.bolts.dx)
     for i=1,2 do
         local p=s.panes.bolts
@@ -72,10 +74,10 @@ return function(t)
         assert(E.inventory_tetris_view.hit(cc,s)==row[i].ci and not E.inventory_tetris_view.cursor(cc,s))
     end
     local cargo=assert(E.inventory_tetris_packs.contents(s,t.pack:id()))
-    assert(not cargo[15201] and not cargo[15223])
+    assert(not cargo[15201] and not cargo[15200+size])
     local data={}
     t.fire("save_state",data)
-    assert(not data.inventory_tetris.items[15201] and not data.inventory_tetris.items[15225])
+    assert(not data.inventory_tetris.items[15201] and not data.inventory_tetris.items[15200+size])
     local view=t.popup(o[803])
     assert(not t.storage.transfer(cc,s,view,row[1],true,1,1,false,false))
     E.inventory_tetris_window.close(s)
@@ -102,7 +104,7 @@ return function(t)
     menu()
     t.U.UICellProperties.OnListItemDbClicked(t.menu)
     assert(not t.tx.busy() and not o[pack] and not next(pending))
-    check(15,11)
+    check(15,cartridges)
     E.alife_create_item=make
     local stamp,release=E.se_save_var,E.alife_release
     E.se_save_var=function() end
@@ -110,7 +112,7 @@ return function(t)
     menu()
     t.U.UICellProperties.OnListItemDbClicked(t.menu)
     assert(not o[pack] and not next(pending))
-    check(15,11)
+    check(15,cartridges)
     E.se_save_var,E.alife_release=stamp,release
     t.frame()
     assert(not t.tx.busy())
@@ -118,15 +120,15 @@ return function(t)
     t.open()
     menu()
     t.U.UICellProperties.OnListItemDbClicked(t.menu)
-    assert(t.tx.busy() and #pending==25 and tags[pack]=="v1:15:10",tostring(tags[pack]))
+    assert(t.tx.busy() and #pending==size and tags[pack]=="v1:15:"..(size-15),tostring(tags[pack]))
     g:IT_PackThrowables(head,"actor_bag")
-    assert(#pending==25)
+    assert(#pending==size)
     check(0,1)
     for i=1,12 do remove(pending[i]) end
     check(0,1)
     t.frame(10000)
-    assert(#pending==25 and t.tx.busy())
-    for i=13,25 do remove(pending[i]) end
+    assert(#pending==size and t.tx.busy())
+    for i=13,size do remove(pending[i]) end
     t.frame()
     assert(not t.tx.busy())
     check(0,1)
@@ -147,12 +149,12 @@ return function(t)
     t.settle()
     t.hide()
     assert(o[pack]:parent()==a and not t.tx.busy())
-    print("PASS #39 original GAMMA pack verified before spending 25, stale menu, repeated click, delayed removal and locker reload")
+    print("PASS #39 original GAMMA pack verified before spending inputs, stale menu, repeated click, delayed removal and locker reload")
     local normal=t.obj(15301,"bolts_pack")
     assert(api.actor_on_item_use(normal)=="native")
     o[15301]=nil
     local flags={ret_value=true}
-    api.ini_manager={r_float_ex=function() return 25 end}
+    api.ini_manager={r_float_ex=function() return size end}
     api.actor_on_item_before_use(o[pack],flags)
     assert(flags.ret_value==false)
     api.ini_manager=nil
@@ -166,21 +168,21 @@ return function(t)
     check(0,1)
     remove(pack)
     tags[pack]=nil
-    check(15,11)
+    check(15,cartridges)
     t.frame()
-    assert(#arrivals==25)
+    assert(#arrivals==size)
     for i=1,13 do spawn(unpack(arrivals[i])) end
-    check(15,11)
+    check(15,cartridges)
     t.frame(10000)
-    assert(#arrivals==25)
-    for i=14,25 do spawn(unpack(arrivals[i])) end
+    assert(#arrivals==size)
+    for i=14,size do spawn(unpack(arrivals[i])) end
     t.frame()
-    check(15,11)
-    assert(not t.tx.busy() and math.abs(t.mass()-mass-.26)<.00001)
+    check(15,cartridges)
+    assert(not t.tx.busy() and math.abs(t.mass()-mass-.01*(size+1))<.00001)
     for _,birth in ipairs(arrivals) do remove(birth[1]) end
-    remove(15226)
+    remove(15201+size)
     assert(math.abs(t.mass()-mass)<.00001)
     E.alife_object,E.IsBolt,E.alife_create_item,E.se_load_var,E.se_save_var=lookup,isbolt,create,load,save
     a.iterate_inventory,a.inventory_for_each=all,each
-    print("PASS #39 normal packs delegated, repack honors cap, delayed exact 15/10 opening and interrupted saves")
+    print("PASS #39 normal packs delegated, repack honors cap, delayed exact mix on opening and interrupted saves")
 end

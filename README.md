@@ -91,7 +91,7 @@ While trading, double-click a Bolt Pocket stack to offer one item or **Ctrl** + 
 To put throwables in a stash or a nested container, pack them first.
 
 1. Open **All** in your inventory. Leave room in the backpack for a **Pack of Throwables**.
-2. With at least **20** loose throwables, right-click either stack and choose **Pack throwables**. The selected type goes in first. For example, clicking 15 bolts uses those bolts and 10 empty cartridges.
+2. With at least **20** loose throwables, right-click either stack and choose **Pack throwables**. The selected type goes in first. For example, clicking 15 bolts uses those bolts and 5 empty cartridges.
 3. Store or sell the pack like any other GAMMA pack. To get the same mix back, return it to your inventory and use it. If it would put you over GAMMA’s loose throwable limit, make room first.
 
 ## Sell from a container

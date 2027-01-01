@@ -22,7 +22,9 @@ return function(t)
     world:spawn(t.obj(11999,"it_pouch_small",.2))
     local spare=-2 -- The new pouch will occupy two cells on the next projection.
     for _,grid in ipairs({s.board,s.board.rig,s.board.pockets}) do spare=spare+grid.capacity-grid.used end
-    for i=1,spare do world:spawn(t.obj(12000+i,"medkit",.1)) end
+    world:spawn(t.obj(22850,"bandage",.1))
+    world:spawn(t.obj(22886,"drug_radioprotector",.1))
+    for i=3,spare do world:spawn(t.obj(12000+i,"medkit",.1)) end
     t.hide()
     local before=t.mass()
     local npc=t.body
@@ -35,13 +37,13 @@ return function(t)
     npc.give_money=function(_,n) cash=cash+n end
     npc.alive=function() return true end
     E.itms_manager.play_item_sound=function() end
-    local text=t.upstream("Obriens_GAMMA_Overhaul_v1.6.2_FOMOD","scripts/utils_ui.script")
+    local text=tr.I.trade_cells
     local U=setmetatable({UICellContainer={},get_item_trade_status=function(obj) return obj:id()==refuse and 1 or 4 end,
         get_item_cost=function(obj) return obj:id()==827 and 30 or 100 end,dup_table=function(x) return x end},{__index=E})
-    for _,name in ipairs({"IsTradable","GetCellCost","TransferItem","RemoveItem"}) do
+    for _,name in ipairs({"GetCell_ID","IsTradable","GetCellCost","TransferItem","RemoveItem"}) do
         t.execute(t.method(text,"UICellContainer:"..name),U,name)
     end
-    local inv=t.upstream("G.A.M.M.A. Accurate Defense Values","scripts/ui_inventory.script")
+    local inv=tr.I.trade_inventory
     local I=setmetatable({UIInventory={}},{__index=E})
     for _,name in ipairs({"CheckItem","Picker_Ownership","Picker_OwnerCell"}) do
         t.execute(t.method(inv,"UIInventory:"..name),I,name)
@@ -62,9 +64,9 @@ return function(t)
     local player,offer=panel("actor_trade_bag"),panel("actor_trade")
     panel("npc_trade_bag")
     panel("npc_trade")
-    local price,warning
+    local price,warning,enabled
     g.player_trade_price={SetText=function(_,str) price=str end}
-    g.player_trade_sell={Enable=function() end}
+    g.player_trade_sell={Enable=function(_,on) enabled=on end}
     g.message_box={InitMessageBox=function() end,SetText=function(_,str) warning=str end,ShowDialog=function() end}
     local function update()
         g.update_info=nil
@@ -158,6 +160,81 @@ return function(t)
         update()
         t.key(key or 9,false)
     end
+    local restart,xenotech,loris=dofile("tests/traders.lua")(t)
+    -- The level binding can allocate a different Lua userdata every time
+    -- it returns the same engine object. The transfer still takes the
+    -- original object, just as X-Ray unwraps the pointer on entry.
+    local function backpack_sales(npc_section,profile_id,limited)
+        local lookup,transfer=E.level.object_by_id,actor.transfer_item
+        local policy,profile,section,debit=E.inventory_tetris_traders,npc.profile_name,npc.section,npc.give_money
+        E.inventory_tetris_traders=restart()
+        npc.section=function() return npc_section end
+        npc.profile_name=function() return profile_id end
+        if not limited then npc.give_money=function(_,n) assert(n==-100) end end
+        local exchange,partner,db_storage=g.On_Item_Exchange,g.GetPartner,E.db.storage
+        for _,name in ipairs({"GetPartner","On_Item_Exchange"}) do
+            t.execute(t.method(inv,"UIInventory:"..name),I,name)
+        end
+        g.GetPartner,g.On_Item_Exchange=I.UIInventory.GetPartner,I.UIInventory.On_Item_Exchange
+        E.db.storage={[npc:id()]={object=npc}}
+        local handles=setmetatable({},{__mode="k"})
+        E.level.object_by_id=function(id)
+            local obj=lookup(id)
+            if id~=22850 and id~=22886 then return obj end
+            local handle=newproxy(true)
+            getmetatable(handle).__index=obj
+            handles[handle]=obj
+            return handle
+        end
+        actor.transfer_item=function(self,item,to)
+            return transfer(self,assert(handles[item]),to)
+        end
+        open()
+        for i,id in ipairs({22850,22886}) do
+            assert(g:On_CC_Mouse1_DB("actor_trade_bag",assert(player.indx_id[id])))
+            update()
+            g:TMode_RefreshInventories()
+            g:TMode_UpdatePrice(g.player_trade_price,g.player_trade_sell,"actor_trade")
+            assert(enabled and price=="100 RU" and offer.indx_id[id] and not player.indx_id[id])
+            if i==1 then
+                -- A replacement with the same ID, section and parent still
+                -- loses the original lifetime stamp during permission checks.
+                local cond,key=g.Cond_Move,"inventory_tetris_public_key"
+                g.Cond_Move=function(self,...)
+                    local ok=cond(self,...)
+                    E.se_save_var(id,nil,key,nil)
+                    return ok
+                end
+                assert(g:TMode_Sell()==false and offer.indx_id[id] and not next(world.queue))
+                g.Cond_Move=cond
+            end
+            g:TMode_Sell()
+            assert(#world.queue==1 and world.queue[1].item==o[id] and not offer.indx_id[id],
+                "enabled Sell left "..o[id]:section().." in the offer")
+            assert(not enabled and price=="0 RU" and funds==1000+100*(i-1))
+            g:TMode_Sell()
+            assert(#world.queue==1)
+            world:flush()
+            t.frame(250)
+            assert(not store.sale() and npc.children[id]==o[id])
+            assert(funds==1000+100*i and cash==2000-(limited and i*100 or 0))
+        end
+        t.hide()
+        E.inventory_tetris_traders,npc.profile_name,npc.section,npc.give_money=policy,profile,section,debit
+        E.level.object_by_id,actor.transfer_item=lookup,transfer
+        g.On_Item_Exchange,g.GetPartner,E.db.storage=exchange,partner,db_storage
+        for _,id in ipairs({22850,22886}) do npc:transfer_item(o[id],actor) end
+        world:flush()
+        funds,cash=1000,2000
+        placement()
+        print("PASS backpack bandage and radioprotector, fresh Lua handles, native offer refresh and one payment each",profile_id)
+    end
+    backpack_sales("m_trader","esc_2_12_stalker_trader")
+    backpack_sales("stalker",xenotech)
+    backpack_sales("stalker",loris)
+    backpack_sales("stalker","army_south_mechan_mlr")
+    backpack_sales("stalker","finite",true)
+    backpack_sales("stalker","unknown",true)
     open()
     assert(s.board.used==s.board.capacity,"expected full player pack")
     root(11999)
@@ -481,7 +558,6 @@ return function(t)
         -- One sale starts after reload. The other crosses a second VM reset
         -- in flight. Both require the original delivery before one credit.
         local old_traders=E.inventory_tetris_traders
-        local restart,xenotech,loris=dofile("tests/traders.lua")(t)
         E.inventory_tetris_traders=restart()
         for _,id in ipairs({805,804}) do
             current=id==805 and xenotech or loris
