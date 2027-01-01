@@ -6,7 +6,11 @@ local access,gear=inventory_tetris_access,inventory_tetris_equipment
 local draft,checking,dispatching,places,bind
 local bolts=inventory_tetris_bolts
 local trade_sound
-local changed="Offer changed. Check the items again."
+
+local function reject(reason,id)
+    access.notice("Trade blocked ("..reason..")"..(id and " #"..id or ""))
+    return false
+end
 
 function active() return draft~=nil end
 
@@ -122,7 +126,7 @@ local function allowed(id,sec)
     return not (gear.equipped(id) or inventory_tetris_wrist.worn(id) or id==bag.slot(13)
         or boxes.locked(id) or store.guarded(id,"sell") or store.releasing(id)
         or access.consuming(id,sec) or access.action_locked(sec) or not access.bound(id,sec)
-        or inventory_tetris_loot.requested(id)
+        or inventory_tetris_loot.requested(id) or inventory_tetris_bolt_pack.reserved(id)
         or (r and (r.count>0 or not store.intact(r) or r.arrivals or r.forward or r.awaiting)))
 end
 
@@ -154,40 +158,54 @@ local function identity(p)
 end
 
 local function delivered(id,p,list,owner,previous)
+    -- A level lookup can allocate fresh userdata for the same object.
+    -- Check the stamped member and live parent across inventory walks.
+    local obj=list[id]
+    local parent=obj and obj:parent()
+    if not parent or parent:id()~=owner:id() or obj:id()~=id then return false end
     if p.ref and p.ref.kind=="throwable" then
-        return bolts.delivered(p.ref,list,owner,previous)
+        return not (previous and previous[id]) and bolts.matches(p.ref,obj)
     end
     return tx.delivered({[id]=p},list,owner,previous)
 end
 
 local function verify(gui,items)
+    if tx.busy() or not access.active() or inventory_tetris_distribution.pending() then
+        return reject("inventory busy or disabled")
+    end
     local ruck,stable=bag.snapshot()
-    if not stable or tx.busy() or not access.active() or inventory_tetris_distribution.pending() then return end
+    if not stable then return reject("inconsistent ruck") end
     local owners,nodes,mounts={},{},{}
     for id,p in pairs(items) do
         local owner,list=db.actor,ruck
-        if not allowed(id,p.sec) or gui.CC.actor_trade_bag.indx_id[id]
-            or not identity(p) then return end
+        if not allowed(id,p.sec) then return reject("item protected or unavailable",id) end
+        if gui.CC.actor_trade_bag.indx_id[id] then return reject("item still in player panel",id) end
+        if not identity(p) then return reject("item identity changed",id) end
         if p.path then
-            if store.guarded_path(p.path,"sell") or not mounts_match(p.path,true,mounts) then return end
+            if store.guarded_path(p.path,"sell") or not mounts_match(p.path,true,mounts) then
+                return reject("locked path or changed mount",id)
+            end
             for i,link in ipairs(p.path) do
                 local prev=p.path[i-1]
                 local parent=prev and store.record(prev.id)
                 local entry=parent and parent.items[link.id]
-                if prev and (not entry or entry.mount or entry.sec~=link.sec) then return end
+                if prev and (not entry or entry.mount or entry.sec~=link.sec) then return reject("changed path",link.id) end
                 if committed(link.id) or gui.CC.actor_trade.indx_id[link.id] or store.releasing(link.id)
-                    or access.consuming(link.id,link.sec) then return end
+                    or access.consuming(link.id,link.sec) then return reject("container in use",link.id) end
             end
             local node=boxes.mount_path(p.path,ruck,false,nil,nodes)
-            if not node or not node.r then return end
+            if not node or not node.r then return reject("container unavailable",id) end
             local hint=node.r.items[id]
             if not hint or hint.sec~=p.sec or hint.mount or hint.x~=p.hint.x or hint.y~=p.hint.y
                 or hint.rotated~=p.hint.rotated or node.r.forward and node.r.forward[id]
-                or node.r.awaiting and node.r.awaiting[id] or node.r.arrivals and node.r.arrivals[id] then return end
+                or node.r.awaiting and node.r.awaiting[id] or node.r.arrivals and node.r.arrivals[id] then
+                return reject("packed item moved",id)
+            end
             owner,list=node.box,node.items
         end
-        if not delivered(id,p,list,owner) or (p.path and not store.storable(list[id]))
-            or not rawequal(list[id],level.object_by_id(id)) then return end
+        if not delivered(id,p,list,owner) or (p.path and not store.storable(list[id])) then
+            return reject("source ownership changed",id)
+        end
         owners[id]=owner
     end
     return owners
@@ -329,20 +347,22 @@ local function dispatch(gui,owner,npc,obj,p)
 end
 
 local function commit(gui)
+    if tx.busy() or not access.active() then return reject("inventory busy or disabled") end
     local original,npc=draft,partner(gui)
+    if not npc then return reject("missing trade partner",gui.npc_id) end
     local d=original
-    if not d and npc then
+    if not d then
         local trader=store.public_ref({id=npc:id(),sec=npc:section(),kind="trader"})
-        if not trader then return false end
+        if not trader then return reject("missing trader identity",npc:id()) end
         d={trader=trader,offer=gui.CC.actor_trade,items={},paths={}}
     end
-    if not d or not d.offer or not npc or not matches(gui,d) or tx.busy() then return false end
+    if not d.offer or not matches(gui,d) then return reject("trade session changed",npc:id()) end
     local cc,items,throwables=d.offer,{},nil
-    if cc.sorter or cc.deferred or gui.item_in_hold then return false end
+    if cc.sorter or cc.deferred or gui.item_in_hold then return reject("offer busy") end
     for id,p in pairs(d.items) do items[id]=p end
     for id in pairs(cc.indx_id) do
         local obj=level.object_by_id(id)
-        if not obj then return false end
+        if not obj then return reject("missing item",id) end
         if not items[id] then
             local sec=obj:section()
             local ref
@@ -352,17 +372,20 @@ local function commit(gui)
             elseif not (IsBolt and IsBolt(obj)) then
                 ref=store.public_ref({id=id,sec=sec,kind="sale"})
             end
-            if not ref then return false end
+            if not ref then return reject("missing item identity",id) end
             local hint=places()[id]
             items[id]={sec=sec,ref=ref,hint=hint and hint.sec==sec and hint or nil}
         end
     end
     local price=quote(cc,items)
-    if not price or price<=0 or not verify(gui,items) then return false end
+    if not price or price<=0 then return reject("invalid offer or price") end
+    if not verify(gui,items) then return false end
     for id in pairs(items) do
-        if not permit(gui,level.object_by_id(id)) then return false end
+        local obj=level.object_by_id(id)
+        if not obj or not permit(gui,obj) then return reject("move refused",id) end
     end
-    if quote(cc,items)~=price or draft~=original or not partner(gui) or not matches(gui,d) then return false end
+    if quote(cc,items)~=price then return reject("offer or price changed") end
+    if draft~=original or not partner(gui) or not matches(gui,d) then return reject("trade session changed",npc:id()) end
     local owners=verify(gui,items)
     if not owners then return false end
     if npc:money()<price then
@@ -390,15 +413,16 @@ local function commit(gui)
     end)
     dispatching=nil
     j.phase=ok and sent and "waiting" or "returning"
+    access.notice("Sale "..j.phase.." for trader #"..j.trader.id..", count="..j.terms.count..", "..price.." RU")
     for id in pairs(items) do cc:RemoveItem_byID(id) end
     refresh(gui)
     return true
 end
 
-function handles_sale() return checking or draft~=nil or store.sale()~=nil end
+function handles_sale() return access.active() or checking or dispatching or draft~=nil or store.sale()~=nil end
 
 function sell(gui)
-    if not guarded(commit,gui) then access.notice(changed); return false end
+    if not guarded(commit,gui) then return false end
 end
 
 -- Finite and unknown traders must show an exact debit.
@@ -463,9 +487,7 @@ local function settle(j)
             if not node or not mounts_match(p.path,false,mounts) then return end
             owner,list=node.box,node.items
         end
-        local parent=stock[id] and stock[id]:parent()
-        local arrived=parent and parent:id()==npc:id() and not carried[id]
-            and delivered(id,p,stock,npc,list)
+        local arrived=not carried[id] and delivered(id,p,stock,npc,list)
         local r=p.path and store.record(p.path[#p.path].id)
         if arrived and r and not p.received then
             store.expect(r,nil,id,p,j.trader)
@@ -502,6 +524,7 @@ local function settle(j)
         elseif not pay(j,npc) then return end
     end
     store.finish_sale(j)
+    access.notice("Sale "..(returning and "returned" or "paid").." for trader #"..j.trader.id..", "..j.price.." RU")
     local gui=ui_inventory.GUI
     refresh(gui)
     if not returning and gui and gui.mode=="trade" and gui:IsShown() and gui.npc_id==j.trader.id

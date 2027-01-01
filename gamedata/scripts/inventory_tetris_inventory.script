@@ -317,31 +317,13 @@ local function protect_actions(class)
             return bulk_action(gui,all,value,bag,...)
         end
     end
-    -- Some trade UI add-ons place offers directly in the sale list.
-    -- Refuse the whole sale before GAMMA calculates the price.
+    -- One validator handles every member, including items added directly
+    -- to the offer by a UI add-on and cargo from a private locker.
     local sell=class.TMode_Sell
     if sell then
         class.TMode_Sell=function(gui,...)
-            local offer=gui.CC and gui.CC.actor_trade
-            if inventory_tetris_trade.handles_sale() then return inventory_tetris_trade.sell(gui) end
-            if offer and inventory_tetris_access.active() then
-                for id in pairs(offer.indx_id or {}) do
-                    local obj=level.object_by_id(id)
-                    if reserved(id) or not loose(obj) or inventory_tetris_equipment.rig_id()==id
-                        or inventory_tetris_storage.count(id)>0 then return false end
-                    if inventory_tetris_equipment.reserved(id) then
-                        inventory_tetris_access.notice("Remove the mounted pouch from the offer first.")
-                        return false
-                    end
-                    if inventory_tetris_storage.guarded(id,"sell") then
-                        inventory_tetris_access.notice("Remove locked items from the offer first.")
-                        return false
-                    end
-                end
-                -- GAMMA pays immediately, before the actor loses the
-                -- items. Use the same receipt barrier for ordinary NPC
-                -- sales so a refresh cannot sell a queued object twice.
-                if gui.mode=="trade" then return inventory_tetris_trade.sell(gui) end
+            if gui.mode=="trade" and inventory_tetris_trade.handles_sale() then
+                return inventory_tetris_trade.sell(gui)
             end
             return sell(gui,...)
         end

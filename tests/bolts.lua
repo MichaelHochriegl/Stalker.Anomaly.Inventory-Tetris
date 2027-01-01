@@ -151,6 +151,19 @@ return function(t,open,offer,packed,money)
     assert(not store.sale() and not next(w.queue))
     offer:Reinit({})
     t.hide()
+    -- The spawn registry identifies the bolt even when the level lookup,
+    -- actor inventory and NPC inventory each supply a different handle.
+    local registry,resolve,transfer=E.gameobjects_registry,E.level.object_by_id,a.transfer_item
+    E.gameobjects_registry=o
+    E.level.object_by_id=function(id)
+        local obj=resolve(id)
+        if obj and id==b then return setmetatable({},{__index=obj}) end
+        return obj
+    end
+    a.transfer_item=function(self,obj,to)
+        assert(obj:id()==b)
+        transfer(self,o[b],to)
+    end
     open()
     add(b)
     sell(1)
@@ -181,6 +194,7 @@ return function(t,open,offer,packed,money)
     t.frame(5000)
     balances(100)
     assert(npc.children[b]==item and not store.sale())
+    E.gameobjects_registry,E.level.object_by_id,a.transfer_item=registry,resolve,transfer
     local paid=state(1,1)
     t.fire("load_state",paid)
     t.fire("actor_on_first_update")
