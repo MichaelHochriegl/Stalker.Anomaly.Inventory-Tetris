@@ -39,6 +39,8 @@ end
 local function reserved_ids(blocked)
     local ids=inventory_tetris_inventory.equipped_ids()
     local hip,rig=gear.hip_saved(),gear.saved()
+    local back=gear.pack_saved and gear.pack_saved()
+    if back then for _,ref in pairs(back.mounts) do ids[ref.id]=true end end
     if hip then ids[hip.id]=true end
     if rig then
         ids[rig.id]=true

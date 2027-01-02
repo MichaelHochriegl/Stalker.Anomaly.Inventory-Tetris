@@ -134,13 +134,13 @@ end
 -- pouch can invalidate a cell even when the owner and locker still match.
 local function mounts_match(path,selling,cache)
     for _,link in ipairs(path) do
-        if link.kind=="rig" then
+        if link.kind=="rig" or link.kind=="pack" then
             local r=store.record(link.id)
             local refs=r and ((cache and cache[r]) or inventory_tetris_pouches.mounts(r.items))
             if cache and r then cache[r]=refs end
-            if not refs or not link.mounts then return false end
+            if not refs or (not link.mounts and (link.kind=="rig" or next(refs))) then return false end
             for _,side in ipairs({"left","right"}) do
-                local a,b=link.mounts[side],refs[side]
+                local a,b=link.mounts and link.mounts[side],refs[side]
                 if a or b then
                     if not a or not b or a.id~=b.id or a.key~=b.key or a.sec~=b.sec then return false end
                     if selling and side==link.side and store.guarded(a.id,"sell") then return false end

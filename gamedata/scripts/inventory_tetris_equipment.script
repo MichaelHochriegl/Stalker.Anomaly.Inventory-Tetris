@@ -18,11 +18,47 @@ local function copy_mounts(items)
     end
     return out
 end
+-- Slot 13 is native. Only the two attached shell identities belong in
+-- this record. Keep a separate lifetime stamp on the physical host.
+local back
+function pack_saved()
+    if back then return {id=back.id,sec=back.sec,key=back.key,mounts=copy_mounts(back.mounts)} end
+end
+function wear_pack(ref)
+    if not ref then back=nil return true end
+    if type(ref)~="table" or type(ref.key)~="number" or ref.key<=0 or ref.key%1~=0
+        or type(ref.id)~="number" or ref.id<1 or ref.id>=65535 or ref.id%1~=0
+        or type(ref.sec)~="string" or not profiles.has_backpack(ref.sec) then return false end
+    local slots=copy_mounts(ref.mounts)
+    if not next(slots) then return false end
+    back={id=ref.id,sec=ref.sec,key=ref.key,mounts=slots}
+    return true
+end
+function pack_matches(ref)
+    local obj=db.actor:item_in_slot(13)
+    return obj and obj:id()==ref.id and obj:section()==ref.sec
+        and inventory_tetris_storage.mount_matches(ref.id,ref.sec,ref.key)
+end
+function same_pack(ref)
+    if not back or not ref then return back==ref end
+    if back.id~=ref.id or back.sec~=ref.sec or back.key~=ref.key or not pack_matches(ref) then return false end
+    for _,side in ipairs({"left","right"}) do
+        local a,b=back.mounts[side],ref.mounts[side]
+        if a or b then
+            if not a or not b or a.id~=b.id or a.sec~=b.sec or a.key~=b.key
+                or not mounted_object("pack_"..side) then return false end
+        end
+    end
+    return true
+end
+function pack_side(kind)
+    if kind=="pack_left" then return "left" elseif kind=="pack_right" then return "right" end
+end
 function saved()
     if worn then return {id=worn.id,sec=worn.sec,mounts=copy_mounts(worn.mounts)} end
 end
 function load(record)
-    worn=nil
+    worn,back=nil,nil
     if type(record)=="table" and is_rig(record.sec) and type(record.id)=="number"
         and record.id>=1 and record.id<=65535 and record.id==math.floor(record.id) then
         worn={id=record.id,sec=record.sec,mounts=copy_mounts(record.mounts)}
@@ -40,12 +76,26 @@ function rig_id()
     return obj and obj:id() or nil
 end
 function mounted_object(side)
+    local socket=pack_side(side)
+    if socket then
+        local ref=back and back.mounts[socket]
+        if not ref or not inventory_tetris_storage.mount_matches(back.id,back.sec,back.key)
+            or not inventory_tetris_storage.mount_matches(ref.id,ref.sec,ref.key) then return end
+        local obj=level.object_by_id(ref.id)
+        if obj and obj:section()==ref.sec and inventory_tetris_inventory.loose(obj) then return obj end
+        return
+    end
     local r=worn and worn.mounts[side]
     if not r or not rig() or not inventory_tetris_storage.mount_matches(r.id,r.sec,r.key) then return end
     local obj=level.object_by_id(r.id)
     if obj and obj:section()==r.sec and inventory_tetris_inventory.loose(obj) then return obj end
 end
 function mounted(id)
+    if back then
+        for side,ref in pairs(back.mounts) do
+            if ref.id==id then return mounted_object("pack_"..side)~=nil end
+        end
+    end
     if not worn then return false end
     for side,r in pairs(worn.mounts) do
         if id==r.id then return mounted_object(side)~=nil end
@@ -108,6 +158,14 @@ function wear(obj,mounts)
 end
 function forget(id)
     if belt and id==belt.id then belt=nil end
+    -- A real removal invalidates only this host or socket. Transfers own
+    -- their temporary drop callbacks until both inventories confirm.
+    if back and not inventory_tetris_transfer.busy() then
+        for side,ref in pairs(back.mounts) do
+            if ref.id==id then back.mounts[side]=nil end
+        end
+        if id==back.id or not next(back.mounts) then back=nil end
+    end
     if not worn then return end
     if worn.id==id then worn=nil; sync(false); return end
     -- Moving the complete rig to its locker also fires actor_on_item_drop.
@@ -205,11 +263,12 @@ function pocket_count(obj)
     return fallback[SYS_GetParam(0,sec,"kind")] or 2
 end
 
-function backpack(sec)
+function backpack(sec,mounts)
     if not sec then return profiles.backpack(nil) end
     local override=configured(sec,"inventory_tetris_bag_rows")
     local rating=tonumber(SYS_GetParam(2,sec,"additional_inventory_weight",0))
     if not rating or rating<=0 then rating=tonumber(SYS_GetParam(2,sec,"additional_inventory_weight2",0)) end
+    if (not override or (mounts and next(mounts))) and profiles.has_backpack(sec) then return profiles.expanded(sec,mounts) end
     return profiles.backpack(sec,override,rating)
 end
 
@@ -225,6 +284,10 @@ function current()
     local bs=bag and bag:section() or false
     if vs~=outfit then pockets=pocket_count(suit); outfit=vs end
     if bs~=pack then storage=backpack(bs); pack=bs end
+    local bag_profile=storage
+    if back and bs==back.sec and pack_matches(back) then
+        bag_profile=backpack(bs,back.mounts)
+    end
     local profile=capacity()
-    return profile and profile.rows or 0,storage.rows,pockets,profile,storage
+    return profile and profile.rows or 0,bag_profile.rows,pockets,profile,bag_profile
 end

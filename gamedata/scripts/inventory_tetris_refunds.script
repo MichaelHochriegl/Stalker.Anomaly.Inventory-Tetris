@@ -40,13 +40,13 @@ local function capture(weapon,totals,places)
     for sec,g in pairs(groups) do if g.sum~=totals[sec] then groups[sec]=nil end end
     if not next(groups) then return end
     return {weapon=weapon:id(),sec=weapon:section(),totals=totals,groups=groups,
-        rig=gear.rig_id(),worn=gear.saved(),hip=gear.hip_key(),pack=inventory.slot(13),suit=inventory.slot(7)}
+        rig=gear.rig_id(),worn=gear.saved(),back=gear.pack_saved(),hip=gear.hip_key(),pack=inventory.slot(13),suit=inventory.slot(7)}
 end
 
 local function current(r)
     local gun=level.object_by_id(r.weapon)
     if not gun or gun:section()~=r.sec or not inventory.belongs(db.actor,gun) or not available()
-        or r.rig~=gear.rig_id() or r.hip~=gear.hip_key()
+        or not gear.same_pack(r.back) or r.rig~=gear.rig_id() or r.hip~=gear.hip_key()
         or r.pack~=inventory.slot(13) or r.suit~=inventory.slot(7) then return false end
     local worn=gear.saved()
     for _,side in ipairs({"left","right"}) do

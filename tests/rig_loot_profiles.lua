@@ -47,7 +47,7 @@ local function run(profile)
         db={storage={},actor={}},character_community=function(o) return o.comm end,
         ranks={get_obj_rank_name=function(o) return o.rank end},
         enble_trade_items=true,items_by_npc={},item_by_community={},flags={},
-        decide_items_to_keep=noop,try_spawn_ammo=noop,try_spawn_ubgl_ammo=noop,
+        decide_items_to_keep=noop,try_spawn_grenades=noop,try_spawn_ammo=noop,try_spawn_ubgl_ammo=noop,
         try_spawn_powders=noop,try_spawn_bullets=noop,try_spawn_casings=noop,
         try_spawn_sin_artefacts=noop,spawn_cosmetics=noop,printdbg=noop,
         alife_create_item=grant}
@@ -223,7 +223,7 @@ local function run(profile)
     for sec in pairs(keep) do npc.items[#npc.items+1]=sec end
     npc.items[#npc.items+1]="bandage"
     e.scavanger_effect(npc)
-    assert(#created==43)
+    assert(#created==45)
     e.always_keep_item=keep
     created={}
     e.scavanger_effect(npc)
@@ -415,8 +415,8 @@ local function run(profile)
             family=="case" and data or off) end
     end
     local supply={
-        pouch={{"it_pouch_small","it_pouch_medium","it_pouch_medical","it_pouch_utility"},
-            {"it_pouch_large","it_pouch_tall"},{"it_pouch_advanced"}},
+        pouch={{"it_pouch_small","it_pouch_medium","it_pouch_medical","it_pouch_utility","it_pouch_ration"},
+            {"it_pouch_large","it_pouch_tall","it_pouch_salvage"},{"it_pouch_advanced"}},
         hip={{"it_hip_light"},{"it_case_hip"},{"it_hip_cartridge","it_hip_trail"}},
         case={{"it_case_ammo","it_case_food_small"},{"it_case_food","it_case_docs"},
             {"it_case_ammo_large","it_case_magazine","it_case_medical","it_case_pistol","it_case_parts","it_case_weapon"},
@@ -481,7 +481,7 @@ local function run(profile)
             end
         end
     end
-    print("PASS",profile,"11 pouch and 12 case models, body, both stash grades, scavenging, reload and existing gear vetoes")
+    print("PASS",profile,"13 pouch and 12 case models, body, both stash grades, scavenging, reload and existing gear vetoes")
     -- Load the real assignment wrappers, including RNG Attachments on either
     -- side of the hooks. Supply deterministic rewards and no actual game UI.
     local spawn,release_item=t.try_spawn_treasure,e.create_release_item

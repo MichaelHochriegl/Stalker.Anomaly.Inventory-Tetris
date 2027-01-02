@@ -42,7 +42,8 @@ local function endpoint(ctx,s,spec,items)
         local node,path=browser.mount_node(spec.view,items)
         check(node,"Wait for the container to refresh.")
         local leaf=path[#path]
-        check(leaf.kind==(e.side and "rig" or "pack"),"Choose a rig mount or backpack.")
+        check(leaf.kind=="pack" or (e.side and leaf.kind=="rig"),"Choose a mount or backpack.")
+        e.pack=leaf.kind=="pack"
         check(not e.side or cfg.allow_stowed_mounts,"Stored mounts disabled.")
         check(#path==1 or cfg.allow_nested_mounts,"Nested mounts disabled.")
         source(ctx,path[1].source)
@@ -62,6 +63,17 @@ local function endpoint(ctx,s,spec,items)
         check(owner)
         e.owner,e.items,e.board=PUBLIC,list,nil
         ctx.public=true
+    elseif gear.pack_side(e.side) then
+        e.pack,e.side=true,gear.pack_side(e.side)
+        local obj=check(db.actor:item_in_slot(13))
+        check(s.pack==obj:id() and s.board.profile==select(5,gear.current()),"Backpack changed.")
+        if not ctx.back then
+            local prior=gear.pack_saved()
+            check(not prior or gear.pack_matches(prior),"Backpack identity changed.")
+            ctx.back={id=obj:id(),sec=obj:section(),key=prior and prior.key or store.mark_mount(obj:id()),
+                before=prior and prior.mounts or {},after=prior and gear.pack_saved().mounts or {}}
+        end
+        e.mounts,e.sec,e.profile=ctx.back.before,ctx.back.sec,s.board.profile
     elseif e.side then
         local worn=check(gear.saved(),"No rig equipped.")
         check(s.board.rig.profile==select(4,gear.current()))
@@ -70,7 +82,8 @@ local function endpoint(ctx,s,spec,items)
     end
     if e.side then
         check(e.mounts[e.side] or profiles.mount_allowed(e.sec,e.side),"Mount unavailable.")
-        e.offset=check(e.profile.mounts[e.side]).offset
+        local slot=check(e.profile.mounts[e.side])
+        e.offset,e.top=slot.offset,slot.top
         local ref=e.mounts[e.side]
         check(not e.id or (ref and ref.id==e.id),"Pouch changed.")
         e.id=ref and ref.id
@@ -91,7 +104,7 @@ local function pouch(e)
         check(not r and ref.sec==sec and store.mount_matches(e.id,sec,ref.key))
         group.key=ref.key
         for _,it in ipairs(e.board.items) do
-            if (e.path or it.rig) and layout.in_mount(e.profile,it)==e.side then
+            if (e.path or (e.pack and not layout.location(it) and not it.excess) or (not e.pack and it.rig)) and layout.in_mount(e.profile,it)==e.side then
                 check(not it.excess and policy.accepts(it.sec) and not it.container)
                 layout.remember(group.cargo,it)
                 for _,id in ipairs(it.ids) do
@@ -102,7 +115,7 @@ local function pouch(e)
             end
         end
         group.cargo=layout.snapshot(group.cargo)
-        for _,p in pairs(group.cargo) do p.x,p.rig=p.x-e.offset,false end
+        for _,p in pairs(group.cargo) do p.x,p.y,p.rig=p.x-e.offset,p.y-e.top,false end
         check(cfg.allow_loaded_removal or not next(group.cargo),"Empty the pouch first.")
     else
         check(not gear.equipped(e.id))
@@ -241,17 +254,17 @@ local function entry(ctx,id,src,dst,before,after)
 end
 
 local function lane(p,e)
-    return {x=p.x+(e.offset or 0),y=p.y,w=p.w,h=p.h,rotated=p.rotated,sec=p.sec,
-        manual=true,rig=e.side~=nil,pocket=false}
+    return {x=p.x+(e.offset or 0),y=p.y+(e.top or 0),w=p.w,h=p.h,rotated=p.rotated,sec=p.sec,
+        manual=true,rig=e.side~=nil and not e.pack,pocket=false}
 end
 
 local function record(ctx,a,b,g)
     local id=a.id
     local key=g.key or store.mark_mount(id)
-    local before=a.side and {sec=g.sec,mount=a.side,mount_key=key} or loose(a,g)
-    local after=b.side and {sec=g.sec,mount=b.side,mount_key=key} or g.destination
+    local before=a.side and {sec=g.sec,mount=a.side,mount_key=key,pack_mount=a.pack} or loose(a,g)
+    local after=b.side and {sec=g.sec,mount=b.side,mount_key=key,pack_mount=b.pack} or g.destination
     entry(ctx,id,a.owner,b.owner,before,after)
-    if b.side and b.owner==ACTOR then ctx.after[b.side]={id=id,sec=g.sec,key=key} end
+    if b.side and b.owner==ACTOR then (b.pack and ctx.back or ctx).after[b.side]={id=id,sec=g.sec,key=key} end
     if not (a.side and b.side) and (next(g.cargo) or store.record(id)) then
         local r=store.reference("case",g.shell,true)
         if r.box then ctx.owners[id]=binding(r,100) end
@@ -282,7 +295,7 @@ local function plan(ctx,cc,s,from,to)
     ctx.actor,ctx.pack,ctx.worn,ctx.outfit,ctx.wrist_key=s.members,s.pack,s.worn,s.outfit,s.wrist_key
     register_path(ctx,a)
     register_path(ctx,b)
-    if a.side and a.owner==ACTOR then ctx.after[a.side]=nil end
+    if a.side and a.owner==ACTOR then (a.pack and ctx.back or ctx).after[a.side]=nil end
     record(ctx,a,b,first)
     if second then record(ctx,b,a,second) end
     check(tx.mount(ctx))
@@ -319,6 +332,7 @@ local function owners(j)
     local items,stable=bag.snapshot()
     if not stable or j.invalid or (ctx.rig and (gear.rig_id()~=ctx.rig or not items[ctx.rig]
         or items[ctx.rig]:section()~=ctx.sec)) then return end
+    if ctx.back and not gear.pack_matches(ctx.back) then return end
     local live={[ACTOR]={obj=db.actor,items=items}}
     if ctx.source and not store.public_matches(ctx.source) then return end
     if ctx.public then
@@ -381,6 +395,11 @@ end
 local function dispatch(j,live,phase)
     local ctx=j.context
     check(not access.magazine_busy() and bag.equipment_matches(ctx) and bag.same(ctx.actor,live[ACTOR].items))
+    if ctx.back then
+        local b=ctx.back
+        local prior=next(b.before) and {id=b.id,sec=b.sec,key=b.key,mounts=b.before} or nil
+        check(gear.same_pack(prior),"Backpack mounts changed.")
+    end
     for id in pairs(ctx.owners) do check(clean(live[id].r)) end
     for _,rule in ipairs(ctx.rules) do
         local items=live[rule.owner].items
@@ -416,6 +435,15 @@ local function dispatch(j,live,phase)
 end
 
 local function equip(ctx,forward)
+    if ctx.back then
+        local b=ctx.back
+        local slots=forward and b.after or b.before
+        check(gear.pack_matches(b),"Backpack changed.")
+        for _,ref in pairs(slots) do
+            check(store.mount_matches(ref.id,ref.sec,ref.key) and bag.loose(level.object_by_id(ref.id)),"Backpack pouch changed.")
+        end
+        check(gear.wear_pack(next(slots) and {id=b.id,sec=b.sec,key=b.key,mounts=slots} or nil))
+    end
     if not ctx.rig then return end
     check(gear.rig() and not access.magazine_busy())
     check(gear.wear(gear.rig(),forward and ctx.after or ctx.before),"Rig unavailable.")

@@ -32,7 +32,7 @@ class ReleaseTests(unittest.TestCase):
     def test_world_visuals(self):
         tables = (package.ITEMS, package.PACK_ITEMS, package.POUCH_ITEMS, package.CASE_ITEMS)
         files = {path: (package.ROOT / path).read_bytes() for path in package.FILES}
-        self.assertEqual(len(package.WORLD_ASSETS), 42)
+        self.assertEqual(len(package.WORLD_ASSETS), 44)
         package.validate_world_visuals(files)
         # Both the Runner and Courier used this missing optional mesh.
         for key in ("it_pack_runner", "it_pack_courier"):

@@ -4,7 +4,7 @@
 -- Uses local scripts in memory. All objects, config writes, time and UI
 -- controls in this process are fake. No third-party source is packaged.
 local order=arg[2] or "standalone"
-local sections=os.getenv("IT_TEST_SECTIONS") or "Inventory-Sections-v1.0.0-alpha.5"
+local sections=os.getenv("IT_TEST_SECTIONS") or "Inventory-Sections-v1.0.0-beta.1"
 local root = assert(arg[1], "pass the GAMMA directory") .. "/mods/"
 local function read(path)
     local f = assert(io.open(path, "rb"))
@@ -367,7 +367,14 @@ local af=module("antifreeze")
 execute(upstream("468- Inventory Antifreeze - Demonized","scripts/demonized_utils_ui_uicellcontainer_optimize_mcm.script"),af,"Antifreeze")
 options(af.on_mcm_load())
 af.patch()
-for s in upstream("G.A.M.M.A. MCM values - Rename to keep your personal changes","configs/axr_options.ltx"):gmatch("[^\n]+") do
+local function installed_options()
+    local name="G.A.M.M.A. MCM values - Rename to keep your personal changes"
+    local file="configs/axr_options.ltx"
+    local f=io.open(root..name.."/gamedata/"..file,"rb")
+    if f then f:close() else name="CUSTOM_"..name end
+    return upstream(name,file)
+end
+for s in installed_options():gmatch("[^\n]+") do
     local k,v=s:match("^%s*([%w_/]+)%s*=%s*(%S+)")
     if k and config[k]~=nil then
         if v=="false" then config[k]=false elseif v=="true" then config[k]=true else config[k]=tonumber(v) end
@@ -3490,6 +3497,8 @@ local function backpack_tests()
                 end})
             elseif automatic=="hips" or automatic=="field_cycle" then
                 exercise("tests/hips.lua")
+            elseif automatic=="pack_mounts" then
+                exercise("tests/pack_mounts.lua")
             elseif automatic=="pouches" then
                 exercise("tests/pouches.lua")
             elseif automatic=="roster" then
@@ -5662,6 +5671,7 @@ local function backpack_tests()
         direct_tests()
         config["inventory_tetris/kit/loadout"]=true
         loot_tests(popup,"slot_drags")
+        loot_tests(popup,"pack_mounts",nil,"it_pack_freighter")
         loot_tests(popup,"pouches")
         for _,sample in ipairs({
             -- Shell, packed footprint, magazine footprint and target, optional attachment.

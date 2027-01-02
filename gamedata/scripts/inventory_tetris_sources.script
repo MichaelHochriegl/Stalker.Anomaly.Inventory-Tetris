@@ -41,7 +41,11 @@ local function inspect(r,owner,parent,scan,branches)
         if not actual or actual:id()~=r.box or obj:section()~=p.sec then return end
     end
     local lanes={}
-    if r.kind=="rig" then
+    local mounted=r.kind=="rig"
+    if r.kind=="pack" then
+        for _,p in pairs(r.items) do if p.mount then mounted=true break end end
+    end
+    if mounted then
         local groups=inventory_tetris_pouches.audit(r.sec,r.items)
         if not groups then return end
         for side,group in pairs(groups) do

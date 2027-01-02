@@ -177,7 +177,7 @@ local function matches(it)
 end
 
 function current(s,items,stable)
-    if not stable or s.incomplete or s.dirty or not s.board or not equipment_matches(s)
+    if not stable or not inventory_tetris_equipment.same_pack(s.back) or s.incomplete or s.dirty or not s.board or not equipment_matches(s)
         or not same(s.members,items) then return false end
     for _,it in ipairs(s.board.bolts and s.board.bolts.items or {}) do
         if not matches(it) then return false end

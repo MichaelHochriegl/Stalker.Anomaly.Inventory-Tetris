@@ -29,7 +29,7 @@ return function(t)
             local k,v=line:match("^(x_it_%w[%w_]*)%s*=%s*(.*)")
             if k then items[#items+1]={k,v} end
         end
-        assert(#items==43)
+        assert(#items==45)
         return {section_exist=function(_,s)return s=="1" or s=="2" end,
             line_count=function(_,s)return s=="2" and #items or 0 end,
             r_line=function(_,s,i)assert(s=="2");return true,unpack(items[i+1]) end}
@@ -144,7 +144,7 @@ return function(t)
     for _,discount in ipairs({false,true}) do
         achievement=discount
         ui:LoadRecipes()
-        assert(#ui.recipes[2]==42)
+        assert(#ui.recipes[2]==44)
         local notes={}
         for _,sec in ipairs({"recipe_basic_0","recipe_basic_1","recipe_advanced_1","recipe_expert_1"}) do
             local book={section=sec,recipes={}}
@@ -163,7 +163,7 @@ return function(t)
             test_recipe(i,r)
         end
     end
-    print("PASS",t.profile,"42 workshop and note recipes x 2 perk states, toolkit gates, split thread, exact spending and double click")
+    print("PASS",t.profile,"44 workshop and note recipes x 2 perk states, toolkit gates, split thread, exact spending and double click")
     local function preview(i,r)
         seed(r)
         ui.toolkits_state={[r.tool]=true}

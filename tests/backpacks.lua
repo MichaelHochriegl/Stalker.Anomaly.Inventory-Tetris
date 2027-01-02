@@ -13,7 +13,10 @@ local function module(name,env)
 end
 local read=dofile("tests/ini.lua")
 local P=module("profiles",{ini_file=read,inventory_tetris_access={medical=function() return false end},
-SYS_GetParam=function(t,sec,k,def) return def end})
+SYS_GetParam=function(t,sec,k,def)
+    if k=="kind" then return ({water="i_drink",beans="i_food",part="i_part"})[sec] end
+    return def
+end})
 P.init()
 local L=module("layout",{})
 local S=module("sort",{inventory_tetris_layout=L})
@@ -97,6 +100,64 @@ local function test(p,sample,loaded)
     trials=trials+1
     return num
 end
+-- Exhaustively compare the original compartment rectangles, seams and holes
+-- with every legal backpack configuration, including each empty side.
+local names={M="medical",U="utility",R="ration",S="salvage"}
+local matrix={
+    itm_backpack={"","",72},equ_tourist_pack={"","",216},
+    it_pack_runner={"MU","",64},it_pack_forager={"UR","",90},it_pack_courier={"MUR","",102},
+    equ_small_pack={"MU","",112},it_pack_trapper={"URS","",126},it_pack_orderly={"M","MU",140},
+    equ_small_military_pack={"MU","UR",154},equ_military_pack={"MU","",166},
+    it_pack_freighter={"URS","URS",174},it_pack_marksman={"MU","UR",178},
+}
+local combinations=0
+for sec,limits in pairs(matrix) do
+    local base=P.backpack(sec)
+    local function options(side,str)
+        local choices={false}
+        for letter,name in pairs(names) do
+            local item="it_pouch_"..name
+            local allowed=str:find(letter,1,true)~=nil
+            assert(P.mount_allowed(sec,side,item)==allowed,sec)
+            if allowed then choices[#choices+1]={sec=item,n=(letter=="M" or letter=="U") and 4 or 6} end
+        end
+        for _,id in ipairs({"small","medium","large","tall","advanced"}) do
+            assert(not P.mount_allowed(sec,side,"it_pouch_"..id))
+        end
+        return choices
+    end
+    local peak=0
+    for _,left in ipairs(options("left",limits[1])) do
+        for _,right in ipairs(options("right",limits[2])) do
+            local g=P.expanded(sec,{left=left,right=right})
+            combinations=combinations+1
+            assert(g.cols==18 and g.capacity==reference[sec][1]+(left and left.n or 0)+(right and right.n or 0))
+            peak=math.max(peak,g.capacity)
+            for y=1,base.rows do for x=1,base.cols do
+                local a,b=base.map[y][x],g.map[y][x]
+                assert((not a and not b) or a and b and not b.side and a.x==b.x and a.y==b.y and a.w==b.w and a.h==b.h,sec)
+            end end
+            for y=base.rows+1,g.rows do for x=1,g.cols do
+                local p=g.map[y][x]
+                if p then assert(left and x<=2 and p.side=="left" or right and x>=4 and x<=5 and p.side=="right") end
+            end end
+        end
+    end
+    assert(peak==limits[3],sec)
+end
+assert(combinations==62)
+local expanded=P.expanded("it_pack_freighter",{left={sec="it_pouch_ration"},right={sec="it_pouch_salvage"}})
+local bottle,beans,part,strip=item(1,{1,2,"water"}),item(2,{1,1,"beans"}),item(3,{2,2,"part"}),item(4,{2,1,"part"})
+assert(L.inside(expanded,bottle,1,10,false) and L.inside(expanded,bottle,2,10,false))
+assert(L.inside(expanded,beans,1,12,false) and L.inside(expanded,beans,2,12,false))
+assert(not L.inside(expanded,bottle,1,10,true) and not L.inside(expanded,bottle,1,11,false))
+assert(not L.inside(expanded,bottle,1,9,false) and not L.inside(expanded,bottle,4,10,false))
+assert(L.inside(expanded,part,4,10,false) and L.inside(expanded,strip,4,12,false))
+assert(not L.inside(expanded,part,4,11,false) and not L.inside(expanded,strip,1,10,true))
+assert(not L.inside(expanded,beans,3,10,false) and not L.inside(expanded,beans,4,10,false))
+part.container=true
+assert(not L.inside(expanded,part,4,10,false))
+print("PASS",combinations,"backpack mount combinations preserve every base compartment")
 local ini=read([[inventory_tetris\backpacks.ltx]])
 assert(ini:line_count("backpacks")==12)
 for i=0,11 do

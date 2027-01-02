@@ -26,7 +26,7 @@ function report()
         add("CHECK "..fmt,...)
     end
     local function inspect_rig(r)
-        if r.kind~="rig" or not inventory_tetris_profiles.safety_config().audit_pouches
+        if (r.kind~="rig" and r.kind~="pack") or not inventory_tetris_profiles.safety_config().audit_pouches
             or inventory_tetris_transfer.busy() then return end
         local groups,reason=inventory_tetris_pouches.audit(r.sec,r.items)
         if not groups then return warn("rig #%d attachment check failed (%s)",r.id,reason) end
@@ -68,6 +68,17 @@ function report()
             if not inventory_tetris_transfer.busy() and not inventory_tetris_equipment.mounted_object(side) then
                 warn("unverified worn pouch #%d",ref.id)
             end
+        end
+    end
+    local back=inventory_tetris_equipment.pack_saved()
+    if back then
+        for side,ref in pairs(back.mounts) do
+            add("mount pack=#%d %s #%d %s",back.id,side,ref.id,ref.sec)
+            if claims[ref.id] then warn("duplicate worn pouch #%d",ref.id) end
+            claims[ref.id]=back.id
+        end
+        if not inventory_tetris_transfer.busy() and not inventory_tetris_equipment.same_pack(back) then
+            warn("unverified backpack mounts #%d",back.id)
         end
     end
     local routing=inventory_tetris_distribution.status()
@@ -142,7 +153,7 @@ function report()
             local p=r.items[child]
             if p.mount then
                 add("  %s mount #%d %s",p.mount,child,p.sec)
-                if r.kind~="rig" or not store.mount_matches(child,p.sec,p.mount_key) then
+                if (r.kind~="rig" and r.kind~="pack") or not store.mount_matches(child,p.sec,p.mount_key) then
                     warn("unverified stored pouch #%d",child)
                 end
             end

@@ -49,6 +49,14 @@ local function index()
             if claims[ref.id] then blocked[claims[ref.id]]=true end
         end
     end
+    local back=inventory_tetris_equipment.pack_saved()
+    if back then
+        used[back.id]=true
+        for _,ref in pairs(back.mounts) do
+            used[ref.id]=true
+            if claims[ref.id] then blocked[claims[ref.id]]=true end
+        end
+    end
     return {blocked=blocked,used=used}
 end
 
@@ -61,7 +69,7 @@ local function verify(r,idx,tree,lost)
     if lost then
         if not store.orphan(r) then return false end
     elseif not store.valid(r) then return false end
-    if r.kind=="rig" and not inventory_tetris_pouches.audit(r.sec,r.items) then return false end
+    if (r.kind=="rig" or r.kind=="pack") and not inventory_tetris_pouches.audit(r.sec,r.items) then return false end
     local server=store.server_children(r.box)
     if not server then return false end
     local box=store.inventory(r)

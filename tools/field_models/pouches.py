@@ -23,6 +23,18 @@ elif id in ['medical','utility']:
         pocket(0,-3.66,1.28,8.78,6.16,2.85,drab,'none')
     group('Mounting')
     rear_panel(w,d,h,m)
+elif id=='ration':
+    for x in (-4.65,4.65):
+        sleeve_pouch(x,0,0,9.3,25.4,8.5,moss,khaki,'snap')
+        pocket(x,-3.96,.6,8.1,7.8,3.2,drab,'snap')
+    group('Mounting')
+    block((0,4.02,12.7),17.8,1,23.4,drab,.44,'Back board')
+    rear_panel(18.6,9,25.4,khaki)
+elif id=='salvage':
+    sleeve_pouch(0,0,0,19.1,25.3,9.5,tobacco,hide,'slider')
+    softzip(0,-4.8,3.75,17.4,4.2,6.6,charcoal,hide,.72)
+    group('Mounting')
+    rear_panel(19.1,9.5,25.3,hide)
 elif id=='light':
     softzip(0,0,5.47,21.88,6.5,10.94,tobacco,hide,.219)
     panel(0,-3.32,5.32,12.58,4.7,leather)

@@ -207,7 +207,9 @@ function search_ms(id,sec,cfg)
     local _,_,_,_,pack=inventory_tetris_equipment.current()
     if item and cfg.depth_ms>0 then
         local _,height=inventory_tetris_layout.size(item,item.rotated)
-        ms=ms+cfg.depth_ms*(item.y-1)/math.max(1,pack.rows-height)
+        local rows=pack.base_rows or pack.rows
+        local depth=item.y>rows and 1 or (item.y-1)/math.max(1,rows-height)
+        ms=ms+cfg.depth_ms*depth
     end
     if (cfg.other_stack_ms>0 or cfg.full_pack_ms>0) and ms<cfg.max_search_ms then
         local seen={}
