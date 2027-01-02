@@ -13,7 +13,7 @@ blender -b --factory-startup --python-exit-code 1 -P "$art/production.py" -- it_
 
 [production.py](../production.py) selects the Runner or shared gear recipe, creates the editable scene in `$stage/scenes/`, renders a transparent study in `$stage/icons/` and writes the optimized OGF, DDS and two previews in `$stage`. Use any section ID in [WORLD_ASSETS](../../package.py) to build another item.
 
-## Build and check all 42 items
+## Build and check all 44 items
 
 ```sh
 set -e
@@ -28,6 +28,6 @@ blender -b --factory-startup --python-exit-code 1 -P "$art/seat.py" -- "$stage"
 blender -b --factory-startup --python-exit-code 1 -P "$art/boards.py" -- game "$stage"
 ```
 
-[fittings.py](../fittings.py) fits each flap over its pocket and seats the strap ends against the cloth. [wear.py](../wear.py) adds fading, soil, edge wear and corrosion. The construction check covers the 41 shared recipes. The Runner checks its own straps during generation. [seat.py](../seat.py) checks for disconnected parts in all 42 exported meshes.
+[fittings.py](../fittings.py) fits each flap over its pocket and seats the strap ends against the cloth. [wear.py](../wear.py) adds fading, soil, edge wear and corrosion. The construction check covers the 43 shared recipes. The Runner checks its own straps during generation. [seat.py](../seat.py) checks for disconnected parts in all 44 exported meshes.
 
 Inspect the local sheets in `tools/field_models/weathered/boards/` before copying the OGF and DDS pairs to the paths in `WORLD_ASSETS`. Keep the [illustrated inventory icons](../README.md) in place. Run `python3 tools/package.py --check` to validate the runtime assets and archive layout.

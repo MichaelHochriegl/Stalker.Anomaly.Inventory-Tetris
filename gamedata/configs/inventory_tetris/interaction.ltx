@@ -132,9 +132,9 @@ preview_gap = 6
 max_rows = 6
 show_contents = true
 show_icons = true
-; Group cargo by mounted pouch. With grouping off the rig has a single list.
+; Group cargo by mounted pouch. With grouping off the rig or backpack has a single list.
 show_rig_mounts = true
-; Show individual rows under each mount in the rig preview, 1..6 per pouch.
+; Show individual rows under each mount in the gear preview, 1..6 per pouch.
 show_mount_contents = true
 max_pouch_rows = 4
 ; Cargo mass excludes the pouch shell. Offline weights may be unknown.
@@ -364,17 +364,17 @@ allow_rotation = true
 ; Set false to keep a non-fitting ejected mag loose in the ruck.
 drop_if_full = true
 
-; Disable new mounts without trapping items in an existing loadout.
+; Rig and backpack pouches share these options. Existing mounts remain removable.
 [rig_expansions]
 enabled = true
 allow_loaded_attachment = true
 allow_loaded_removal = true
-; Manage attachments through an open rig. External and nested gates also
+; Manage attachments through an open rig or backpack. External and nested gates also
 ; apply to open backpacks used as sources or destinations for a pouch.
 allow_stowed_mounts = true
 allow_nested_mounts = true
 allow_external_mounts = true
-; Drag between two mounting points, including opposite sides of one rig.
+; Drag between two mounting points, including opposite sides of one host.
 allow_mount_transfers = true
 ; Occupied targets exchange both pouches, including their cargo.
 ; Both loaded-item switches above must also allow the operation.

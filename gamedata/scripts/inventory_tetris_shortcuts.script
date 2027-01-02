@@ -36,13 +36,15 @@ function vacancy(board,it,where)
         local grid=layout.destination(board,where)
         for _,other in ipairs(board.items) do
             if layout.location(other)==where and other.sec==it.sec and not other.fixed
-                and (not where or allow_mount or not layout.in_mount(grid,other))
+                and (allow_mount or not layout.in_mount(grid,other))
                 and inventory_tetris_cases.stack_target(board,it,other.x,other.y,where)==other then
                 return other.x,other.y,other.rotated,other
             end
         end
     end
-    if where==true and board.rig.profile and board.rig.profile.mounts and not profiles.expansion_config().allow_quick_transfer then
+    if where==false and board.profile and board.profile.mounts and not allow_mount then
+        board=setmetatable({skip_mounts=true},{__index=board})
+    elseif where==true and board.rig.profile and board.rig.profile.mounts and not profiles.expansion_config().allow_quick_transfer then
         board={rig=setmetatable({skip_mounts=true},{__index=board.rig})}
     end
     local turned=it.rotated==true
@@ -75,7 +77,7 @@ function player_move(cc,s,it,from,where,commit)
     if not grid or grid.capacity==0 then return false,"Unavailable" end
     if not profiles.expansion_config().allow_quick_transfer and
         ((from and (profiles.pouch(from.view.path[#from.view.path].sec) or layout.in_mount(from.board,it)))
-        or (not from and it.rig and layout.in_mount(s.board.rig,it))) then return false,"Move manually" end
+        or (not from and layout.in_mount(layout.destination(s.board,layout.location(it)),it))) then return false,"Move manually" end
     local item=from and boxes.external(from.board,it) or it
     local x,y,turned,merge=vacancy(s.board,item,where)
     if not x then return false,"No room" end
@@ -124,7 +126,7 @@ local function execute(cc,s,p)
     if not profiles.expansion_config().allow_quick_transfer then
         local function pouch(w) return w and profiles.pouch(w.view.path[#w.view.path].sec) end
         if pouch(to) or pouch(from) or (from and it and layout.in_mount(from.board,it))
-            or (not from and it and it.rig and layout.in_mount(s.board.rig,it)) then
+            or (not from and it and layout.in_mount(layout.destination(s.board,layout.location(it)),it)) then
             return false,"Move pouch items manually."
         end
     end

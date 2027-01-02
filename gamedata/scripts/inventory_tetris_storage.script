@@ -642,12 +642,12 @@ function intact(r,path,check_pouches,inspect)
     path=path or {}
     if path[r.id] then return false end
     path[r.id]=true
-    if check_pouches and r.kind=="rig" and not inventory_tetris_pouches.audit(r.sec,r.items) then return false end
+    if check_pouches and (r.kind=="rig" or r.kind=="pack") and not inventory_tetris_pouches.audit(r.sec,r.items) then return false end
     local n=0
     for id,p in pairs(r.items) do
         local se=alife_object(id)
         if not se or se.parent_id~=r.box or se:section_name()~=p.sec then return false end
-        if p.mount and (r.kind~="rig" or not mount_matches(id,p.sec,p.mount_key)) then return false end
+        if p.mount and ((r.kind~="rig" and r.kind~="pack") or not mount_matches(id,p.sec,p.mount_key)) then return false end
         local nested=record(id)
         if nested and not intact(nested,path,check_pouches,inspect) then return false end
         n=n+1
@@ -816,7 +816,7 @@ function reconcile(r,contents,hints,returned)
         local p=hints and hints[id] or r.items[id] or (r.arrivals and r.arrivals[id])
         local sec=obj:section()
         if r.items[id] and r.items[id].sec~=sec then return false end
-        if p and p.mount and (r.kind~="rig" or not mount_matches(id,sec,p.mount_key)) then return false end
+        if p and p.mount and ((r.kind~="rig" and r.kind~="pack") or not mount_matches(id,sec,p.mount_key)) then return false end
         local nested=record(id)
         if nested and (nested.stationary or not valid(nested) or nested==r
             or (not r.items[id] and reaches(nested,r.id))) then return false end

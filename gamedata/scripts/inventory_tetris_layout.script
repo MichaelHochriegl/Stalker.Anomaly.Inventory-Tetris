@@ -47,7 +47,7 @@ function inside(grid,item,x,y,rotated)
     if grid.map then
         local p=grid.map[y][x]
         return p~=nil and not (grid.skip_mounts and p.side) and x+w<=p.x+p.w and y+h<=p.y+p.h
-            and (not p.policy or (not item.container and p.policy.accepts(item.sec)))
+            and (not p.policy or (item.sec~=nil and not item.container and p.policy.accepts(item.sec)))
     end
     return true
 end
@@ -133,7 +133,7 @@ local function scan(grid,item,turned,starts)
     local width=grid.cols
     if w>width or h>grid.rows or (not item.ignore and grid.used+w*h>grid.capacity) then return end
     local k=w*512+h
-    if grid.profile and grid.profile.mounts then k=item.sec.."/"..k end
+    if starts and grid.profile and grid.profile.mounts then k=(item.sec or "").."/"..k end
     local first=starts and starts[k] or 0
     local limit=width*(grid.rows-h+1)
     for n=first,limit-1 do

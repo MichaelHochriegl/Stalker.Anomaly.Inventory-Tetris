@@ -1,5 +1,5 @@
 -- GAMMA Quick Release. The marked inv_backpack receives loose cargo.
--- Its private locker holds only the original, empty slot-13 object.
+-- The private batch contains the original slot-13 object and its empty pouch shells.
 local storage,tx=inventory_tetris_storage,inventory_tetris_transfer
 local packs,access=inventory_tetris_packs,inventory_tetris_access
 local opening,expires,next_check,bind
@@ -72,7 +72,17 @@ function use()
         access.notice("Inventory is changing. Try Quick Release again.")
         return true
     end
+    local attachments={}
+    for id,p in pairs(cargo) do
+        if p.mount then attachments[id],cargo[id]=p,nil end
+    end
     local policy=inventory_tetris_profiles.locks_config().quick_release
+    for id in pairs(attachments) do
+        if policy~="release" and storage.guarded(id) then
+            access.notice("Remove or unlock the attached pouch before Quick Release.")
+            return true
+        end
+    end
     for id,p in pairs(cargo) do
         local child=storage.record(id)
         if keep[p.sec] and not child then
@@ -101,6 +111,7 @@ function use()
         return true
     end
     r.pack,r.section,r.cargo,r.phase=obj:id(),obj:section(),cargo,"opening"
+    if next(attachments) then r.attachments=attachments end
     opening,expires=r.id,time_global()+safety().transfer_timeout_ms
     -- Allocation precedes the transfer journal and the physical slot change.
     -- A wheel search must never survive that window, even if release rolls back.
@@ -137,7 +148,24 @@ end
 
 -- A late outbound event needs its actual destination, even after the
 -- original pack has returned. Never retire either end on a timer alone.
+local function shells(r)
+    local batch={[r.pack]={sec=r.section}}
+    for id,p in pairs(r.attachments or {}) do batch[id]={sec=p.sec} end
+    return batch
+end
+
+local function verified(r,items)
+    local expected=shells(r)
+    for id in pairs(items) do if not expected[id] then return false end end
+    for id,p in pairs(expected) do
+        local obj=items[id]
+        if not obj or obj:section()~=p.sec then return false end
+    end
+    return not r.attachments or inventory_tetris_pouches.mounts(r.attachments)~=nil
+end
+
 local function issued(j,id,p,owner,target)
+    inventory_tetris_pouches.issued(j,id)
     local r=managed((j.old or j.new).id)
     if owner:id()==db.actor:id() then
         -- New public loot can invalidate a reclaim after its receipt.
@@ -196,6 +224,15 @@ local function validate(j,bag,packed)
     local r=managed((j.old or j.new).id)
     local world=storage.host(r)
     if j.old then
+        if r.attachments then
+            local current=assert(packs.shells(bag[r.pack],bag))
+            for id,p in pairs(r.attachments) do
+                local m=current[id]
+                assert(m and m.mount==p.mount and m.mount_key==p.mount_key and m.sec==p.sec,"release mount changed")
+            end
+            for id in pairs(current) do assert(r.attachments[id]) end
+            j.pending_mount={}
+        end
         assert(not r.cancelled and bag[r.pack] and empty(r,world),"release changed")
         for id,p in pairs(r.cargo) do
             local child=storage.record(id)
@@ -207,7 +244,8 @@ local function validate(j,bag,packed)
         end
     else
         assert(empty(r,world) and packed[r.pack] and packed[r.pack]:section()==r.section,"backpack not ready")
-        for id in pairs(packed) do assert(id==r.pack,"unexpected item in private locker") end
+        assert(verified(r,packed),"unexpected item in private locker")
+        if r.attachments then j.pending_mount={} end
     end
 end
 
@@ -228,6 +266,7 @@ local function confirm(j,bag)
     local r=managed((j.old or j.new).id)
     if not storage.original_pack(r) then return false end
     local world=storage.host(r)
+    if r.attachments and not inventory_tetris_pouches.mounts(r.attachments) then return false end
     if j.old then
         local public=storage.children(world)
         if not storage.consistent(r.id,public) or not tx.delivered(r.cargo,public,world,bag) then return false end
@@ -242,7 +281,7 @@ local function confirm(j,bag)
     return world and j.incoming[r.pack] and empty(r,world)
 end
 
-local function restore(r)
+local function restore(r,j)
     if not storage.original_pack(r) or not db.actor:alive() then return end
     local obj=level.object_by_id(r.pack)
     local owner=obj and obj:parent()
@@ -255,6 +294,15 @@ local function restore(r)
             db.actor:move_to_slot(obj,13)
         end
     end
+    if r.attachments then
+        if equipped(obj) then
+            packs.equip_mounts(obj,r.attachments)
+        elseif j then
+            -- Slot occupied or unsuitable outfit. After retiring this release,
+            -- stow just the returned shells in their original spare pack.
+            j.spare={id=r.pack,sec=r.section,items=r.attachments}
+        end
+    end
     if not pack() or equipped(obj) then packs.restore(r.cargo) end
     return true
 end
@@ -262,7 +310,10 @@ end
 local function finish(j,outcome)
     local r=managed((j.old or j.new).id)
     if not r then return end
-    if j.old and outcome=="commit" then r.outbound=nil end
+    if j.old and outcome=="commit" then
+        r.outbound=nil
+        if r.attachments then inventory_tetris_equipment.wear_pack(nil) end
+    end
     observe_deliveries(r)
     -- Both a reclaim and a reversed deployment can leave an outstanding
     -- request. Keep it even if the locker streams out before finalization.
@@ -294,7 +345,7 @@ local function finish(j,outcome)
         mark(r)
     else
         r.phase="cleanup"
-        restore(r)
+        restore(r,j)
         if j.old and j.started and outcome~="commit" then
             -- A refused store may still be in the engine's event queue.
             -- Preserve both destinations until the late events settle.
@@ -346,8 +397,17 @@ function recover(cfg)
             local data=registry()
             local private=storage.server_children(r.box)
             local se=alife_object(r.pack)
-            local owned=private and next(private)==r.pack and not next(private,r.pack) and se and se.parent_id==r.box
-                and r.count==1 and next(r.items)==r.pack and not next(r.items,r.pack) and r.items[r.pack].sec==r.section
+            local expected=shells(r)
+            local owned=private and se and se.parent_id==r.box and storage.consistent(r.box,expected)
+                and (not r.attachments or inventory_tetris_pouches.mounts(r.attachments))
+            local n=0
+            for child,p in pairs(expected) do
+                local actual=alife_object(child)
+                n=n+1
+                if not actual or actual.parent_id~=r.box or actual:section_name()~=p.sec
+                    or not r.items[child] or r.items[child].sec~=p.sec then owned=false end
+            end
+            owned=owned and n==r.count
             if owned and (not data[id] or data[id]==r.section) then
                 if cfg.restore_markers then
                     local missing=level.map_has_object_spot and level.map_has_object_spot(id,"treasure_player")==0
@@ -395,7 +455,7 @@ local function poll()
             if rawget(_G,"actor_stash_patch") then
                 SendScriptCallback("actor_on_before_stash_create",pack(),alife_object(r.id))
             end
-            local ok,reason=tx.exchange("release",world,nil,{[r.pack]={sec=r.section}})
+            local ok,reason=tx.exchange("release",world,nil,shells(r))
             opening=nil
             if not ok then r.phase="cleanup"; remove(r); access.notice(reason) end
         end
@@ -435,15 +495,17 @@ local function poll()
                 if r.return_pending and alife_object(r.pack).parent_id==db.actor:id() then
                     local box=storage.inventory(r,true)
                     local bag,stable=inventory_tetris_inventory.snapshot()
-                    local shell={[r.pack]={sec=r.section}}
+                    local shell=shells(r)
                     local receipts=stable and inventory_tetris_inventory.receipts(bag,shell)
-                    if box and receipts and receipts[r.pack] and box:is_inv_box_empty()
+                    if box and receipts and verified(r,receipts) and box:is_inv_box_empty()
                         and not next(storage.children(box)) and storage.reconcile(r,{},shell,receipts) then
                         r.phase,r.return_pending="cleanup",nil
-                        restore(r)
+                        local late={}
+                        restore(r,late)
                         packs.observe()
                         bind()
                         if empty(r,world) then remove(r) end
+                        if late.spare then packs.stow_return(late.spare) end
                     end
                 elseif not world:is_inv_box_empty() then r.was_full=true
                 elseif not r.return_pending and (r.request or r.was_full) and not inventory_tetris_pickups.received(r.id)
@@ -597,7 +659,9 @@ function start(rebind)
     enabled=true
     tx.register("release",{stationary=true,available=storage.original_pack,cancel_ready=cancel_ready,issued=issued,
         prepare=prepare,validate=validate,before_store=function() end,
-        switch=switch,confirm=confirm,finish=finish,service={update=update,resume=resume,pending=pending}})
+        switch=switch,confirm=confirm,finish=finish,after=function(j)
+            if j.spare then packs.stow_return(j.spare) end
+        end,service={update=update,resume=resume,pending=pending}})
     RegisterScriptCallback("load_state",function() opening,next_check=nil,nil end)
     RegisterScriptCallback("server_entity_on_unregister",function(se)
         -- Between allocation and tx.exchange there is no journal yet.

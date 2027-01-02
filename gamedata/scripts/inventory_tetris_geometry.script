@@ -147,6 +147,17 @@ function measure(board,viewport,ratio,step,line,style,wrist,width_limit,hip,max_
         bottom=max(bottom,w.bottom)
     end
     local b=pane(board,x,bottom+gap,span,left,true)
+    if board.profile and board.profile.mounts then
+        b.mounts={}
+        local half=b.slot.w/2
+        for i,k in ipairs({"left","right"}) do
+            if board.profile.mounts[k] then
+                local y=b.slot.y+b.slot.h+2
+                b.mounts["pack_"..k]={x=b.slot.x+(i-1)*half+1,y=y,w=half-2,h=pitch}
+                b.bottom=max(b.bottom,y+pitch)
+            end
+        end
+    end
     result[false],result.bottom=b,b.bottom+2
     return result
 end

@@ -36,7 +36,7 @@ local function eligible_move(t)
     if not q.enabled or (t.loot and not q.from_loot) then return false end
     if not cfg.expansion_config().allow_quick_transfer then
         if t.window and (cfg.pouch(t.view.path[#t.view.path].sec) or layout.in_mount(t.source,it)) then return false end
-        if not t.window and it.rig and layout.in_mount(t.board.rig,it) then return false end
+        if not t.window and layout.in_mount(layout.destination(t.board,layout.location(it)),it) then return false end
     end
     return true
 end
@@ -230,7 +230,7 @@ local function main_rows(cc,s,t)
             add("sort",label)
         end
     end
-    if t.mount or t.slot=="left" or t.slot=="right" then add("detach","Detach pouch") end
+    if t.mount or t.slot=="left" or t.slot=="right" or inventory_tetris_equipment.pack_side(t.slot) then add("detach","Detach pouch") end
     if t.it and t.window and t.window.details and t.window.details[t.it] then add("pick","Select individual item") end
     return rows
 end

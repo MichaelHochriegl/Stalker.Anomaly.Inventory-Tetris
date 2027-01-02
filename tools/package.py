@@ -30,7 +30,7 @@ PACK_ITEMS = "gamedata/configs/mod_system_inventory_tetris_backpacks.ltx"
 WORLD_SECTIONS = {
     "pack": "runner forager courier trapper orderly freighter marksman",
     "rig": "patrol smersh cutaway marsh issue hunter drum type56 scout field_mk2 gunner assault_mk2",
-    "pouch": "small medium large tall advanced medical utility",
+    "pouch": "small medium large tall advanced medical utility ration salvage",
     "case": "medical ammo ammo_large food_small food weapon weapon_large magazine parts hip pistol armor docs",
     "hip": "light cartridge trail",
 }
@@ -373,7 +373,7 @@ def validate(files, gamma):
     pouches = set(re.findall(r"^\[(it_pouch_\w+)\]", sections, re.M))
     recipes = set(re.findall(r"^x_(it_pouch_\w+) ", files[RECIPES].decode(), re.M))
     layouts = set(re.findall(r"^(it_pouch_\w+)\s*=", files[POUCH_LAYOUTS].decode(), re.M))
-    if (len(pouches) != 7 or pouches != recipes or pouches != layouts
+    if (len(pouches) != 9 or pouches != recipes or pouches != layouts
             or names != set(re.findall(r"= (st_it_\w+)", sections))):
         raise ValueError("Pouch definitions, recipes, labels and profiles disagree")
     validate_sprites(sections, "pouch", 256, files[POUCHES])

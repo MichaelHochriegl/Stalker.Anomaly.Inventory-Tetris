@@ -35,12 +35,16 @@ it_pouch_tall     = 1x3,      magazine
 it_pouch_advanced = AB/AB/AB, magazine
 it_pouch_medical  = 2x2,      medical
 it_pouch_utility  = AA/BC,    utility
+it_pouch_ration   = AB/AB/CD, ration
+it_pouch_salvage  = AA/AA/BB, salvage
 
 ; Same filter language as containers.ltx. Pouches cannot hold containers.
 [rules]
 magazine = type:magazine
 medical = type:medical
 utility = *,-type:magazine
+ration = kind:i_food,kind:i_drink,kind:i_mutant_raw,kind:i_mutant_cooked
+salvage = kind:i_part
 
 ; Only detached pouches can be marked. Enabled, priority (0..1000).
 [distribution]
@@ -51,3 +55,33 @@ it_pouch_tall     = true, 50
 it_pouch_advanced = true, 50
 it_pouch_medical  = true, 50
 it_pouch_utility  = true, 10
+it_pouch_ration   = true, 50
+it_pouch_salvage  = true, 50
+
+; Only explicit backpack profiles may have mounts. Each side reserves a
+; separate 2x3 area below the original map. Omit a pack to leave it fixed.
+; The rig_expansions switches apply to both hosts. No ready access here.
+[backpack_mounts]
+it_pack_runner = left
+it_pack_forager = left
+it_pack_courier = left
+equ_small_pack = left
+it_pack_trapper = left
+it_pack_orderly = left,right
+equ_small_military_pack = left,right
+equ_military_pack = left
+it_pack_freighter = left,right
+it_pack_marksman = left,right
+
+[backpack_mount_left]
+accepts = medical,utility
+it_pack_forager = utility,ration
+it_pack_courier = medical,utility,ration
+it_pack_trapper = utility,ration,salvage
+it_pack_orderly = medical
+it_pack_freighter = utility,ration,salvage
+
+[backpack_mount_right]
+accepts = utility,ration
+it_pack_orderly = medical,utility
+it_pack_freighter = utility,ration,salvage

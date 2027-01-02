@@ -173,7 +173,7 @@ fire("actor_on_first_update")
 local upgraded={}
 fire("save_state",upgraded)
 assert(upgraded.inventory_tetris_storage.version==2 and upgraded.inventory_tetris_storage.records[11].box==box)
-assert(upgraded.inventory_tetris_storage.revision==2 and not stored.inventory_tetris_storage.revision)
+assert(upgraded.inventory_tetris_storage.revision==3 and not stored.inventory_tetris_storage.revision)
 do
     local function rejected(field,value)
         local snapshot={}

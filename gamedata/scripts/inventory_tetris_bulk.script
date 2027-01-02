@@ -123,7 +123,7 @@ end
 
 local function mounts(path)
     local leaf=path and path[#path]
-    if not leaf or leaf.kind~="rig" then return {} end
+    if not leaf or leaf.kind=="case" then return {} end
     local r=store.record(leaf.id)
     return inventory_tetris_pouches.mounts(r and r.items)
 end
@@ -140,11 +140,12 @@ end
 
 function equipment(g)
     local worn=inventory_tetris_equipment.saved()
-    return same_mounts(g.worn,worn and worn.mounts or {},true)
+    return same_mounts(g.worn,worn and worn.mounts or {},true) and inventory_tetris_equipment.same_pack(g.back)
 end
 
 function snapshot(q,plan)
     local g={moves={},keys={},ids={},where=plan.to,quick=plan.quick}
+    g.back=q.back
     g.worn=q.worn and q.worn.mounts or {}
     g.source=mounts(q.view and q.view.path)
     g.target=mounts(plan.window and plan.window.view.path)

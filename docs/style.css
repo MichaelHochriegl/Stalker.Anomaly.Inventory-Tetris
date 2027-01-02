@@ -291,7 +291,6 @@ kbd { border: 1px solid #66644c; background: #282a20; padding: .03em .38em; }
 .nesting-demo details details { margin: .45rem 0 0 .55rem; }
 .nesting-demo summary { cursor: pointer; font-weight: 700; }
 .nesting-demo summary::marker { color: var(--accent); }
-.equipment-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .shortcut-table { width: 100%; margin-top: 1.2rem; border-collapse: collapse; text-align: left; }
 .shortcut-table th, .shortcut-table td { border-bottom: 1px solid var(--line); padding: .57rem .8rem; vertical-align: top; }
 .shortcut-table thead th { background: var(--panel); color: var(--accent); }

@@ -180,7 +180,7 @@ return function(t,clear,add)
         assert(t.guard.eligible(100,sec,t.actor:id()),"fresh ID retained a disassembly veto")
         count=count+1
     end
-    assert(count==42)
+    assert(count==44)
     clear()
     -- One list can contain hundreds of otherwise identical shells. Count
     -- complete storage traversals instead of relying on host CPU timings.

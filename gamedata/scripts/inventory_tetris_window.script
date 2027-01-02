@@ -1295,7 +1295,7 @@ local function mount_drop(cc,s,d)
     local dst=hit(s,p)
     local m=mount_at(dst,p)
     local side=not dst and inventory_tetris_slots.target(cc,s)
-    if not m and side~="left" and side~="right" and not d.mount then return false end
+    if not m and side~="left" and side~="right" and not inventory_tetris_equipment.pack_side(side) and not d.mount then return false end
     local from=d.mount or {id=d.item.ids[1]}
     if not d.mount and d~=s.drag then from.view=s.window.view end
     local to={}
@@ -1305,7 +1305,7 @@ local function mount_drop(cc,s,d)
         if not dst.board or dst.board~=dst.view.board or dst.view.path[#dst.view.path].kind~="pack" then return true end
         to.view=dst.view
         to.x,to.y=cell(dst,p)
-    elseif side=="left" or side=="right" then to.side=side
+    elseif side=="left" or side=="right" or inventory_tetris_equipment.pack_side(side) then to.side=side
     elseif not side then
         local x,y,where,gap=view.cursor(cc,s)
         if not x or where or gap then return true end
@@ -1436,7 +1436,7 @@ function key(cc,s,key,event,cancel,end_hold,abort_drag)
     if not left and key~=DIK_keys.MOUSE_2 then return end
     if not left and (w.drag or w.moving or s.drag) then return true end
     local under=hit(s,GetCursorPosition())
-    if left and up and under and s.take and (s.take.kind=="left" or s.take.kind=="right") then
+    if left and up and under and s.take and (s.take.kind=="left" or s.take.kind=="right" or inventory_tetris_equipment.pack_side(s.take.kind)) then
         local t=s.take
         inventory_tetris_slots.cancel(s)
         w.ui.ghost:Show(false)

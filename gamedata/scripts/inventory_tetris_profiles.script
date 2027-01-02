@@ -796,7 +796,7 @@ local function mount_permissions(line,rules,list)
     return allowed
 end
 
-local function read_pouches(ini,profiles)
+local function read_pouches(ini,profiles,packs)
     mounts=read(ini,"rig_mounts",sides)
     for sec in pairs(mounts) do
         check(profiles[sec] and profiles[sec].cols<=28,"invalid modular rig "..sec)
@@ -821,6 +821,21 @@ local function read_pouches(ini,profiles)
             if slots[side] then slots[side]=allowed[sec] or allowed.accepts end
         end
     end
+    if ini:section_exist("backpack_mounts") then
+        local slots=read(ini,"backpack_mounts",sides)
+        for sec,s in pairs(slots) do
+            check(packs[sec] and packs[sec].cols>=5 and packs[sec].rows<=61 and not mounts[sec],"invalid modular backpack "..sec)
+            mounts[sec]=s
+        end
+        for _,side in ipairs({"left","right"}) do
+            local allowed=read(ini,"backpack_mount_"..side,function(v) return mount_permissions(v,rules,list) end)
+            check(allowed.accepts,"missing backpack mount default")
+            for key in pairs(allowed) do check(key=="accepts" or packs[key],"unknown backpack "..key) end
+            for sec,s in pairs(slots) do
+                if s[side] then s[side]=allowed[sec] or allowed.accepts end
+            end
+        end
+    end
     apply_distribution(ini,list)
     for sec,p in pairs(list) do
         if not expansions.allow_auto_distribution then p.priority=false end
@@ -834,20 +849,25 @@ end
 -- by section only. Neither physical IDs nor occupancy belong in a profile.
 local composed={}
 function expanded(sec,equipped)
-    local base=rig(sec)
+    local pack=backpacks and backpacks[sec]
+    local base=pack or rig(sec)
     if not base then return end
     local left,right=equipped and equipped.left,equipped and equipped.right
     if not left and not right and not mount_allowed(sec,"left") and not mount_allowed(sec,"right") then return base end
     local key=sec.."/"..(left and left.sec or "").."/"..(right and right.sec or "")
     if composed[key] then return composed[key] end
     local g={cols=base.cols,rows=base.rows,capacity=0,map={},parts={},mounts={},options=expansions}
-    local function append(source,offset,side,policy)
+    -- Pack sockets extend downwards without changing the original width,
+    -- holes, compartment coordinates or retrieval depth.
+    if pack then g.base_rows=base.rows end
+    local function append(source,offset,side,policy,top)
+        top=top or 0
         g.cols=math.max(g.cols,offset+source.cols)
-        g.rows=math.max(g.rows,source.rows)
+        g.rows=math.max(g.rows,top+source.rows)
         g.capacity=g.capacity+source.capacity
         for y=1,g.rows do g.map[y]=g.map[y] or {} end
         for _,part in ipairs(source.parts) do
-            local q={x=part.x+offset,y=part.y,w=part.w,h=part.h,side=side,policy=policy}
+            local q={x=part.x+offset,y=part.y+top,w=part.w,h=part.h,side=side,policy=policy}
             g.parts[#g.parts+1]=q
             for y=q.y,q.y+q.h-1 do
                 for x=q.x,q.x+q.w-1 do g.map[y][x]=q end
@@ -859,9 +879,10 @@ function expanded(sec,equipped)
         local ref=equipped and equipped[side]
         local policy=ref and pouch(ref.sec)
         if policy or mount_allowed(sec,side) then
-            local offset=base.cols+(i-1)*2
-            g.mounts[side]={offset=offset,policy=policy,sec=ref and ref.sec}
-            if policy then append(policy.profile,offset,side,policy) end
+            local offset=pack and (i-1)*3 or base.cols+(i-1)*2
+            local top=pack and base.rows or 0
+            g.mounts[side]={offset=offset,top=top,policy=policy,sec=ref and ref.sec}
+            if policy then append(policy.profile,offset,side,policy,top) end
         end
     end
     composed[key]=g
@@ -975,9 +996,9 @@ function init()
     ok,cfg=pcall(read_search)
     access.retrieval=ok and cfg or search_defaults()
     if not ok and printf then printf("[Inventory Tetris] Invalid backpack retrieval (%s). Using defaults.",tostring(cfg)) end
-    read_pouches(ini_file([[inventory_tetris\pouches.ltx]]),profiles)
-    check(next(profiles),"empty [rigs]")
     local packs=read(b,"backpacks",parse)
+    read_pouches(ini_file([[inventory_tetris\pouches.ltx]]),profiles,packs)
+    check(next(profiles),"empty [rigs]")
     local defaults={allow_disassembly=true,allow_repair=true,allow_workshop_stash=true,
         allow_nearby_stashes=true,prefer_low_condition=true,allow_spare_substitution=false}
     for _,id in ipairs(craft_options) do defaults[id]=true end

@@ -21,7 +21,7 @@ local function label(parent,right)
     if t.SetVTextAlignment then t:SetVTextAlignment(1) end
     return w
 end
-local function mount(kind) return kind=="left" or kind=="right" end
+local function mount(kind) return kind=="left" or kind=="right" or gear.pack_side(kind)~=nil end
 local function worn(kind)
     if mount(kind) then return gear.mounted_object(kind) end
     if kind=="rig" then return gear.rig() end
@@ -249,7 +249,7 @@ local function mount_slots(cc,s,rects)
         u.edge:Show(obj~=nil or theme.expansion_config().show_empty_mounts)
         box(u.bg,2,0,r.w-4,r.h-2)
         u.bg:TextControl():SetFont(theme.caption_font())
-        u.bg:TextControl():SetText(side=="left" and "L" or "R")
+        u.bg:TextControl():SetText((side=="left" or side=="pack_left") and "L" or "R")
         u.bg:TextControl():SetTextColor(theme.color("muted"))
         u.bg:Show(not obj)
         if obj then
@@ -271,6 +271,7 @@ function show(cc,s)
     paint(cc,s,"bag",s.panes[false])
     if s.panes.hip then paint(cc,s,"hip",s.panes.hip) end
     mount_slots(cc,s,s.panes[true].mounts)
+    mount_slots(cc,s,s.panes[false].mounts)
     if s.panes.wrist then wrist_slots(cc,s,s.panes.wrist) end
 end
 
@@ -313,6 +314,12 @@ end
 function accepts(cc,kind,obj)
     if not obj or not obj:parent() or obj:parent():id()~=db.actor:id() then return false end
     if mount(kind) then
+        local side=gear.pack_side(kind)
+        if side then
+            local bag=worn("bag")
+            return bag and (not worn(kind) or theme.expansion_config().allow_mount_swaps)
+                and theme.mount_allowed(bag:section(),side,obj:section())
+        end
         local rig=gear.rig()
         return inventory_tetris_pouches.accepts(kind,obj) or (rig and inventory_tetris_profiles.expansion_config().allow_mount_swaps
             and inventory_tetris_profiles.mount_allowed(rig:section(),kind,obj:section()))
@@ -466,7 +473,7 @@ function dragged_pouch(s)
     local t=s.take
     if t and t.key==DIK_keys.MOUSE_1 and t.id and mount(t.kind) and s.targets then
         local u=s.targets[t.kind]
-        if u and u.object==t.id then return u.sec,t.id,s.targets.rig.sec,t.kind end
+        if u and u.object==t.id then return u.sec,t.id,s.targets[gear.pack_side(t.kind) and "bag" or "rig"].sec,t.kind end
     end
 end
 
@@ -474,10 +481,10 @@ function mount_fit(sec,side,other,id,item,drag_id,origin,from)
     if not item or (id and id==drag_id) then return end
     local cfg=theme.expansion_config()
     if from and not cfg.allow_mount_transfers then return false end
-    if id and (not cfg.allow_mount_swaps or (from and not theme.mount_allowed(origin,from,other))) then
+    if id and (not cfg.allow_mount_swaps or (from and not theme.mount_allowed(origin,gear.pack_side(from) or from,other))) then
         return false
     end
-    return theme.mount_allowed(sec,side,item)
+    return theme.mount_allowed(sec,gear.pack_side(side) or side,item)
 end
 
 function mount_color(ok)
@@ -493,7 +500,7 @@ function update(cc,s)
         local fit
         if mount(kind) then
             if not u.object then u.edge:Show(theme.expansion_config().show_empty_mounts or item~=nil) end
-            fit=mount_fit(s.targets.rig.sec,kind,u.sec,u.object,item,id,origin,from)
+            fit=mount_fit(s.targets[gear.pack_side(kind) and "bag" or "rig"].sec,kind,u.sec,u.object,item,id,origin,from)
             if s.loot and item then fit=false end
         end
         local color=u.normal or theme.color("rim")

@@ -81,7 +81,10 @@ end
 -- or changing a hint. Saved attachments remain valid if permissions change.
 local function lanes(sec,items)
     local refs=assert(mounts(items),"unverified pouch stamp or side")
-    local base=assert(profiles.rig(sec),"unknown rig")
+    local pack=profiles.has_backpack(sec)
+    local base=pack and profiles.backpack(sec) or profiles.rig(sec)
+    if (pack or not base) and not next(refs) then return {} end
+    assert(base,"unknown mount host")
     local grid=profiles.expanded(sec,refs)
     local groups={}
     for side,ref in pairs(refs) do
@@ -89,12 +92,13 @@ local function lanes(sec,items)
         groups[side]={id=ref.id,items={}}
     end
     for id,p in pairs(items) do
-        if not p.mount and p.x and p.x>base.cols then
+        if not p.mount and p.x and (pack and p.y>base.rows or not pack and p.x>base.cols) then
             local side=assert(layout.in_mount(grid,p),"cargo outside attached lanes")
             local lane=grid.mounts[side]
-            groups[side].items[id]={x=p.x-lane.offset,y=p.y,sec=p.sec,w=p.w,h=p.h,rotated=p.rotated}
+            groups[side].items[id]={x=p.x-lane.offset,y=p.y-lane.top,sec=p.sec,w=p.w,h=p.h,rotated=p.rotated}
         elseif not p.mount and p.x and p.w and p.h then
-            assert(p.x+layout.size(p,p.rotated)-1<=base.cols,"cargo crosses pouch seam")
+            local w,h=layout.size(p,p.rotated)
+            assert(pack and (not next(refs) or p.y+h-1<=base.rows) or not pack and p.x+w-1<=base.cols,"cargo crosses pouch seam")
         end
     end
     for side,group in pairs(groups) do validate_layout(grid.mounts[side].policy,group.items) end
@@ -257,7 +261,7 @@ end
 function change(cc,s,side,obj,x,y,where,turned)
     if access.wait_for_magazine() then return false end
     local shell=gear.mounted_object(side)
-    if inventory_tetris_containers.opened() or (obj and shell) then
+    if gear.pack_side(side) or inventory_tetris_containers.opened() or (obj and shell) then
         if where then return false end
         if obj then return inventory_tetris_mounts.move(cc,s,{id=obj:id()},{side=side}) end
         if shell then return inventory_tetris_mounts.move(cc,s,{id=shell:id(),side=side},{x=x,y=y,rotated=turned}) end

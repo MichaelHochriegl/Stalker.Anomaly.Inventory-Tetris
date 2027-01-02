@@ -24,7 +24,7 @@ These integrations are optional.
 
 ## Install with Mod Organizer 2
 
-Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile.
+Start a new character for a first install or a switch from Pack-Grid. Keep Pack-Grid saves in their original profile. Existing Inventory Tetris dev.029 saves can continue with empty backpack mounts. Keep a pre-upgrade save for switching back.
 
 1. Close the game. Download the `Inventory-Tetris-vX.Y.Z.zip` asset from the release and select it in MO2’s archive installer. The **Source code** downloads are for development.
 2. Install it as a separate mod with `gamedata` at the top level. Enable only one version of Inventory Tetris and leave Pack-Grid disabled.
@@ -41,6 +41,33 @@ Start a new character for a first install or a switch from Pack-Grid. Keep Pack-
 - **Leave room for reloads.** With Mags Reloaded, keep spare magazines in your rig or a mounted magazine pouch. By default, the outgoing magazine needs space that was free *before* the swap. If it won’t fit, you drop it.
 
 **Check for DROP before closing inventory.** Overflow appears below the backpack grid. Move it into free cells or a stash. Items still marked **DROP** can fall to the ground when you close inventory from **All**. **HOLD** means no drop is scheduled.
+
+## Fit backpack pouches
+
+Drag a pouch onto **L** or **R** under a worn backpack or in an open spare. Check **Details** for compatible sides. Right-click a fitted pouch to take it off with its contents. Leave room for its loose icon. You can also drag between compatible mounts.
+
+The new cells appear below the existing compartments. Backpack supplies still take time to retrieve under the normal search rules. Keep emergency medicine on your rig, in your hip pouch or in your pockets. Pouches add their own weight without increasing your carry limit.
+
+- **Medical** adds a 2×2 compartment for medicine. **Utility** adds a 2×1 pocket and two single cells for supplies. Both also fit compatible rigs.
+- **Ration** adds two vertical 1×2 sleeves and two single cells for food and drink. **Salvage** adds a 2×2 pocket and a 2×1 pocket for parts. Each takes 2×3 cells when detached. Craft Ration with basic tools and Salvage with advanced tools.
+- Keep magazines in dedicated rig pouches. No expansion pouch holds another container.
+
+| Backpack | Left | Right | Base → maximum cells |
+| --- | --- | --- | ---: |
+| Runner | Medical, Utility | — | 60 → 64 |
+| Backpack | — | — | 72 |
+| Forager | Utility, Ration | — | 84 → 90 |
+| Courier | Medical, Utility, Ration | — | 96 → 102 |
+| Camping | Medical, Utility | — | 108 → 112 |
+| Trapper | Utility, Ration, Salvage | — | 120 → 126 |
+| Orderly | Medical | Medical, Utility | 132 → 140 |
+| Travel | Medical, Utility | Utility, Ration | 144 → 154 |
+| Combat | Medical, Utility | — | 162 → 166 |
+| Freighter | Utility, Ration, Salvage | Utility, Ration, Salvage | 162 → 174 |
+| Marksman | Medical, Utility | Utility, Ration | 168 → 178 |
+| Tourist | — | — | 216 |
+
+**Quick Release** puts eligible supplies from the pouches into the marked stash. Empty it to recover the original backpack with its pouches. If you already put on another backpack, the returned one keeps its attachments as a spare.
 
 ## Move several stacks together
 

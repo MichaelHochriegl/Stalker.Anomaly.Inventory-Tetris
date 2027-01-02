@@ -4,6 +4,7 @@ local gear,layout=inventory_tetris_equipment,inventory_tetris_layout
 local storage,tx=inventory_tetris_storage,inventory_tetris_transfer
 local access=inventory_tetris_access
 local inventory=inventory_tetris_inventory
+local pouches=inventory_tetris_pouches
 local places,rebind
 local last,changed,calling
 
@@ -46,7 +47,22 @@ end
 
 -- In the field there is no UI cell list. Include new pickups from the
 -- physical ruck, but do not grant them a fabricated saved position.
-function contents(s,exclude)
+-- The attached shells have no board cells. Tag them only after taking
+-- the placement snapshot, which deliberately discards non-cell entries.
+function shells(host,bag)
+    local ref=gear.pack_saved()
+    local batch={}
+    if not ref then return batch end
+    if not host or ref.id~=host:id() or ref.sec~=host:section()
+        or not storage.mount_matches(ref.id,ref.sec,ref.key) then return end
+    for side,m in pairs(ref.mounts) do
+        if not bag[m.id] or not gear.mounted_object("pack_"..side) or storage.record(m.id) then return end
+        batch[m.id]={sec=m.sec,mount=side,mount_key=m.key}
+    end
+    return batch
+end
+
+function contents(s,exclude,host)
     local bag,stable=inventory.snapshot(places())
     if not stable or (s and (s.partial or not inventory.current(s,bag,stable))) then return end
     -- During streaming a worn shell can be in the ruck before its
@@ -60,6 +76,12 @@ function contents(s,exclude)
         end
     end
     local out={}
+    local tags=shells(host or db.actor:item_in_slot(13),bag)
+    if not tags then return end
+    local function finish(batch)
+        for id,p in pairs(tags) do batch[id]=p end
+        return batch
+    end
     if s then
         for _,it in ipairs(s.board.items) do
             if not (layout.location(it) or it.excess) then
@@ -70,7 +92,7 @@ function contents(s,exclude)
                 end
             end
         end
-        return layout.snapshot(out)
+        return finish(layout.snapshot(out))
     end
     local saved=places()
     for id,obj in pairs(bag) do
@@ -80,7 +102,7 @@ function contents(s,exclude)
             elseif not layout.location(p) then out[id]=p end
         end
     end
-    return out
+    return finish(out)
 end
 
 function cargo_allowed(obj)
@@ -102,12 +124,37 @@ function restore(batch)
     end
 end
 
+function stow_return(spare)
+    local obj=level.object_by_id(spare.id)
+    if not obj or obj:section()~=spare.sec or not inventory.loose(obj)
+        or not tx.exchange("pack",obj,nil,spare.items,{stow_only=true}) then
+        access.diagnostic("Check the returned backpack and loose pouches.")
+    end
+end
+
 local function validate(j,bag,packed)
+    if j.context and j.context.stow_only then
+        assert(j.old and not j.new and bag[j.old.id] and pouches.audit(j.old.sec,j.outgoing))
+        for id,p in pairs(j.outgoing) do
+            assert(p.mount and bag[id] and not gear.equipped(id) and not storage.record(id))
+        end
+        j.pending_mount={}
+        return
+    end
     local expected=j.old
     if j.context and j.context.already_equipped then expected=j.new end
     assert(current_id()==(expected and expected.id),"backpack changed")
+    local incoming,outgoing=assert(pouches.mounts(j.incoming)),assert(pouches.mounts(j.outgoing))
+    if next(incoming) then assert(pouches.audit(j.new.sec,j.incoming)) end
+    if next(outgoing) then assert(pouches.audit(j.old.sec,j.outgoing)) end
+    if next(incoming) or next(outgoing) then j.pending_mount={} end
+    local current=gear.pack_saved()
+    assert(not current or (j.old and current.id==j.old.id and storage.mount_matches(current.id,current.sec,current.key)))
+    for side,m in pairs(current and current.mounts or {}) do
+        assert(outgoing[side] and outgoing[side].id==m.id and outgoing[side].key==m.key)
+    end
     for id,p in pairs(j.outgoing) do
-        assert(cargo_allowed(bag[id]) and not packed[id],"invalid pack contents")
+        assert((p.mount and gear.mounted(id) or not p.mount and cargo_allowed(bag[id])) and not packed[id],"invalid pack contents")
         local mb=access.magazine(p.sec)
         assert(not mb or not mb.is_carried_mag(id),"pack magazine still in loadout")
     end
@@ -118,10 +165,26 @@ local function validate(j,bag,packed)
     end
 end
 
+function equip_mounts(obj,batch)
+    local mounts=assert(pouches.mounts(batch))
+    if not next(mounts) then return gear.wear_pack(nil) end
+    assert(obj and obj:id()==current_id(),"wrong backpack")
+    for _,m in pairs(mounts) do
+        assert(inventory.loose(level.object_by_id(m.id)) and not storage.record(m.id),"missing pack pouch")
+    end
+    return gear.wear_pack({id=obj:id(),sec=obj:section(),key=storage.mark_mount(obj:id()),mounts=mounts})
+end
+
 local function finish(j,outcome)
     observe()
+    if j.context and j.context.stow_only then
+        if outcome~="commit" then access.diagnostic("Check the returned backpack and loose pouches.") end
+        rebind()
+        return
+    end
     local saved=places()
     if outcome=="commit" then
+        equip_mounts(worn(),j.incoming)
         for id in pairs(j.outgoing) do saved[id]=nil end
         if j.new then saved[j.new.id]=nil end
         restore(j.incoming)
@@ -140,6 +203,7 @@ local function native(gui,fn,obj,bag)
 end
 
 local function switch(j,bag,undo)
+    if j.context and j.context.stow_only then return true end
     local target,other=j.new,j.old
     if undo then target,other=other,target end
     local id=current_id()
@@ -248,7 +312,7 @@ function check()
     local new=worn()
     local items={}
     if old then
-        items=contents(nil,last)
+        items=contents(nil,last,old)
         if not items then last,changed=previous,true return end
     end
     if not next(items) and not (new and storage.record(last)) then return end
@@ -258,8 +322,8 @@ end
 
 function start(get,bind)
     places,rebind=get,bind
-    tx.register("pack",{slot=13,accept_child=allowed_child,validate=validate,before_store=function() end,
-        switch=switch,confirm=function(j) return current_id()==(j.new and j.new.id) end,finish=finish})
+    tx.register("pack",{slot=13,issued=pouches.issued,accept_child=allowed_child,validate=validate,before_store=function() end,
+        switch=switch,confirm=function(j) return (j.context and j.context.stow_only) or current_id()==(j.new and j.new.id) end,finish=finish})
     local function event(obj)
         if obj and is_pack(obj:section()) and not calling and not tx.busy() then changed=true end
     end

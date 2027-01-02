@@ -14,7 +14,10 @@ function kind(sec)
 end
 
 local function profile(link,refs)
-    if link.kind=="pack" then return gear.backpack(link.sec) end
+    if link.kind=="pack" then
+        local r=store.record(link.id)
+        return gear.backpack(link.sec,refs or inventory_tetris_pouches.mounts(r and r.items))
+    end
     if link.kind=="rig" then
         local r=store.record(link.id)
         return inventory_tetris_profiles.expanded(link.sec,refs or inventory_tetris_pouches.mounts(r and r.items))
@@ -162,7 +165,7 @@ local function board_for(node,link,grid,trade)
         local p=node.r and node.r.items[id]
         -- Keep the physical shell in the manifest and in mass accounting.
         -- Its lane represents it in the stowed rig, never a loose grid icon.
-        if not (trade and inventory_tetris_trade.offered(id)) and not (link.kind=="rig" and p and p.mount and profile.mounts and profile.mounts[p.mount]
+        if not (trade and inventory_tetris_trade.offered(id)) and not (link.kind~="case" and p and p.mount and profile.mounts and profile.mounts[p.mount]
             and store.mount_matches(id,p.sec,p.mount_key)) then ids[#ids+1]=id end
     end
     table.sort(ids)
@@ -236,7 +239,7 @@ function peek(id,sec,view,external,side,mount_key)
         -- the final child, read its lane from the parent rig instead.
         if side then
             link=view.path[#view.path]
-            if r or link.kind~="rig" then return end
+            if r or link.kind=="case" then return end
             r=store.record(link.id)
             local p=r.items[id]
             if p.mount~=side or p.mount_key~=mount_key then return end
@@ -250,7 +253,7 @@ function peek(id,sec,view,external,side,mount_key)
         elseif not bag.loose(obj) then return end
     end
     local refs
-    if link.kind=="rig" and r then
+    if link.kind~="case" and r then
         refs=inventory_tetris_pouches.mounts(r.items)
         if not refs then return end
     end
@@ -265,7 +268,7 @@ function peek(id,sec,view,external,side,mount_key)
     local box=store.inventory(r,false)
     if not box then
         data.saved=true
-        if link.kind=="rig" then
+        if link.kind~="case" then
             local cargo={}
             for child,p in pairs(r.items) do if not p.mount then cargo[child]=p end end
             return data,nil,cargo,grid
@@ -605,7 +608,7 @@ function selection(view,board,actor_items,before,target)
     local node=current(view,actor_items,true)
     if not node or (not target and not node.r) or (node.r and not store.consistent(node.r.box,node.r.items)) then return end
     local leaf=view.path[#view.path]
-    if leaf.kind=="rig" then
+    if leaf.kind~="case" then
         local refs=inventory_tetris_pouches.mounts(node.r and node.r.items)
         if not refs or profile(leaf,refs)~=board.profile then return end
     end
@@ -1186,7 +1189,7 @@ function trade_origin(view,it)
     if not view.trade or not verified(view,it,true) then return end
     local path=copy_path(view.path)
     for i,link in ipairs(path) do
-        if link.kind=="rig" then
+        if link.kind~="case" then
             local r=store.record(link.id)
             link.mounts=inventory_tetris_pouches.mounts(r.items)
             if not link.mounts then return end

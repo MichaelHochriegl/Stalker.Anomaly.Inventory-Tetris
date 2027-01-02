@@ -522,6 +522,7 @@ local function finish(outcome)
     else
         warning("Transfer interrupted. Check containers and loose items.")
     end
+    if ok and adapters[j.kind].after then adapters[j.kind].after(j) end
     local gui=ui_inventory and ui_inventory.GUI
     if gui and gui:IsShown() and gui.On_Item_Update then gui:On_Item_Update() end
 end
@@ -876,9 +877,12 @@ local function advance(now)
             return finish("commit")
         end
         if adapter.undo then adapter.undo(j) end
-        if (not j.pending_mount or not next(j.pending_mount))
+        -- Quick Release routes the public cargo through switch. Its reverse
+        -- requests must be issued before checking the outstanding mount set.
+        if (j.kind=="release" or not j.pending_mount or not next(j.pending_mount))
             and complete(j.outgoing,returned,actor) and complete(j.incoming,packed,new,received)
-            and not next(stored) and (not adapter.switch or adapter.switch(j,bag,true)) then
+            and not next(stored) and (not adapter.switch or adapter.switch(j,bag,true))
+            and (not j.pending_mount or not next(j.pending_mount)) then
             return finish("rollback")
         end
         if failed then return finish("partial") end
@@ -996,7 +1000,7 @@ function start()
         local j=job
         if j.kind=="mount" then
             local ctx=j.context
-            if using(id) or (ctx.source and ctx.source.id==id) or ctx.rig==id then j.invalid=true end
+            if using(id) or (ctx.source and ctx.source.id==id) or ctx.rig==id or (ctx.back and ctx.back.id==id) then j.invalid=true end
             for _,link in pairs(ctx.owners) do if link.box==id then j.invalid=true end end
             return
         end

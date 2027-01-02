@@ -14,7 +14,7 @@ return function(E,upstream,method,execute)
     return function()
         local old,lookup=E.game,E.SYS_GetParam
         local translated={}
-        for _,kind in ipairs({"gear","pouches"}) do
+        for _,kind in ipairs({"gear","pouches","backpacks"}) do
             for line in io.lines("gamedata/configs/text/eng/st_inventory_tetris_"..kind..".xml") do
                 local id,value=line:match('id="(.-)"><text>(.-)</text>')
                 if id then translated[id]=value end
@@ -22,7 +22,7 @@ return function(E,upstream,method,execute)
         end
         E.game={translate_string=function(k) return assert(translated[k],k) end}
         E.SYS_GetParam=function(t,sec,key,default)
-            if key=="inv_name_short" then return "st_"..sec:gsub("rig_","") end
+            if key=="inv_name_short" and not sec:match("^equ_") then return "st_"..sec:gsub("rig_","") end
             return lookup(t,sec,key,default)
         end
         E.inventory_tetris_tooltip.install_native()
@@ -34,7 +34,7 @@ return function(E,upstream,method,execute)
         assert(not desc:find("Utility") and not desc:find("Left only"))
         assert(ui.get_obj_desc(obj)==desc)
         local reverse=ui.get_sec_desc("it_pouch_medical")
-        assert(reverse:find("Compatible rigs") and reverse:find("Either side.*Smersh%-AK"))
+        assert(reverse:find("Compatible gear") and reverse:find("Either side.*Smersh%-AK"))
         assert(reverse:find("Left only.*Field Mk II.*Right only.*Assault Mk II"))
         assert(not reverse:find("Patrol") and not reverse:find("medkit") and reverse:find("\\n",1,true))
         assert(ui.get_sec_desc("it_pouch_medical")==reverse)
@@ -93,7 +93,7 @@ return function(E,upstream,method,execute)
         sheet:Reset(obj)
         assert(sheet.rows[2]:find("Right only") and sheet.CC.it_compatible_right[1]=="it_pouch_medical")
         sheet:Reset("it_pouch_medical")
-        assert(sheet.rows[1]:find("Compatible rigs") and sheet.rows[2]:find("Left only"))
+        assert(sheet.rows[1]:find("Compatible gear") and sheet.rows[2]:find("Left only"))
         sheet:Reset("it_rig_scout")
         assert(sheet.lines==2 and sheet.rows[1]:find("Left only") and sheet.rows[2]:find("Right only"))
         assert(table.concat(sheet.CC.it_compatible_left,",")=="it_pouch_small,it_pouch_tall")
@@ -142,10 +142,11 @@ return function(E,upstream,method,execute)
         assert(pool.icons[3].texture=="it_pouch_medical")
         info:Update(nil,"it_pouch_medical")
         info:Update(nil,"it_pouch_medical")
-        assert(pool.labels[1].text:find("Compatible rigs") and pool.labels[2].text:find("Left only"))
-        assert(pool.icons[1].texture=="it_rig_smersh" and not pool.icons[5].shown)
-        local expected={it_rig_field_mk2=true,it_rig_assault_mk2=true,it_rig_scout=true}
-        for i=2,4 do
+        assert(pool.labels[1].text:find("Compatible gear") and pool.labels[2].text:find("Left only"))
+        local expected={it_rig_smersh=true,it_rig_field_mk2=true,it_rig_assault_mk2=true,it_rig_scout=true,
+            it_pack_runner=true,it_pack_courier=true,equ_small_pack=true,it_pack_orderly=true,
+            equ_small_military_pack=true,equ_military_pack=true,it_pack_marksman=true}
+        for i=1,11 do
             local icon=pool.icons[i]
             assert(icon.shown and expected[icon.texture],icon.texture)
             expected[icon.texture]=nil

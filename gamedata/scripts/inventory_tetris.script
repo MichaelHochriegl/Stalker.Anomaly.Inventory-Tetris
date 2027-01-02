@@ -1,5 +1,5 @@
 -- Inventory Tetris for Anomaly / GAMMA. The game retains ownership of all items.
-local VERSION="1.0.0-dev.029"
+local VERSION="1.0.0-dev.030"
 local inventory=inventory_tetris_inventory
 local cartons=inventory_tetris_cartons
 local browser=inventory_tetris_window
@@ -12,8 +12,8 @@ local function log(fmt,...) printf("[Inventory Tetris] "..fmt,...) end
 
 local function save(data)
     inventory_tetris_profiles.save_stacking(data)
-    if columns or next(places) or inventory_tetris_equipment.saved() or inventory_tetris_equipment.hip_saved() then
-        data.inventory_tetris={version=4,hip=inventory_tetris_equipment.hip_saved(),worn=inventory_tetris_equipment.saved(),cols=columns,rig_rows=rig_rows,items=inventory_tetris_layout.snapshot(places)}
+    if columns or inventory_tetris_equipment.pack_saved() or next(places) or inventory_tetris_equipment.saved() or inventory_tetris_equipment.hip_saved() then
+        data.inventory_tetris={version=4,back=inventory_tetris_equipment.pack_saved(),hip=inventory_tetris_equipment.hip_saved(),worn=inventory_tetris_equipment.saved(),cols=columns,rig_rows=rig_rows,items=inventory_tetris_layout.snapshot(places)}
     else data.inventory_tetris=nil end
 end
 
@@ -24,6 +24,7 @@ local function load(data)
     if type(record)~="table" then record={} end
     local current=record.version==4
     inventory_tetris_equipment.load(current and record.worn)
+    inventory_tetris_equipment.wear_pack(current and record.back)
     inventory_tetris_equipment.wear_hip(current and record.hip)
     places=inventory_tetris_layout.snapshot((record.version==1 or record.version==2 or record.version==3 or current) and record.items)
     for id,p in pairs(places) do
@@ -350,6 +351,11 @@ local function collect(cc,s)
     if belt and not s.hip_key then
         stable=false
         report("unverified hip pouch",belt.id,belt.sec)
+    end
+    s.back=inventory_tetris_equipment.pack_saved()
+    if not inventory_tetris_equipment.same_pack(s.back) then
+        stable=false
+        report("unverified backpack mount",s.back.id,s.back.sec)
     end
     s.incomplete=broken or not stable
     s.partial=s.filtered or s.incomplete
@@ -1388,7 +1394,7 @@ local function keys()
             elseif event==ui_events.WINDOW_KEY_PRESSED and not self.item_in_hold and not blocked(self)
                 and not browser.over(s) then
                 local slot=inventory_tetris_slots.target(cc,s)
-                if (slot=="rig" or slot=="hip" or slot=="left" or slot=="right") and s.targets[slot].object then
+                if (slot=="rig" or slot=="hip" or slot=="left" or slot=="right" or inventory_tetris_equipment.pack_side(slot)) and s.targets[slot].object then
                     safe(cc,s,inventory_tetris_slots.mouse,key,event)
                     return true
                 end

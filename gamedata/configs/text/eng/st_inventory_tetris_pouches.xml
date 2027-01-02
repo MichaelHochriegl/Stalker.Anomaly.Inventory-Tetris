@@ -10,7 +10,11 @@
     <string id="st_it_pouch_advanced"><text>Advanced tall magazine pouch</text></string>
     <string id="st_it_pouch_advanced_desc"><text>Two independent deep magazine sleeves. Drag to a compatible mount on a worn or open rig. Right-click the mount to remove it with its contents.</text></string>
     <string id="st_it_pouch_medical"><text>Medical pouch</text></string>
-    <string id="st_it_pouch_medical_desc"><text>A zippered first aid pouch for medical supplies. Drag to a compatible mount on a worn or open rig. Right-click the mount to remove it with its contents.</text></string>
+    <string id="st_it_pouch_medical_desc"><text>A zippered first aid pouch for medical supplies. Mount on a rig for ready access or on a backpack for reserves. Right-click the mount to remove it with its contents.</text></string>
     <string id="st_it_pouch_utility"><text>Utility pouch</text></string>
-    <string id="st_it_pouch_utility_desc"><text>One 2x1 pocket for loose ammunition or supplies and two small loops. Detachable magazines need a magazine pouch. Drag to a compatible mount on a worn or open rig. Right-click the mount to remove it with its contents.</text></string>
+    <string id="st_it_pouch_utility_desc"><text>One 2x1 pocket for loose ammunition or supplies and two small loops. Detachable magazines need a magazine pouch. Fits compatible rigs and backpacks. Right-click the mount to remove it with its contents.</text></string>
+    <string id="st_it_pouch_ration"><text>Ration pouch</text></string>
+    <string id="st_it_pouch_ration_desc"><text>Twin bottle sleeves and two small pockets for food and drink. Mount on a compatible backpack. Supplies still require a backpack search.</text></string>
+    <string id="st_it_pouch_salvage"><text>Salvage pouch</text></string>
+    <string id="st_it_pouch_salvage_desc"><text>A reinforced 2x2 pocket and a separate 2x1 zip pocket for parts. Mount on a compatible backpack.</text></string>
 </string_table>

@@ -260,7 +260,7 @@ local function coverage(category,list,expected)
     for sec in pairs(list) do assert(type(known[sec])=="string",sec) end
     assert(n==expected)
 end
-coverage(rig_pouches,attachments,7)
+coverage(rig_pouches,attachments,9)
 coverage(hip_pouches,hips,4)
 coverage(containers,cases,12)
 local function novice(c,a) return pick(c,"novice","army_npc",a,1,1) end
@@ -298,7 +298,7 @@ profiles.expansion_config().enabled=false
 assert(not next(hip_loot().rates) and not next(pouches().rates))
 profiles.hip_config().enabled=true
 profiles.expansion_config().enabled=true
-print("PASS all 11 pouches and 12 cases from both sources, workshop tiers, 980000 shared gate values, weights, limits and opt-outs")
+print("PASS all 13 pouches and 12 cases from both sources, workshop tiers, 980000 shared gate values, weights, limits and opt-outs")
 load_state({})
 for _,key in ipairs({"stash/","npc/"}) do
     local counts={0,0,0}

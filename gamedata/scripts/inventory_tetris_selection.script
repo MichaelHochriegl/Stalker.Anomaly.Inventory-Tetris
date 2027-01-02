@@ -81,7 +81,7 @@ local function current(s,q)
     local objects,stable=bag.snapshot()
     if not bag.current(s,objects,stable) then return end
     local _,_,_,rig,pack=gear.current()
-    if not same_view(s,q) or rig~=q.board.rig.profile or pack~=q.board.profile
+    if not gear.same_pack(q.back) or not same_view(s,q) or rig~=q.board.rig.profile or pack~=q.board.profile
         or (not q.loose and q.cells~=layout.destination(q.source,q.where).cells)
         or not rawequal(q.hip,(gear.hip())) or not rawequal(q.pack,(db.actor:item_in_slot(13)))
         or not rawequal(q.rig,(gear.rig())) then return end
@@ -159,7 +159,7 @@ local function press(cc,s)
             owner=loose and cc.owner:GetPartner(),
             where=where,cells=not loose and layout.destination(board,where).cells,chosen={},pack=db.actor:item_in_slot(13),
             hip_key=s.hip_key,hip=gear.hip(),rig=gear.rig(),worn=gear.saved(),
-            left=gear.mounted_object("left"),right=gear.mounted_object("right")}
+            back=gear.pack_saved(),left=gear.mounted_object("left"),right=gear.mounted_object("right")}
     end
     local objects=current(s,q)
     if not objects then

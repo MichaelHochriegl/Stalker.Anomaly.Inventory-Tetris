@@ -169,7 +169,7 @@ local function candidate(cc,s,cfg,native)
             end
         elseif cfg.equipped or native then
             local k=inventory_tetris_slots.target(cc,s)
-            if k=="hip" or k=="rig" or k=="bag" or k=="left" or k=="right" then
+            if k=="hip" or k=="rig" or k=="bag" or k=="left" or k=="right" or inventory_tetris_equipment.pack_side(k) then
                 local u=s.targets[k]
                 if u.object then return u.object,u.sec,k end
             end
@@ -196,7 +196,8 @@ local function worn(s,id,which)
     local side=which=="left" or which=="right"
     local rig=which=="rig" or side
     local gear=inventory_tetris_equipment
-    if side then
+    local socket=gear.pack_side(which)
+    if side or socket then
         local obj=gear.mounted_object(which)
         if not obj or obj:id()~=id then return end
     elseif rig then
@@ -210,10 +211,11 @@ local function worn(s,id,which)
     local location=which=="hip" and "hip" or rig
     local grid=layout.destination(s.board,location)
     local data={capacity=grid.capacity,used=grid.used,limit=grid.hip_policy and grid.hip_policy.max_weight or 0,weight=0}
-    if rig then
-        data.mounts=gear.saved().mounts
+    local back=not location and gear.pack_saved()
+    if rig or back then
+        data.mounts=back and back.mounts or gear.saved().mounts
         for slot,r in pairs(data.mounts) do
-            if not gear.mounted_object(slot) or not items[r.id] then return end
+            if not gear.mounted_object(back and "pack_"..slot or slot) or not items[r.id] then return end
             data.weight=data.weight+items[r.id]:weight()
         end
     end
@@ -371,7 +373,7 @@ local function summarize(data,entries,saved,grid,items,side,cfg)
 end
 
 local function inspect(s,id,sec,which,view,key,cfg)
-    local side=(which=="left" or which=="right") and which or nil
+    local side=(which=="left" or which=="right") and which or inventory_tetris_equipment.pack_side(which)
     local data,entries,saved,grid,items
     if not view and (which=="hip" or which=="bag" or which=="rig" or side) then
         data,entries,saved,grid,items=worn(s,id,which)
@@ -460,7 +462,8 @@ local function native_slot(cc,s,info,id,sec,which)
     local gear=inventory_tetris_equipment
     local obj
     if which=="rig" then obj=gear.rig()
-    elseif which=="left" or which=="right" then obj=gear.mounted_object(which) end
+    elseif which=="bag" then obj=db.actor:item_in_slot(13)
+    elseif which=="left" or which=="right" or gear.pack_side(which) then obj=gear.mounted_object(which) end
     if not obj or obj:id()~=id or obj:section()~=sec then return end
     local ok,err=pcall(info.Update,info,obj,sec)
     if ok then return true end
@@ -507,7 +510,7 @@ local function tick(cc,s,suppressed,info)
     -- Only the independently verified marker side can be inspected then.
     if s.review and which~="loot" and not (view and view.path[1].source
         and view.path[1].source.kind=="release") then return hide(s) end
-    local equipped=not view and (which=="hip" or which=="rig" or which=="left" or which=="right" or which=="bag")
+    local equipped=not view and (which=="hip" or which=="rig" or which=="left" or which=="right" or which=="bag" or inventory_tetris_equipment.pack_side(which))
     local found=info and equipped and native_slot(cc,s,info,id,sec,which)
     if not cfg.enabled or (equipped and not cfg.equipped) then hide(s) return found end
     local tip,now=s.tip,time_global()

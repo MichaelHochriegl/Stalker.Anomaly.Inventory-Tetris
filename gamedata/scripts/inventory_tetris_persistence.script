@@ -1,6 +1,6 @@
 -- Storage save boundary. Work only on a private copy of primitive data.
 -- No level objects, locker wakes or transfers during deserialization.
-local REVISION=2
+local REVISION=3
 
 function fresh()
     return {version=2,revision=REVISION,serial=0,records={},lost={}}
@@ -33,8 +33,8 @@ local function validate_record(r)
     local mounted={}
     for _,p in pairs(r.items) do
         if p.mount then
-            require_field(r.kind=="rig" and (p.mount=="left" or p.mount=="right") and not mounted[p.mount]
-                and number(p.mount_key) and p.mount_key>0 and not p.x and not p.y,"invalid or duplicate rig mount")
+            require_field((r.kind=="rig" or r.kind=="pack") and (p.mount=="left" or p.mount=="right") and not mounted[p.mount]
+                and number(p.mount_key) and p.mount_key>0 and not p.x and not p.y,"invalid or duplicate mount")
             mounted[p.mount]=true
         end
     end
@@ -42,10 +42,19 @@ local function validate_record(r)
     if r.stationary then
         require_field(r.kind=="release" and object(r.pack) and type(r.section)=="string","invalid release record")
         batch(r.cargo)
+        if r.attachments then
+            batch(r.attachments)
+            local sides={}
+            for id,p in pairs(r.attachments) do
+                require_field(id~=r.pack and not r.cargo[id] and (p.mount=="left" or p.mount=="right")
+                    and not sides[p.mount] and number(p.mount_key) and p.mount_key>0,"invalid released pouch")
+                sides[p.mount]=true
+            end
+        end
         if r.outbound then
             batch(r.outbound)
             for id,p in pairs(r.outbound) do
-                require_field(p.dest==(id==r.pack and r.box or r.id),"invalid release destination")
+                require_field(p.dest==((id==r.pack or (r.attachments and r.attachments[id])) and r.box or r.id),"invalid release destination")
             end
         end
     end
@@ -99,6 +108,8 @@ end
 -- Revision 2 reserves tagged mount entries in otherwise ordinary rig
 -- manifests. Revision 1 had no mounts, so leave all existing IDs intact.
 upgrades[1]=function() end
+-- Revision 3 adds optional pack mounts. Older packs start without attachments.
+upgrades[2]=function() end
 
 local function path_matches(path,endpoint)
     local seen={}
@@ -125,6 +136,15 @@ local function mount_journal(j,state)
         for _,slots in ipairs({c.before,c.after}) do
             for side,ref in pairs(slots) do
                 require_field((side=="left" or side=="right") and endpoint_valid(ref),"invalid worn pouch")
+            end
+        end
+    end
+    if c.back then
+        local b=c.back
+        require_field(endpoint_valid(b) and b.id==c.pack and type(b.before)=="table" and type(b.after)=="table","invalid worn backpack")
+        for _,slots in ipairs({b.before,b.after}) do
+            for side,ref in pairs(slots) do
+                require_field((side=="left" or side=="right") and endpoint_valid(ref),"invalid backpack pouch")
             end
         end
     end
@@ -157,16 +177,19 @@ local function mount_journal(j,state)
     local shells,before,after={},{},{}
     local function mount(owner,p,id,worn,seen)
         if not p.mount then return end
-        local slots=seen[owner] or {}
+        local pack=owner==0 and p.pack_mount
+        local host=pack and "pack" or owner
+        local slots=seen[host] or {}
         require_field(not slots[p.mount] and not p.x and not p.y,"duplicate or misplaced pouch")
         slots[p.mount]=id
-        seen[owner]=slots
+        seen[host]=slots
         if owner==0 then
+            if pack and c.back then worn=seen==before and c.back.before or c.back.after end
             local ref=worn and worn[p.mount]
-            require_field(c.rig and ref and ref.id==id and ref.sec==p.sec and ref.key==p.mount_key,
+            require_field((pack and c.back or not pack and c.rig) and ref and ref.id==id and ref.sec==p.sec and ref.key==p.mount_key,
                 "mismatched worn attachment")
         else
-            require_field(anchors[owner] and c.owners[owner].kind=="rig","missing rig for attachment")
+            require_field(anchors[owner] and (c.owners[owner].kind=="rig" or c.owners[owner].kind=="pack"),"missing attachment host")
         end
     end
     for id,m in pairs(c.moves) do
@@ -197,23 +220,27 @@ local function mount_journal(j,state)
     end
     for id in pairs(anchors) do
         local r=state.records[id]
-        if r and r.kind=="rig" then
+        if r and (r.kind=="rig" or r.kind=="pack") then
             for child,p in pairs(r.items) do
                 if p.mount and not c.moves[child] then unchanged(id,p.mount,child) end
             end
         end
     end
-    for side,ref in pairs(c.before or {}) do
-        if not c.moves[ref.id] then
-            local dst=c.after[side]
-            require_field(dst and dst.id==ref.id and dst.key==ref.key and dst.sec==ref.sec,"changed worn sibling")
+    local function siblings(host_state,host)
+        for side,ref in pairs(host_state.before or {}) do
+            if not c.moves[ref.id] then
+                local dst=host_state.after[side]
+                require_field(dst and dst.id==ref.id and dst.key==ref.key and dst.sec==ref.sec,"changed worn sibling")
+            end
+        end
+        for side,ref in pairs(host_state.after or {}) do
+            local src=host_state.before[side]
+            require_field((after[host] and after[host][side]==ref.id) or
+                (src and not c.moves[ref.id] and ref.id==src.id),"unexpected worn attachment")
         end
     end
-    for side,ref in pairs(c.after or {}) do
-        local src=c.before[side]
-        require_field((after[0] and after[0][side]==ref.id) or
-            (src and not c.moves[ref.id] and ref.id==src.id),"unexpected worn attachment")
-    end
+    siblings(c,0)
+    if c.back then siblings(c.back,"pack") end
     for id,owner in pairs(c.owners) do
         require_field(anchors[id] or (shells[id] and owner.kind=="case" and owner.sec==c.moves[id].sec),
             "unrelated pouch locker")
@@ -235,11 +262,15 @@ local function release_journal(j,state)
         and r.key==link.key and r.box==link.box,"changed release endpoint")
     local shell=j.old and j.outgoing or j.incoming
     for id,p in pairs(shell) do
-        require_field(id==r.pack and p.sec==r.section,"wrong released backpack")
+        local m=r.attachments and r.attachments[id]
+        require_field(id==r.pack and p.sec==r.section or m and m.sec==p.sec,"wrong released backpack")
+    end
+    for id in pairs(r.attachments or {}) do
+        require_field(not j.started or j.removed or shell[id],"missing released pouch")
     end
     require_field(not j.started or j.removed or shell[r.pack],"missing released backpack")
     for id,owner in pairs(j.returns or {}) do
-        require_field((id==r.pack and owner==r.box) or
+        require_field(((id==r.pack or (r.attachments and r.attachments[id])) and owner==r.box) or
             (j.old and owner==r.id and (r.cargo[id] or j.removed)),"invalid release receipt")
     end
 end
@@ -313,9 +344,9 @@ local function journal(j,adapters,state)
         require_field(object(id) and object(owner),"invalid return map")
     end
     if j.pending_mount then
-        require_field((j.kind=="case" or j.kind=="rig" or j.kind=="hip") and type(j.pending_mount)=="table","invalid pending pouch batch")
+        require_field((j.kind=="case" or j.kind=="rig" or j.kind=="pack" or j.kind=="hip" or j.kind=="release") and type(j.pending_mount)=="table","invalid pending pouch batch")
         for id,issued in pairs(j.pending_mount) do
-            require_field(object(id) and issued==true and (j.outgoing[id] or j.incoming[id])
+            require_field(object(id) and issued==true and (j.outgoing[id] or j.incoming[id] or (j.kind=="release" and j.old and state.records[j.old.id].cargo[id]))
                 and not (j.compensation and j.compensation[id]),"invalid pouch receipt")
         end
     end
@@ -471,7 +502,7 @@ local function sale(j,state,legacy)
                 require_field(endpoint_valid(link) and link.box and not seen[link.id] and not link.source and r and not r.stationary
                     and r.key==link.key and r.box==link.box and r.sec==link.sec and r.kind==link.kind
                     and not j.items[link.id],"invalid sale path")
-                if link.kind=="rig" then
+                if link.kind=="rig" or (link.kind=="pack" and link.mounts) then
                     require_field(type(link.mounts)=="table","missing sale mounts")
                     for side,ref in pairs(link.mounts) do
                         require_field((side=="left" or side=="right") and object(ref.id) and number(ref.key)
